@@ -64,7 +64,7 @@ Development builds will have an offline, local-only mode. It will not be include
   <img src="https://contrib.rocks/image?repo=mikketa/crimson" alt="Contributors">
 </a>
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. AI agents must also follow [AGENTS.md](AGENTS.md).
 
 ## License
 

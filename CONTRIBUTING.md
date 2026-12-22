@@ -14,6 +14,10 @@
 
 Contributions are licensed under the [GNU AGPL, version 3 or later](LICENSE). Code taken from another project must be compatible with it and keep its copyright notice.
 
+## AI
+
+AI tools are allowed under the rules in [AGENTS.md](AGENTS.md).
+
 ## Commits
 
 Commits follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/), in English:
