@@ -66,8 +66,8 @@ Development builds will have an offline, local-only mode. It will not be include
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-## Legal
+## License
 
-No license is granted at this time.
+Crimson's original work is licensed under the [GNU AGPL, version 3 or later](LICENSE). This license grants no rights to Minecraft's code or assets, which belong to Mojang and Microsoft.
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB.

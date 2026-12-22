@@ -10,6 +10,10 @@
 > [!CAUTION]
 > Java integers wrap, Blood integers trap: use `@overflow(wrap)` where Java relies on it. Use `minecraft.mth.log` instead of `x.ln()`.
 
+## License
+
+Contributions are licensed under the [GNU AGPL, version 3 or later](LICENSE). Code taken from another project must be compatible with it and keep its copyright notice.
+
 ## Commits
 
 Commits follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/), in English:
