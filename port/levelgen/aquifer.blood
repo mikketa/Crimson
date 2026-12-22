@@ -10,14 +10,14 @@ const SURFACE_Z: [i32; 13] = [0, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1]
 pub struct Functions { barrier: u64, floodedness: u64, spread: u64, lava: u64, exclusion: u64, surface: u64 }
 
 @derive(Copy, Eq)
-pub struct Fluid { level: i32, block: minecraft.block.Block }
+pub struct Fluid { level: i32, block: minecraft.block.State }
 
 @inline
-pub fn Fluid.at(f: Fluid, y: i32) -> minecraft.block.Block { if y < f.level { f.block } else { minecraft.block.Block.Air } }
+pub fn Fluid.at(f: Fluid, y: i32) -> minecraft.block.State { if y < f.level { f.block } else { minecraft.block.AIR } }
 
 pub fn global_fluid(sea: Fluid, y: i32) -> Fluid {
     let lava_top = if sea.level < LAVA_LEVEL { sea.level } else { LAVA_LEVEL }
-    if y < lava_top { Fluid { level: LAVA_LEVEL, block: minecraft.block.Block.Lava } } else { sea }
+    if y < lava_top { Fluid { level: LAVA_LEVEL, block: minecraft.block.LAVA } } else { sea }
 }
 
 @derive(Copy)
@@ -126,7 +126,7 @@ fn Aquifer.compute_fluid(
         let above = at.y + 12 > adjusted
         if above || i == 0 {
             let local = global_fluid(a.sea, adjusted)
-            if local.at(adjusted) != minecraft.block.Block.Air {
+            if local.at(adjusted) != minecraft.block.AIR {
                 if i == 0 { flooded_surface = true }
                 if above { return local }
             }
@@ -135,11 +135,11 @@ fn Aquifer.compute_fluid(
     }
     let level = fluid_level(g, mut c, f, at, global, lowest, flooded_surface)
     let block = global.block
-    if level <= -10 && level != NO_FLUID_LEVEL && block != minecraft.block.Block.Lava {
+    if level <= -10 && level != NO_FLUID_LEVEL && block != minecraft.block.LAVA {
         let lava = g.value(
             mut c, f.lava, minecraft.mth.floor_div(at.x, 64), minecraft.mth.floor_div(at.y, 40), minecraft.mth.floor_div(at.z, 64),
         )
-        if lava.to_f64().abs() > 0.3 { block = minecraft.block.Block.Lava }
+        if lava.to_f64().abs() > 0.3 { block = minecraft.block.LAVA }
     }
     Fluid { level: level, block: block }
 }
@@ -201,12 +201,12 @@ fn pressure(
 
 pub fn Aquifer.substance(
     mut a: Aquifer, g: minecraft.density.Graph, mut c: minecraft.density.Context, f: Functions, x: i32, y: i32, z: i32, density: f64,
-) -> Option<minecraft.block.Block> {
+) -> Option<minecraft.block.State> {
     a.updates_fluid = false
     if density > 0.0 { return .None }
     let global = global_fluid(a.sea, y)
     if y > a.skip_above { return .Some(global.at(y)) }
-    if global.at(y) == minecraft.block.Block.Lava { return .Some(minecraft.block.Block.Lava) }
+    if global.at(y) == minecraft.block.LAVA { return .Some(minecraft.block.LAVA) }
     let ax = (x - 5) >> 4
     let ay = minecraft.mth.floor_div(y + 1, 12)
     let az = (z - 5) >> 4
@@ -244,7 +244,7 @@ pub fn Aquifer.substance(
         if near >= flowing { a.updates_fluid = first != a.fluid(g, mut c, f, closest[1]) }
         return .Some(result)
     }
-    if result == minecraft.block.Block.Water && global_fluid(a.sea, y - 1).at(y - 1) == minecraft.block.Block.Lava {
+    if result == minecraft.block.WATER && global_fluid(a.sea, y - 1).at(y - 1) == minecraft.block.LAVA {
         a.updates_fluid = true
         return .Some(result)
     }

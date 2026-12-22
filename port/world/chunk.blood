@@ -1,4 +1,4 @@
-// A chunk of raw terrain with the two heightmaps and the fluid updates that world generation records.
+// A chunk under generation: its blocks, the two heightmaps that world generation maintains and the fluids that must flow later.
 // Blocks are stored column by column, like minecraft.volume. Heightmaps hold the y above the highest matching block.
 namespace minecraft.chunk
 
@@ -7,15 +7,15 @@ pub struct Chunk {
     z: i32
     min_y: i32
     height: i32
-    blocks: Vec<minecraft.block.Block>
+    blocks: Vec<minecraft.block.State>
     ocean_floor: Vec<i32>
     world_surface: Vec<i32>
-    fluid_updates: Vec<u64>
+    fluid_updates: Set<u64>
 }
 
 pub fn Chunk.new(x: i32, z: i32, min_y: i32, height: i32) -> Chunk {
-    let blocks: Vec<minecraft.block.Block> = Vec.with_capacity(height.to_u64() * 256)
-    for _ in 0..height.to_u64() * 256 { blocks.push(minecraft.block.Block.Air) }
+    let blocks: Vec<minecraft.block.State> = Vec.with_capacity(height.to_u64() * 256)
+    for _ in 0..height.to_u64() * 256 { blocks.push(minecraft.block.AIR) }
     let ocean_floor: Vec<i32> = []
     let world_surface: Vec<i32> = []
     for _ in 0..256u64 {
@@ -24,19 +24,38 @@ pub fn Chunk.new(x: i32, z: i32, min_y: i32, height: i32) -> Chunk {
     }
     Chunk {
         x: x, z: z, min_y: min_y, height: height, blocks: move blocks
-        ocean_floor: move ocean_floor, world_surface: move world_surface, fluid_updates: []
+        ocean_floor: move ocean_floor, world_surface: move world_surface, fluid_updates: Set.new()
     }
 }
 
+@inline
 pub fn Chunk.index(c: Chunk, x: i32, y: i32, z: i32) -> u64 { (y - c.min_y + (x + z * 16) * c.height).to_u64() }
 
-pub fn Chunk.get(c: Chunk, x: i32, y: i32, z: i32) -> minecraft.block.Block { c.blocks[c.index(x, y, z)] }
+pub fn Chunk.get(c: Chunk, x: i32, y: i32, z: i32) -> minecraft.block.State {
+    if y < c.min_y || y >= c.min_y + c.height { minecraft.block.AIR } else { c.blocks[c.index(x, y, z)] }
+}
 
-pub fn Chunk.place(mut c: Chunk, x: i32, y: i32, z: i32, block: minecraft.block.Block, updates_fluid: bool) {
+fn Chunk.updated_height(c: Chunk, current: i32, x: i32, y: i32, z: i32, solid_only: bool) -> i32 {
+    let state = c.get(x, y, z)
+    if state.is_solid() || (!solid_only && state != minecraft.block.AIR) { return if y >= current { y + 1 } else { current } }
+    if y != current - 1 { return current }
+    let below = y - 1
+    while below >= c.min_y {
+        let next = c.get(x, below, z)
+        if next.is_solid() || (!solid_only && next != minecraft.block.AIR) { return below + 1 }
+        below -= 1
+    }
+    c.min_y
+}
+
+pub fn Chunk.set(mut c: Chunk, x: i32, y: i32, z: i32, state: minecraft.block.State) {
     let i = c.index(x, y, z)
     let column = (x + z * 16).to_u64()
-    c.blocks[i] = block
-    if block != minecraft.block.Block.Air && y >= c.world_surface[column] { c.world_surface[column] = y + 1 }
-    if block == minecraft.block.Block.Stone && y >= c.ocean_floor[column] { c.ocean_floor[column] = y + 1 }
-    if updates_fluid && block.is_fluid() { c.fluid_updates.push(i) }
+    c.blocks[i] = state
+    c.ocean_floor[column] = c.updated_height(c.ocean_floor[column], x, y, z, true)
+    c.world_surface[column] = c.updated_height(c.world_surface[column], x, y, z, false)
+}
+
+pub fn Chunk.update_fluid_later(mut c: Chunk, x: i32, y: i32, z: i32) {
+    let _ = c.fluid_updates.insert(c.index(x, y, z))
 }

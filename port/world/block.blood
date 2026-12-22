@@ -1,32 +1,35 @@
-// The blocks that raw terrain is made of. The full block registry isn't ported yet.
+// Block states, interned by name while the game's files are read. A bare name means the block's default state.
+// The full block registry isn't ported yet.
 namespace minecraft.block
 
-@derive(Copy, Eq)
-pub enum Block { Air, Stone, Water, Lava }
+@derive(Copy, Eq, Hash)
+pub struct State { id: u32 }
 
-pub fn Block.id(b: Block) -> u64 {
-    match b {
-        .Air => 0,
-        .Stone => 1,
-        .Water => 2,
-        .Lava => 3,
-    }
+pub const AIR: State = State { id: 0 }
+pub const STONE: State = State { id: 1 }
+pub const WATER: State = State { id: 2 }
+pub const LAVA: State = State { id: 3 }
+
+pub struct States { names: Vec<str>, ids: Map<str, u32> }
+
+pub fn States.new() -> States {
+    let s = States { names: [], ids: Map.new() }
+    for name in ["minecraft:air", "minecraft:stone", "minecraft:water", "minecraft:lava"] { s.intern(name) }
+    s
 }
 
-pub fn Block.name(b: Block) -> str {
-    match b {
-        .Air => "minecraft:air",
-        .Stone => "minecraft:stone",
-        .Water => "minecraft:water",
-        .Lava => "minecraft:lava",
-    }
+pub fn States.intern(mut s: States, name: str) -> State {
+    if s.ids.lookup(name) is .Some(known) { return State { id: known } }
+    let id = s.names.len().to_u32()
+    s.names.push(name.clone())
+    s.ids.insert(name.clone(), id)
+    State { id: id }
 }
 
-pub fn from_name(name: str) -> Option<Block> {
-    for b in [Block.Air, Block.Stone, Block.Water, Block.Lava] {
-        if b.name() == name { return .Some(b) }
-    }
-    .None
-}
+pub fn States.name(s: States, state: State) -> str { s.names[state.id.to_u64()].clone() }
 
-pub fn Block.is_fluid(b: Block) -> bool { b == Block.Water || b == Block.Lava }
+@inline
+pub fn State.is_fluid(s: State) -> bool { s == WATER || s == LAVA }
+
+@inline
+pub fn State.is_solid(s: State) -> bool { s != AIR && !s.is_fluid() }

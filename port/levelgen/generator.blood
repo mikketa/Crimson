@@ -3,22 +3,19 @@
 namespace minecraft.generator
 
 pub struct Generator {
+    states: minecraft.block.States
     graph: minecraft.density.Graph
     final_density: u64
     aquifers: Option<minecraft.aquifer.Functions>
     aquifer_random: minecraft.random.Positional
-    default_block: minecraft.block.Block
+    default_block: minecraft.block.State
     sea: minecraft.aquifer.Fluid
     min_y: i32
     height: i32
 }
 
-fn block(c: std.json.Cursor, key: str) -> minecraft.block.Block fails { std.json.Bad, minecraft.density_json.Unsupported } {
-    let name = c.field(key)?.as_str()?
-    match minecraft.block.from_name(name) {
-        .Some(b) => b,
-        .None => fail minecraft.density_json.Unsupported { what: "block $name" },
-    }
+fn block(mut s: minecraft.block.States, c: std.json.Cursor, key: str) -> minecraft.block.State fails { std.json.Bad } {
+    s.intern(c.field(key)?.as_str()?)
 }
 
 fn compiled(mut l: minecraft.density_json.Loader, c: std.json.Cursor, key: str) -> u64
@@ -56,13 +53,14 @@ pub fn Generator.load(root: str, settings: str, seed: i64) -> Generator
     let random = l.random.from_hash_of("minecraft:aquifer")
     let positional = random.fork_positional()
     let noise = c.field("noise")?
-    let sea = minecraft.aquifer.Fluid { level: c.field("sea_level")?.as_i64()?.to_i32(), block: block(c, "default_fluid")? }
-    let default_block = block(c, "default_block")?
+    let states = minecraft.block.States.new()
+    let sea = minecraft.aquifer.Fluid { level: c.field("sea_level")?.as_i64()?.to_i32(), block: block(mut states, c, "default_fluid")? }
+    let default_block = block(mut states, c, "default_block")?
     let min_y = noise.field("min_y")?.as_i64()?.to_i32()
     let height = noise.field("height")?.as_i64()?.to_i32()
     let minecraft.density_json.Loader { graph, .. } = move l
     Generator {
-        graph: move graph, final_density: final_density, aquifers: aquifers, aquifer_random: positional
+        states: move states, graph: move graph, final_density: final_density, aquifers: aquifers, aquifer_random: positional
         default_block: default_block, sea: sea, min_y: min_y, height: height
     }
 }
@@ -84,7 +82,10 @@ pub fn Generator.fill(g: Generator, chunk_x: i32, chunk_z: i32) -> minecraft.chu
                         let y = v.block_y(i)
                         let density = densities[v.index(x, i, z)].to_f64()
                         let found = a.substance(g.graph, mut c, f, v.block_x(x), y, v.block_z(z), density)
-                        chunk.place(x, y, z, found ?? g.default_block, a.updates_fluid)
+                        let state = found ?? g.default_block
+                        if state == minecraft.block.AIR { continue }
+                        chunk.set(x, y, z, state)
+                        if a.updates_fluid && state.is_fluid() { chunk.update_fluid_later(x, y, z) }
                     }
                 }
             }
@@ -93,10 +94,11 @@ pub fn Generator.fill(g: Generator, chunk_x: i32, chunk_z: i32) -> minecraft.chu
             let densities = g.graph.volume(mut c, g.final_density, v)
             for z in 0..16i32 {
                 for x in 0..16i32 {
-                    for i in 0..g.height {
+                    for down in 1..=g.height {
+                        let i = g.height - down
                         let y = v.block_y(i)
                         let empty = minecraft.aquifer.global_fluid(g.sea, y).at(y)
-                        chunk.place(x, y, z, if densities[v.index(x, i, z)] > 0.0 { g.default_block } else { empty }, false)
+                        chunk.set(x, y, z, if densities[v.index(x, i, z)] > 0.0 { g.default_block } else { empty })
                     }
                 }
             }

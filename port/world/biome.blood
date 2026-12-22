@@ -1,0 +1,24 @@
+// Biomes: the data that world generation reads, and which biome is at a position.
+// Only a single biome everywhere is supported so far.
+namespace minecraft.biome
+
+pub struct Biome { name: str, temperature: f32, frozen_modifier: bool, has_precipitation: bool }
+
+pub struct Biomes { list: Vec<Biome>, fixed: u64 }
+
+pub fn Biomes.fixed(l: minecraft.density_json.Loader, name: str) -> Biomes
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let text = l.read("biome", name)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let biome = Biome {
+        name: name.clone()
+        temperature: std.num.parse_f32_bytes(c.field("temperature")?.raw()?)?
+        frozen_modifier: c.str_or("temperature_modifier", "none")? == "frozen"
+        has_precipitation: c.field("has_precipitation")?.as_bool()?
+    }
+    Biomes { list: [move biome], fixed: 0 }
+}
+
+pub fn Biomes.at_block(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 { b.fixed }

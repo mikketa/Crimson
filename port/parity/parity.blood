@@ -6,14 +6,14 @@ const BOUNDS: [i32; 10] = [1, 2, 3, 7, 16, 100, 1000003, 1073741824, 1073741825,
 const NAMES: [str; 5] = ["", "octave_-7", "minecraft:temperature", "é€", "😀 blood"]
 const SCALES: [f64; 6] = [1.0, 300.0, 100000.0, 60000000.0, 5000000000.0, 1000000000000000000.0]
 
-fn line(mut b: std.bytes.Bytes, tag: str, bits: u64) {
+pub fn line(mut b: std.bytes.Bytes, tag: str, bits: u64) {
     b.push_str(tag)
     b.push_byte(' ')
     b.push_u64(bits)
     b.push_byte('\n')
 }
 
-fn source(legacy: bool, seed: i64) -> minecraft.random.RandomSource {
+pub fn source(legacy: bool, seed: i64) -> minecraft.random.RandomSource {
     if legacy { minecraft.random.RandomSource.legacy(seed) } else { minecraft.random.RandomSource.xoroshiro(seed) }
 }
 
@@ -87,11 +87,11 @@ fn dump_normal(mut b: std.bytes.Bytes, n: minecraft.synth.NormalNoise, legacy: b
     }
 }
 
-fn dump_buffer(mut b: std.bytes.Bytes, tag: str, values: Vec<f32>) {
+pub fn dump_buffer(mut b: std.bytes.Bytes, tag: str, values: Vec<f32>) {
     for v in values { line(mut b, tag, v.to_bits().to_u64()) }
 }
 
-const DENSITY_SEEDS: [i64; 3] = [0, 42, -4172144997902289642]
+pub const DENSITY_SEEDS: [i64; 3] = [0, 42, -4172144997902289642]
 
 fn dump_density(mut b: std.bytes.Bytes, root: str, functions: str, seed: i64)
     needs { std.sys.Fs }
@@ -140,11 +140,9 @@ fn dump_terrain(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
     let g = minecraft.generator.Generator.load(root, settings, seed)?
     for n in 0..6u64 {
         let c = g.fill(CHUNK_X[n], CHUNK_Z[n])
-        let updates: Set<u64> = Set.new()
-        for i in c.fluid_updates { updates.insert(i) }
         let bits: u64 = 0
         for i in 0..c.blocks.len() {
-            bits = (bits << 3) | (c.blocks[i].id() * 2) | (if updates.contains(i) { 1 } else { 0 })
+            bits = (bits << 3) | (c.blocks[i].id.to_u64() * 2) | (if c.fluid_updates.contains(i) { 1 } else { 0 })
             if i % 16 == 15 {
                 line(mut b, "blocks", bits)
                 bits = 0
@@ -158,7 +156,7 @@ fn dump_terrain(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
 }
 
 @overflow(wrap)
-fn mix(hash: u64, value: u64) -> u64 { hash * 31 + value }
+pub fn mix(hash: u64, value: u64) -> u64 { hash * 31 + value }
 
 fn dump_columns(mut b: std.bytes.Bytes, root: str, seed: i64)
     needs { std.sys.Fs }
@@ -173,10 +171,12 @@ fn dump_columns(mut b: std.bytes.Bytes, root: str, seed: i64)
         let hashes: Vec<u64> = []
         for column in 0..256u64 {
             let hash: u64 = 0
-            for y in 0..384u64 { hash = mix(hash, c.blocks[column * 384 + y].id()) }
+            for y in 0..384u64 { hash = mix(hash, c.blocks[column * 384 + y].id.to_u64()) }
+            for down in 1..=384u64 {
+                if c.fluid_updates.contains(column * 384 + 384 - down) { hash = mix(hash, 384 - down) }
+            }
             hashes.push(hash)
         }
-        for i in c.fluid_updates { hashes[i / 384] = mix(hashes[i / 384], i % 384) }
         for h in hashes { line(mut b, "column", h) }
     }
 }

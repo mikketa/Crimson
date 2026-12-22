@@ -2,16 +2,12 @@
 // Arguments: the game's data folder, the seed, the output file, then optionally the first chunk x, the block z and the width in chunks.
 namespace minecraft.slice
 
-fn color(b: minecraft.block.Block, y: i32) -> [u8; 3] {
-    match b {
-        .Air => if y >= 63 { [235, 206, 160] } else { [38, 30, 30] },
-        .Stone => {
-            let shade = (95 + (y + 64) / 6).to_u8()
-            [shade, shade, shade]
-        },
-        .Water => [200, 105, 45],
-        .Lava => [30, 110, 245],
-    }
+fn color(b: minecraft.block.State, y: i32) -> [u8; 3] {
+    if b == minecraft.block.AIR { return if y >= 63 { [235, 206, 160] } else { [38, 30, 30] } }
+    if b == minecraft.block.WATER { return [200, 105, 45] }
+    if b == minecraft.block.LAVA { return [30, 110, 245] }
+    let shade = (95 + (y + 64) / 6).to_u8()
+    [shade, shade, shade]
 }
 
 fn option(args: Vec<str>, i: u64, fallback: i64) -> i64 fails { std.Malformed } {

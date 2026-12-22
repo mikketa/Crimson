@@ -24,7 +24,7 @@
 | [`levelgen/density_json`](port/levelgen/density_json.blood) | Density functions and noises read from your copy of the game | Dimensions with the legacy generator |
 | [`levelgen/aquifer`](port/levelgen/aquifer.blood) | Underground water and lava levels, barriers, fluid updates | |
 | [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of the Overworld, large biomes and amplified presets | Surface rules, carvers, features, Nether, End |
-| [`world`](port/world/chunk.blood) | Four blocks, chunks, world generation heightmaps | Block registry, palettes, light |
+| [`world`](port/world/chunk.blood) | Named blocks, chunks, world generation heightmaps | Block registry, palettes, light |
 
 1,490,950 values match Minecraft's own classes, bit for bit, including every block of 1,254 chunks.
 

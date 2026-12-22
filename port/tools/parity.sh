@@ -14,7 +14,7 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
 cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
-"$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/Oracle.java
+"$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
 "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity/functions.txt > "$out/java.txt" 2> "$out/java.log" || { tail -30 "$out/java.log"; exit 1; }
 "$blood" build minecraft.main -o "$out/crimson"
 (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen)
