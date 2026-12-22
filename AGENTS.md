@@ -6,10 +6,9 @@ These rules apply to every AI tool working on this repository, on top of [CONTRI
 
 - Commit Mojang files: jars, assets or decompiled source.
 - Write comments outside a file header.
-- Add AI attribution to commits or pull requests: no `Co-Authored-By`, no "Generated with".
 - Put real names, personal email addresses, tokens or local paths in files or commits.
 - Weaken a test, a parity check, a hook or `.claude/verify.sh` to make it pass.
-- Push to `main`, force-push, publish a release or change the license unless a maintainer asks.
+- Change the license unless a maintainer asks.
 - Remove or bypass the Minecraft account check in release builds.
 
 ## Always
