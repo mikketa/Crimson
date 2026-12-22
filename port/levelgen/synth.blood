@@ -76,7 +76,14 @@ fn axis_of(h: [i32; 8], axis: [i32; 16]) -> [f32; 8] {
     out
 }
 
-pub fn GradientNoise.perlin(n: GradientNoise, px: f64, py: f64, pz: f64) -> f32 {
+@inline
+fn smear_offset(original: f64, relative: f64, smear: f64) -> f64 {
+    if smear == 0.0 { return 0.0 }
+    let limit = if original >= 0.0 && original < relative { original } else { relative }
+    minecraft.mth.floor(limit / smear + (1.0e-7f32).to_f64()).to_f64() * smear
+}
+
+pub fn GradientNoise.perlin(n: GradientNoise, px: f64, py: f64, pz: f64, smear: f64 = 0.0) -> f32 {
     let x = wrap(px) + n.offset_x
     let y = wrap(py) + n.offset_y
     let z = wrap(pz) + n.offset_z
@@ -84,10 +91,56 @@ pub fn GradientNoise.perlin(n: GradientNoise, px: f64, py: f64, pz: f64) -> f32 
     let fy = minecraft.mth.floor(y)
     let fz = minecraft.mth.floor(z)
     let rx = (x - fx.to_f64()).to_f32()
-    let ry = (y - fy.to_f64()).to_f32()
+    let ry = y - fy.to_f64()
     let rz = (z - fz.to_f64()).to_f32()
-    let d = corner_dots(n.corners(fx, fy, fz), rx, ry, rz)
-    minecraft.mth.lerp3(minecraft.mth.smoothstep(rx), minecraft.mth.smoothstep(ry), minecraft.mth.smoothstep(rz), d)
+    let d = corner_dots(n.corners(fx, fy, fz), rx, (ry - smear_offset(py, ry, smear)).to_f32(), rz)
+    minecraft.mth.lerp3(minecraft.mth.smoothstep(rx), minecraft.mth.smoothstep(ry.to_f32()), minecraft.mth.smoothstep(rz), d)
+}
+
+pub fn GradientNoise.add_to_volume(
+    n: GradientNoise, mut buffer: Vec<f32>, v: minecraft.volume.Volume, xz_scale: f64, y_scale: f64, amplitude: f32, smear: f64 = 0.0,
+) {
+    let index: u64 = 0
+    for iz in 0..v.size_z {
+        let z = wrap(v.block_z(iz).to_f64() * xz_scale) + n.offset_z
+        let fz = minecraft.mth.floor(z)
+        let rz = (z - fz.to_f64()).to_f32()
+        let az = minecraft.mth.smoothstep(rz)
+        for ix in 0..v.size_x {
+            let x = wrap(v.block_x(ix).to_f64() * xz_scale) + n.offset_x
+            let fx = minecraft.mth.floor(x)
+            let rx = (x - fx.to_f64()).to_f32()
+            let ax = minecraft.mth.smoothstep(rx)
+            let last = std.i32.MIN
+            let flat: [f32; 8] = [0.0; 8]
+            let slope: [f32; 8] = [0.0; 8]
+            for iy in 0..v.size_y {
+                let original = v.block_y(iy).to_f64() * y_scale
+                let y = wrap(original) + n.offset_y
+                let fy = minecraft.mth.floor(y)
+                let ry = y - fy.to_f64()
+                if fy != last {
+                    let h = n.corners(fx, fy, fz)
+                    for i in 0..8u64 {
+                        let g = (h[i] & 15).to_u64()
+                        let cx = if (i & 1) == 0 { rx } else { rx - 1.0 }
+                        let cz = if (i & 4) == 0 { rz } else { rz - 1.0 }
+                        flat[i] = GRAD_X[g].to_f32() * cx + GRAD_Z[g].to_f32() * cz
+                        slope[i] = GRAD_Y[g].to_f32()
+                    }
+                    last = fy
+                }
+                let y0 = (ry - smear_offset(original, ry, smear)).to_f32()
+                let y1 = y0 - 1.0
+                let d = [
+                    flat[0] + slope[0] * y0, flat[1] + slope[1] * y0, flat[2] + slope[2] * y1, flat[3] + slope[3] * y1,
+                    flat[4] + slope[4] * y0, flat[5] + slope[5] * y0, flat[6] + slope[6] * y1, flat[7] + slope[7] * y1,
+                ]
+                buffer[index] = buffer[index] + amplitude * minecraft.mth.lerp3(ax, minecraft.mth.smoothstep(ry.to_f32()), az, d)
+                index += 1
+            }
+        }
+    }
 }
 
 pub fn GradientNoise.perlin2(n: GradientNoise, x: f64, z: f64) -> f32 { n.perlin(wrap(x), 0.0, wrap(z)) }
@@ -207,14 +260,14 @@ pub fn GradientNoise.simplex3(n: GradientNoise, px: f64, py: f64, pz: f64) -> f3
     (32.0 * (n0 + n1 + n2 + n3)).to_f32()
 }
 
-pub struct Layer { noise: GradientNoise, frequency: f64, amplitude: f32 }
+pub struct Layer { noise: GradientNoise, frequency: f64, amplitude: f32, smear: f64 = 0.0 }
 
 pub struct NoiseStack { layers: Vec<Layer> }
 
 pub fn NoiseStack.get(s: NoiseStack, x: f64, y: f64, z: f64) -> f32 {
     let value = 0.0f32
     for l in s.layers {
-        value += l.amplitude * l.noise.perlin(x * l.frequency, y * l.frequency, z * l.frequency)
+        value += l.amplitude * l.noise.perlin(x * l.frequency, y * l.frequency, z * l.frequency, l.smear)
     }
     value
 }
@@ -223,6 +276,79 @@ pub fn NoiseStack.get2(s: NoiseStack, x: f64, z: f64) -> f32 {
     let value = 0.0f32
     for l in s.layers { value += l.amplitude * l.noise.perlin2(x * l.frequency, z * l.frequency) }
     value
+}
+
+pub fn NoiseStack.add_to_volume(
+    s: NoiseStack, mut buffer: Vec<f32>, v: minecraft.volume.Volume, xz_scale: f64, y_scale: f64, amplitude: f32,
+) {
+    for l in s.layers {
+        l.noise.add_to_volume(mut buffer, v, xz_scale * l.frequency, y_scale * l.frequency, amplitude * l.amplitude, l.smear)
+    }
+}
+
+pub fn NoiseStack.smeared(mut random: minecraft.random.RandomSource, octaves: i32, smear: f64, value_factor: f64) -> NoiseStack {
+    let layers: Vec<Layer> = []
+    let factor = 1.0f64
+    let value = value_factor / (pow2(octaves) - 1.0)
+    for _ in 0..octaves {
+        layers.push(Layer { noise: GradientNoise.new(mut random), frequency: factor, amplitude: value.to_f32(), smear: smear * factor })
+        factor = factor / 2.0
+        value = value * 2.0
+    }
+    NoiseStack { layers: move layers }
+}
+
+pub struct BlendedNoise {
+    min_limit: NoiseStack
+    max_limit: NoiseStack
+    main: NoiseStack
+    xz: f64
+    y: f64
+    main_xz: f64
+    main_y: f64
+}
+
+pub fn BlendedNoise.new(
+    mut random: minecraft.random.RandomSource, xz_scale: f64, y_scale: f64, xz_factor: f64, y_factor: f64, smear_scale: f64,
+) -> BlendedNoise {
+    let xz = 684.412 * xz_scale
+    let y = 684.412 * y_scale
+    let smear = y * smear_scale
+    let limit = (0.99998474f32).to_f64()
+    let min_limit = NoiseStack.smeared(mut random, 16, smear, limit)
+    let max_limit = NoiseStack.smeared(mut random, 16, smear, limit)
+    let main = NoiseStack.smeared(mut random, 8, smear / y_factor, 12.75)
+    BlendedNoise {
+        min_limit: move min_limit, max_limit: move max_limit, main: move main
+        xz: xz, y: y, main_xz: xz / xz_factor, main_y: y / y_factor
+    }
+}
+
+fn blend(choice: f32, low: f32, high: f32) -> f32 {
+    let a = minecraft.mth.clamp(choice + 0.5, 0.0, 1.0)
+    if a == 0.0 { low } else if a == 1.0 { high } else { minecraft.mth.lerp(a, low, high) }
+}
+
+pub fn BlendedNoise.get(n: BlendedNoise, x: i32, y: i32, z: i32) -> f32 {
+    let bx = x.to_f64()
+    let by = y.to_f64()
+    let bz = z.to_f64()
+    blend(
+        n.main.get(bx * n.main_xz, by * n.main_y, bz * n.main_xz),
+        n.min_limit.get(bx * n.xz, by * n.y, bz * n.xz),
+        n.max_limit.get(bx * n.xz, by * n.y, bz * n.xz),
+    )
+}
+
+pub fn BlendedNoise.volume(n: BlendedNoise, v: minecraft.volume.Volume) -> Vec<f32> {
+    let out = minecraft.volume.filled(v.size(), 0.0)
+    let low = minecraft.volume.filled(v.size(), 0.0)
+    let high = minecraft.volume.filled(v.size(), 0.0)
+    n.main.add_to_volume(mut out, v, n.main_xz, n.main_y, 1.0)
+    n.min_limit.add_to_volume(mut low, v, n.xz, n.y, 1.0)
+    n.max_limit.add_to_volume(mut high, v, n.xz, n.y, 1.0)
+    for i in 0..out.len() { out[i] = blend(out[i], low[i], high[i]) }
+    out
 }
 
 const INPUT_FACTOR: f64 = 1.0181268882175227

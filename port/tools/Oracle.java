@@ -1,7 +1,17 @@
 // Prints the reference bits from Minecraft's own classes, in the same order as parity/parity.blood.
+import com.google.gson.JsonParser;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.JsonOps;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
+import java.nio.file.*;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.server.Bootstrap;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.*;
+import net.minecraft.world.level.levelgen.densityfunction.*;
 import net.minecraft.world.level.levelgen.synth.*;
 
 public class Oracle {
@@ -89,6 +99,46 @@ public class Oracle {
         return b.build();
     }
 
+    static final long[] DENSITY_SEEDS = {0, 42, -4172144997902289642L};
+
+    static void volume(String tag, DensitySampler s, SamplerContext c, DensityVolume v) {
+        try (ScopedDensityBuffer b = c.acquireBuffer(v)) {
+            s.sampleVolume(c, b, v);
+            for (int i = 0; i < v.size(); i++) f(tag, b.get(i));
+        }
+    }
+
+    static void density(HolderLookup.Provider lookup, java.util.List<String> functions, long seed) {
+        DensityVolume[] volumes = {
+            new DensityVolume(5, 9, 5, -16, -64, 32, 4, 8, 4),
+            new DensityVolume(7, 13, 6, 13, 41, -29),
+            new DensityVolume(3, 5, 4, -37, -20, 1000003, 2, 3, 5),
+        };
+        NoiseGeneratorSettings settings = lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+        RandomState state = RandomState.create(lookup.lookupOrThrow(Registries.NOISE), seed, settings);
+        DynamicOps<com.google.gson.JsonElement> ops = lookup.createSerializationContext(JsonOps.INSTANCE);
+        int n = 0;
+        for (String text : functions) {
+            if (text.isEmpty()) continue;
+            DensitySampler s = state.getSampler(DensityFunction.CODEC.parse(ops, JsonParser.parseString(text)).getOrThrow());
+            RandomSource r = source(false, seed);
+            for (int i = 0; i < 40; i++) {
+                int x = r.nextIntBetweenInclusive(-3000, 3000);
+                int y = r.nextIntBetweenInclusive(-64, 319);
+                int z = r.nextIntBetweenInclusive(-3000, 3000);
+                f("point_" + n, s.sampleValue(SamplerContext.EMPTY_UNCACHED, x, y, z));
+            }
+            for (DensityVolume v : volumes) {
+                SamplerContext c = SamplerContext.builder().enableCaches().build();
+                volume("volume_" + n, s, c, v);
+                for (int i = 0; i < 8; i++) f("cached_" + n, s.sampleValue(c, v.minBlockX() + i, v.minBlockY() + i * 3, v.minBlockZ() + i));
+            }
+            n++;
+        }
+        DensitySampler s = state.getSampler(DensityFunction.CODEC.parse(ops, JsonParser.parseString("\"minecraft:overworld/final_density\"")).getOrThrow());
+        volume("chunk", s, SamplerContext.builder().enableCaches().build(), new DensityVolume(16, 384, 16, -160, -64, 4096));
+    }
+
     public static void main(String[] args) throws Exception {
         for (long seed : SEEDS) {
             for (boolean legacy : new boolean[]{true, false}) {
@@ -100,7 +150,13 @@ public class Oracle {
                 normal(NormalNoise.createParity(-3, 0.0), legacy, seed);
             }
         }
-        System.out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        System.out.flush();
+        SharedConstants.tryDetectVersion();
+        java.io.PrintStream out = System.out;
+        System.setOut(System.err);
+        Bootstrap.bootStrap();
+        HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
+        for (long seed : DENSITY_SEEDS) density(lookup, Files.readAllLines(Path.of(args[0])), seed);
+        out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.flush();
     }
 }

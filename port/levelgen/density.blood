@@ -1,0 +1,783 @@
+// Port of net.minecraft.world.level.levelgen.densityfunction.
+// Functions live in one table and refer to each other by index. Equal functions share an index, so caches deduplicate as in Java.
+// Blending with old chunks and structure terrain (beardifier) use the values Java gives when neither is present.
+namespace minecraft.density
+
+pub const AXIS_X: u8 = 1
+pub const AXIS_Y: u8 = 2
+pub const AXIS_Z: u8 = 4
+const AXES_XZ: u8 = 5
+const AXES_ALL: u8 = 7
+const PREPARE: u8 = 8
+
+@derive(Copy, Eq)
+pub enum Unary { Abs, Square, Cube, Sqrt, HalfNegative, QuarterNegative, Reciprocal, Negate, Squeeze, Log, Sign }
+
+@derive(Copy, Eq)
+pub enum Binary { Add, Sub, Mul, Div, Min, Max }
+
+@derive(Copy, Eq)
+pub enum Tiling { Clamp, Repeat, Mirror }
+
+@derive(Copy, Eq)
+pub enum Op {
+    Const { bits: u32, unused: u8 = 0 }
+    Noise { noise: u64, xz: f64, y: f64, shift_x: u64, shift_y: u64, shift_z: u64 }
+    ShiftB { noise: u64, unused: u8 = 0 }
+    Blended { noise: u64, unused: u8 = 0 }
+    Gradient { axis: u8, tiling: Tiling, from: i32, to: i32, from_value: f32, to_value: f32 }
+    Map1 { kind: Unary, input: u64 }
+    Map2 { kind: Binary, left: u64, right: u64 }
+    Clamp { input: u64, lo: f32, hi: f32 }
+    Lerp { alpha: u64, first: u64, second: u64 }
+    Range { input: u64, lo: f32, hi: f32, inside: u64, outside: u64 }
+    Select { input: u64, table: u64 }
+    Spline { table: u64, unused: u8 = 0 }
+    Interpolated { input: u64, cell_xz: i32, cell_y: i32 }
+    Slice { axis: u8, at: i32, input: u64 }
+    FindTop { density: u64, upper: u64, lower: i32, cell: i32 }
+    Cache { input: u64, unused: u8 = 0 }
+    Prepared { input: u64, unused: u8 = 0 }
+    Neutral { bits: u32, axes: u8 }
+}
+
+@derive(Copy)
+struct Node { op: Op, axes: u8 }
+
+pub struct Select { thresholds: Vec<f32>, functions: Vec<u64> }
+
+@derive(Copy)
+pub enum SplineValue { Fixed(f32), Nested(u64) }
+
+pub struct Spline { coordinate: u64, locations: Vec<f32>, values: Vec<SplineValue>, derivatives: Vec<f32> }
+
+pub struct Graph {
+    nodes: Vec<Node>
+    noises: Vec<minecraft.synth.NoiseStack>
+    blended: Vec<minecraft.synth.BlendedNoise>
+    selects: Vec<Select>
+    splines: Vec<Spline>
+    rewritten: Map<u64, u64>
+}
+
+pub fn Graph.new() -> Graph { Graph { nodes: [], noises: [], blended: [], selects: [], splines: [], rewritten: Map.new() } }
+
+fn Graph.spline_axes(g: Graph, table: u64) -> u8 {
+    let axes = g.nodes[g.splines[table].coordinate].axes
+    for v in g.splines[table].values {
+        if v is .Nested(t) { axes = axes | g.spline_axes(t) }
+    }
+    axes
+}
+
+fn Graph.axes_of(g: Graph, op: Op) -> u8 {
+    match op {
+        .Const { .. } => 0,
+        .Noise { xz, y, shift_x, shift_y, shift_z, .. } => {
+            let axes = AXES_ALL
+            if y == 0.0 { axes = axes & AXES_XZ }
+            if xz == 0.0 { axes = axes & AXIS_Y }
+            axes | g.nodes[shift_x].axes | g.nodes[shift_y].axes | g.nodes[shift_z].axes
+        },
+        .ShiftB { .. } => AXES_XZ,
+        .Blended { .. } => AXES_ALL,
+        .Gradient { axis, .. } => axis,
+        .Map1 { input, .. } => g.nodes[input].axes,
+        .Map2 { left, right, .. } => g.nodes[left].axes | g.nodes[right].axes,
+        .Clamp { input, .. } => g.nodes[input].axes,
+        .Lerp { alpha, first, second } => g.nodes[alpha].axes | g.nodes[first].axes | g.nodes[second].axes,
+        .Range { input, inside, outside, .. } => g.nodes[input].axes | g.nodes[inside].axes | g.nodes[outside].axes,
+        .Select { input, table } => {
+            let axes = g.nodes[input].axes
+            for f in g.selects[table].functions { axes = axes | g.nodes[f].axes }
+            axes
+        },
+        .Spline { table, .. } => g.spline_axes(table),
+        .Interpolated { input, .. } => g.nodes[input].axes,
+        .Slice { axis, input, .. } => g.nodes[input].axes & (7 - axis),
+        .FindTop { density, upper, .. } => (g.nodes[density].axes | g.nodes[upper].axes) & AXES_XZ,
+        .Cache { input, .. } => g.nodes[input].axes,
+        .Prepared { input, .. } => g.nodes[input].axes,
+        .Neutral { axes, .. } => axes,
+    }
+}
+
+pub fn Graph.add(mut g: Graph, op: Op) -> u64 {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op == op { return i }
+    }
+    let axes = g.axes_of(op)
+    g.nodes.push(Node { op: op, axes: axes })
+    g.nodes.len() - 1
+}
+
+pub fn Graph.constant(mut g: Graph, value: f32) -> u64 { g.add(Op.Const { bits: value.to_bits() }) }
+
+pub fn Graph.compile(mut g: Graph, function: u64) -> u64 {
+    let prepared = g.rewrite(function, PREPARE)
+    g.rewrite(prepared, AXES_ALL)
+}
+
+fn Graph.rewrite(mut g: Graph, node: u64, rule: u8) -> u64 {
+    let key = node * 16 + rule.to_u64()
+    if g.rewritten.lookup(key) is .Some(done) { return done }
+    let result = if rule == PREPARE { g.prepare(node) } else { g.slice_uniform(node, rule) }
+    g.rewritten.insert(key, result)
+    result
+}
+
+fn Graph.prepare(mut g: Graph, node: u64) -> u64 {
+    match g.nodes[node].op {
+        .Cache { input, .. } => {
+            let inner = g.compile(input)
+            g.add(Op.Prepared { input: inner })
+        },
+        _ => g.rewrite_children(node, PREPARE),
+    }
+}
+
+fn Graph.slice_uniform(mut g: Graph, node: u64, parent: u8) -> u64 {
+    match g.nodes[node].op {
+        .Const { .. } => return node,
+        .Gradient { .. } => return node,
+        _ => (),
+    }
+    let axes = g.nodes[node].axes
+    let result = g.rewrite_children(node, axes)
+    let removed = parent & (7 - axes)
+    let at = result
+    while g.nodes[at].op is .Slice { axis, input, .. } {
+        removed = removed & (7 - axis)
+        at = input
+    }
+    for axis in [AXIS_X, AXIS_Z, AXIS_Y] {
+        if (removed & axis) != 0 { result = g.add(Op.Slice { axis: axis, at: 0, input: result }) }
+    }
+    result
+}
+
+fn Graph.rewrite_spline(mut g: Graph, table: u64, rule: u8) -> u64 {
+    let coordinate = g.rewrite(g.splines[table].coordinate, rule)
+    let same = coordinate == g.splines[table].coordinate
+    let values: Vec<SplineValue> = []
+    for i in 0..g.splines[table].values.len() {
+        match g.splines[table].values[i] {
+            .Fixed(v) => values.push(SplineValue.Fixed(v)),
+            .Nested(t) => {
+                let next = g.rewrite_spline(t, rule)
+                if next != t { same = false }
+                values.push(SplineValue.Nested(next))
+            },
+        }
+    }
+    if same { return table }
+    let locations = g.splines[table].locations.clone()
+    let derivatives = g.splines[table].derivatives.clone()
+    g.splines.push(Spline { coordinate: coordinate, locations: move locations, values: move values, derivatives: move derivatives })
+    g.splines.len() - 1
+}
+
+fn Graph.rewrite_select(mut g: Graph, table: u64, rule: u8) -> u64 {
+    let same = true
+    let functions: Vec<u64> = []
+    for i in 0..g.selects[table].functions.len() {
+        let f = g.selects[table].functions[i]
+        let next = g.rewrite(f, rule)
+        if next != f { same = false }
+        functions.push(next)
+    }
+    if same { return table }
+    let thresholds = g.selects[table].thresholds.clone()
+    g.selects.push(Select { thresholds: move thresholds, functions: move functions })
+    g.selects.len() - 1
+}
+
+fn Graph.rewrite_children(mut g: Graph, node: u64, rule: u8) -> u64 {
+    let op: Op = match g.nodes[node].op {
+        .Noise { noise, xz, y, shift_x, shift_y, shift_z } => {
+            let sx = g.rewrite(shift_x, rule)
+            let sy = g.rewrite(shift_y, rule)
+            let sz = g.rewrite(shift_z, rule)
+            Op.Noise { noise: noise, xz: xz, y: y, shift_x: sx, shift_y: sy, shift_z: sz }
+        },
+        .Map1 { kind, input } => {
+            let i = g.rewrite(input, rule)
+            Op.Map1 { kind: kind, input: i }
+        },
+        .Map2 { kind, left, right } => {
+            let l = g.rewrite(left, rule)
+            let r = g.rewrite(right, rule)
+            Op.Map2 { kind: kind, left: l, right: r }
+        },
+        .Clamp { input, lo, hi } => {
+            let i = g.rewrite(input, rule)
+            Op.Clamp { input: i, lo: lo, hi: hi }
+        },
+        .Lerp { alpha, first, second } => {
+            let a = g.rewrite(alpha, rule)
+            let f = g.rewrite(first, rule)
+            let s = g.rewrite(second, rule)
+            Op.Lerp { alpha: a, first: f, second: s }
+        },
+        .Range { input, lo, hi, inside, outside } => {
+            let i = g.rewrite(input, rule)
+            let yes = g.rewrite(inside, rule)
+            let no = g.rewrite(outside, rule)
+            Op.Range { input: i, lo: lo, hi: hi, inside: yes, outside: no }
+        },
+        .Select { input, table } => {
+            let i = g.rewrite(input, rule)
+            let t = g.rewrite_select(table, rule)
+            Op.Select { input: i, table: t }
+        },
+        .Spline { table, .. } => {
+            let t = g.rewrite_spline(table, rule)
+            Op.Spline { table: t }
+        },
+        .Interpolated { input, cell_xz, cell_y } => {
+            let i = g.rewrite(input, rule)
+            Op.Interpolated { input: i, cell_xz: cell_xz, cell_y: cell_y }
+        },
+        .Slice { axis, at, input } => {
+            let i = g.rewrite(input, rule)
+            Op.Slice { axis: axis, at: at, input: i }
+        },
+        .FindTop { density, upper, lower, cell } => {
+            let d = g.rewrite(density, rule)
+            let u = g.rewrite(upper, rule)
+            Op.FindTop { density: d, upper: u, lower: lower, cell: cell }
+        },
+        other => other,
+    }
+    g.add(op)
+}
+
+struct Cell {
+    volume: Option<minecraft.volume.Volume>
+    buffer: Vec<f32>
+    x: i32
+    y: i32
+    z: i32
+    value: Option<f32>
+}
+
+pub struct Context { cells: Map<u64, Cell>, caching: bool }
+
+pub fn Context.new(caching: bool) -> Context { Context { cells: Map.new(), caching: caching } }
+
+fn map1(kind: Unary, v: f32) -> f32 {
+    match kind {
+        .Abs => v.abs(),
+        .Square => v * v,
+        .Cube => v * v * v,
+        .Sqrt => v.sqrt(),
+        .HalfNegative => if v > 0.0 { v } else { v * 0.5 },
+        .QuarterNegative => if v > 0.0 { v } else { v * 0.25 },
+        .Reciprocal => 1.0 / v,
+        .Negate => -v,
+        .Squeeze => {
+            let c = minecraft.mth.clamp(v, -1.0, 1.0)
+            c / 2.0 - c * c * c / 24.0
+        },
+        .Log => minecraft.mth.log(v.to_f64()).to_f32(),
+        .Sign => if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v },
+    }
+}
+
+@inline
+fn map2(kind: Binary, a: f32, b: f32) -> f32 {
+    match kind {
+        .Add => a + b,
+        .Sub => a - b,
+        .Mul => a * b,
+        .Div => a / b,
+        .Min => minecraft.mth.min(a, b),
+        .Max => minecraft.mth.max(a, b),
+    }
+}
+
+fn mix(alpha: f32, first: f32, second: f32) -> f32 {
+    if alpha == 0.0 { first } else if alpha == 1.0 { second } else { minecraft.mth.lerp(alpha, first, second) }
+}
+
+fn gradient(tiling: Tiling, from: i32, to: i32, from_value: f32, to_value: f32, at: i32) -> f32 {
+    let range = to - from
+    let factor = (to_value - from_value) / range.to_f32()
+    let relative = at - from
+    match tiling {
+        .Clamp => {
+            let lo = if from < to { from } else { to }
+            let hi = if from < to { to } else { from }
+            let c = if at < lo { lo } else if at > hi { hi } else { at }
+            from_value + (c - from).to_f32() * factor
+        },
+        .Repeat => from_value + minecraft.mth.floor_mod(relative, range).to_f32() * factor,
+        .Mirror => {
+            let tile = minecraft.mth.floor_div(relative, range)
+            let local = relative - tile * range
+            from_value + (if (tile & 1) == 0 { local } else { range - local }).to_f32() * factor
+        },
+    }
+}
+
+fn Graph.constant_of(g: Graph, node: u64) -> Option<f32> {
+    match g.nodes[node].op {
+        .Const { bits, .. } => .Some(std.f32.from_bits(bits)),
+        _ => .None,
+    }
+}
+
+fn Graph.is_zero(g: Graph, node: u64) -> bool { g.nodes[node].op == Op.Const { bits: 0 } }
+
+fn Select.pick(s: Select, input: f32) -> u64 {
+    for i in 0..s.thresholds.len() {
+        if input < s.thresholds[i] { return s.functions[i] }
+    }
+    s.functions[s.functions.len() - 1]
+}
+
+fn find_top(g: Graph, mut c: Context, density: u64, x: i32, z: i32, upper: f32, lower: i32, cell: i32) -> f32 {
+    let y = minecraft.mth.floor((upper / cell.to_f32()).to_f64()) * cell
+    while y > lower {
+        if g.value(mut c, density, x, y, z) > 0.0 { return y.to_f32() }
+        y -= cell
+    }
+    lower.to_f32()
+}
+
+@derive(Copy)
+enum Place { Point { x: i32, y: i32, z: i32 }, Cell { volume: minecraft.volume.Volume, index: u64 } }
+
+struct Coordinates { nodes: Vec<u64>, buffers: Vec<Vec<f32>> }
+
+fn coordinate(g: Graph, mut c: Context, mut known: Coordinates, node: u64, place: Place) -> f32 {
+    let index = match place {
+        .Point { .. } => 0,
+        .Cell { index, .. } => index,
+    }
+    for i in 0..known.nodes.len() {
+        if known.nodes[i] == node { return known.buffers[i][index] }
+    }
+    let buffer = match place {
+        .Point { x, y, z } => minecraft.volume.filled(1, g.value(mut c, node, x, y, z)),
+        .Cell { volume, .. } => g.volume(mut c, node, volume),
+    }
+    let result = buffer[index]
+    known.nodes.push(node)
+    known.buffers.push(move buffer)
+    result
+}
+
+fn spline(g: Graph, mut c: Context, mut known: Coordinates, table: u64, place: Place) -> f32 {
+    let input = coordinate(g, mut c, mut known, g.splines[table].coordinate, place)
+    let count = g.splines[table].locations.len()
+    let above: u64 = 0
+    let len = count
+    while len > 0 {
+        let half = len / 2
+        let middle = above + half
+        if input < g.splines[table].locations[middle] {
+            len = half
+        } else {
+            above = middle + 1
+            len -= half + 1
+        }
+    }
+    if above == 0 || above == count {
+        let edge = if above == 0 { 0 } else { count - 1 }
+        let value = spline_value(g, mut c, mut known, table, edge, place)
+        let slope = g.splines[table].derivatives[edge]
+        return if slope == 0.0 { value } else { value + slope * (input - g.splines[table].locations[edge]) }
+    }
+    let start = above - 1
+    let x1 = g.splines[table].locations[start]
+    let x2 = g.splines[table].locations[start + 1]
+    let t = (input - x1) / (x2 - x1)
+    let d1 = g.splines[table].derivatives[start]
+    let d2 = g.splines[table].derivatives[start + 1]
+    let y1 = spline_value(g, mut c, mut known, table, start, place)
+    let y2 = spline_value(g, mut c, mut known, table, start + 1, place)
+    let a = d1 * (x2 - x1) - (y2 - y1)
+    let b = -d2 * (x2 - x1) + (y2 - y1)
+    minecraft.mth.lerp(t, y1, y2) + t * (1.0 - t) * minecraft.mth.lerp(t, a, b)
+}
+
+fn spline_value(g: Graph, mut c: Context, mut known: Coordinates, table: u64, i: u64, place: Place) -> f32 {
+    match g.splines[table].values[i] {
+        .Fixed(v) => v,
+        .Nested(t) => spline(g, mut c, mut known, t, place),
+    }
+}
+
+pub fn Graph.value(g: Graph, mut c: Context, node: u64, x: i32, y: i32, z: i32) -> f32 {
+    match g.nodes[node].op {
+        .Const { bits, .. } => std.f32.from_bits(bits),
+        .Neutral { bits, .. } => std.f32.from_bits(bits),
+        .Noise { noise, xz, y: y_scale, shift_x, shift_y, shift_z } => {
+            let sx = g.value(mut c, shift_x, x, y, z)
+            let sy = g.value(mut c, shift_y, x, y, z)
+            let sz = g.value(mut c, shift_z, x, y, z)
+            g.noises[noise].get(
+                x.to_f64() * xz + sx.to_f64(),
+                y.to_f64() * y_scale + sy.to_f64(),
+                z.to_f64() * xz + sz.to_f64(),
+            )
+        },
+        .ShiftB { noise, .. } => g.noises[noise].get(z.to_f64() * 0.25, x.to_f64() * 0.25, 0.0) * 4.0,
+        .Blended { noise, .. } => g.blended[noise].get(x, y, z),
+        .Gradient { axis, tiling, from, to, from_value, to_value } => {
+            let at = if axis == AXIS_X { x } else if axis == AXIS_Y { y } else { z }
+            gradient(tiling, from, to, from_value, to_value, at)
+        },
+        .Map1 { kind, input } => map1(kind, g.value(mut c, input, x, y, z)),
+        .Map2 { kind, left, right } => {
+            let a = g.value(mut c, left, x, y, z)
+            if kind == Binary.Div {
+                let fixed = g.constant_of(left)
+                if fixed.is_none() {
+                    if g.constant_of(right) is .Some(d) { return a * (1.0 / d) }
+                    if a == 0.0 { return 0.0 }
+                }
+            }
+            map2(kind, a, g.value(mut c, right, x, y, z))
+        },
+        .Clamp { input, lo, hi } => minecraft.mth.clamp(g.value(mut c, input, x, y, z), lo, hi),
+        .Lerp { alpha, first, second } => {
+            let a = g.value(mut c, alpha, x, y, z)
+            if a == 0.0 { return g.value(mut c, first, x, y, z) }
+            if a == 1.0 { return g.value(mut c, second, x, y, z) }
+            let from = g.value(mut c, first, x, y, z)
+            minecraft.mth.lerp(a, from, g.value(mut c, second, x, y, z))
+        },
+        .Range { input, lo, hi, inside, outside } => {
+            let v = g.value(mut c, input, x, y, z)
+            g.value(mut c, if v >= lo && v < hi { inside } else { outside }, x, y, z)
+        },
+        .Select { input, table } => {
+            let v = g.value(mut c, input, x, y, z)
+            g.value(mut c, g.selects[table].pick(v), x, y, z)
+        },
+        .Spline { table, .. } => {
+            let known = Coordinates { nodes: [], buffers: [] }
+            spline(g, mut c, mut known, table, Place.Point { x: x, y: y, z: z })
+        },
+        .Interpolated { input, cell_xz, cell_y } => {
+            let dx = minecraft.mth.floor_mod(x, cell_xz)
+            let dy = minecraft.mth.floor_mod(y, cell_y)
+            let dz = minecraft.mth.floor_mod(z, cell_xz)
+            if dx == 0 && dy == 0 && dz == 0 { return g.value(mut c, input, x, y, z) }
+            let v = minecraft.volume.Volume {
+                size_x: 2, size_y: 2, size_z: 2, min_x: x - dx, min_y: y - dy, min_z: z - dz
+                step_x: cell_xz, step_y: cell_y, step_z: cell_xz
+            }
+            let b = g.volume(mut c, input, v)
+            minecraft.mth.lerp3(
+                dx.to_f32() / cell_xz.to_f32(), dy.to_f32() / cell_y.to_f32(), dz.to_f32() / cell_xz.to_f32(),
+                [b[0], b[2], b[1], b[3], b[4], b[6], b[5], b[7]],
+            )
+        },
+        .Slice { axis, at, input } => {
+            let sx = if axis == AXIS_X { at } else { x }
+            let sy = if axis == AXIS_Y { at } else { y }
+            let sz = if axis == AXIS_Z { at } else { z }
+            g.value(mut c, input, sx, sy, sz)
+        },
+        .FindTop { density, upper, lower, cell } => {
+            let top = g.value(mut c, upper, x, 0, z)
+            find_top(g, mut c, density, x, z, top, lower, cell)
+        },
+        .Cache { input, .. } => g.value(mut c, input, x, y, z),
+        .Prepared { input, .. } => {
+            if !c.caching { return g.value(mut c, input, x, y, z) }
+            if c.cells.get_view(node) is .Some(cell) {
+                if cell.value is .Some(v) {
+                    if cell.x == x && cell.y == y && cell.z == z { return v }
+                }
+                if cell.volume is .Some(v) {
+                    if v.index_of_block(x, y, z) is .Some(i) { return cell.buffer[i] }
+                }
+            }
+            let v = g.value(mut c, input, x, y, z)
+            let old = c.cells.remove(node)
+            let next = match move old {
+                .Some(cell) => Cell { volume: cell.volume, buffer: cell.buffer, x: x, y: y, z: z, value: .Some(v) },
+                .None => Cell { volume: .None, buffer: [], x: x, y: y, z: z, value: .Some(v) },
+            }
+            c.cells.insert(node, move next)
+            v
+        },
+    }
+}
+
+fn along(v: minecraft.volume.Volume, axis: u8, at: i32) -> minecraft.volume.Volume {
+    if axis == AXIS_X {
+        minecraft.volume.Volume { size_x: 1, min_x: at, ..v }
+    } else if axis == AXIS_Y {
+        minecraft.volume.Volume { size_y: 1, min_y: at, ..v }
+    } else {
+        minecraft.volume.Volume { size_z: 1, min_z: at, ..v }
+    }
+}
+
+fn spread(v: minecraft.volume.Volume, axis: u8, source: Vec<f32>, from: minecraft.volume.Volume) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(v.size())
+    for z in 0..v.size_z {
+        for x in 0..v.size_x {
+            for y in 0..v.size_y {
+                let sx = if axis == AXIS_X { 0 } else { x }
+                let sy = if axis == AXIS_Y { 0 } else { y }
+                let sz = if axis == AXIS_Z { 0 } else { z }
+                out.push(source[from.index(sx, sy, sz)])
+            }
+        }
+    }
+    out
+}
+
+fn on_grid(min: i32, step: i32, size: i32, cell: i32) -> bool {
+    (step == cell || size == 1) && minecraft.mth.floor_mod(min, cell) == 0
+}
+
+fn cells_on(min: i32, max: i32, cell: i32) -> i32 {
+    minecraft.mth.floor_div(max, cell) - minecraft.mth.floor_div(min, cell) + 1
+}
+
+fn corners_on(min: i32, max: i32, cell: i32) -> i32 {
+    cells_on(min, max, cell) + (if minecraft.mth.floor_mod(max, cell) == 0 { 0 } else { 1 })
+}
+
+fn lesser(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+fn greater(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+fn fill_cell(
+    mut out: Vec<f32>, v: minecraft.volume.Volume, ox: i32, oy: i32, oz: i32, cell_xz: i32, cell_y: i32, d: [f32; 8],
+) {
+    let inverse_xz = 1.0 / cell_xz.to_f32()
+    let inverse_y = 1.0 / cell_y.to_f32()
+    let y0 = greater(0, -oy)
+    for z in greater(0, -oz)..lesser(cell_xz, v.size_z - oz) {
+        let az = z.to_f32() * inverse_xz
+        let v00 = minecraft.mth.lerp(az, d[0], d[4])
+        let v01 = minecraft.mth.lerp(az, d[2], d[6])
+        let v10 = minecraft.mth.lerp(az, d[1], d[5])
+        let v11 = minecraft.mth.lerp(az, d[3], d[7])
+        for x in greater(0, -ox)..lesser(cell_xz, v.size_x - ox) {
+            let ax = x.to_f32() * inverse_xz
+            let low = minecraft.mth.lerp(ax, v00, v10)
+            let high = minecraft.mth.lerp(ax, v01, v11)
+            let step = (high - low) * inverse_y
+            let value = low + step * y0.to_f32()
+            for y in y0..lesser(cell_y, v.size_y - oy) {
+                out[v.index(ox + x, oy + y, oz + z)] = value
+                value += step
+            }
+        }
+    }
+}
+
+fn interpolate(g: Graph, mut c: Context, input: u64, cell_xz: i32, cell_y: i32, v: minecraft.volume.Volume) -> Vec<f32> {
+    let min_x = minecraft.mth.floor_div(v.min_x, cell_xz) * cell_xz
+    let min_y = minecraft.mth.floor_div(v.min_y, cell_y) * cell_y
+    let min_z = minecraft.mth.floor_div(v.min_z, cell_xz) * cell_xz
+    let cv = minecraft.volume.Volume {
+        size_x: corners_on(v.min_x, v.max_x(), cell_xz)
+        size_y: corners_on(v.min_y, v.max_y(), cell_y)
+        size_z: corners_on(v.min_z, v.max_z(), cell_xz)
+        min_x: min_x, min_y: min_y, min_z: min_z
+        step_x: cell_xz, step_y: cell_y, step_z: cell_xz
+    }
+    let b = g.volume(mut c, input, cv)
+    let out = minecraft.volume.filled(v.size(), 0.0)
+    for z in 0..cells_on(v.min_z, v.max_z(), cell_xz) {
+        let z1 = lesser(z + 1, cv.size_z - 1)
+        for x in 0..cells_on(v.min_x, v.max_x(), cell_xz) {
+            let x1 = lesser(x + 1, cv.size_x - 1)
+            for y in 0..cells_on(v.min_y, v.max_y(), cell_y) {
+                let y1 = lesser(y + 1, cv.size_y - 1)
+                let d = [
+                    b[cv.index(x, y, z)], b[cv.index(x1, y, z)], b[cv.index(x, y1, z)], b[cv.index(x1, y1, z)],
+                    b[cv.index(x, y, z1)], b[cv.index(x1, y, z1)], b[cv.index(x, y1, z1)], b[cv.index(x1, y1, z1)],
+                ]
+                fill_cell(
+                    mut out, v, cv.block_x(x) - v.min_x, cv.block_y(y) - v.min_y, cv.block_z(z) - v.min_z, cell_xz, cell_y, d,
+                )
+            }
+        }
+    }
+    out
+}
+
+pub fn Graph.volume(g: Graph, mut c: Context, node: u64, v: minecraft.volume.Volume) -> Vec<f32> {
+    match g.nodes[node].op {
+        .Const { bits, .. } => minecraft.volume.filled(v.size(), std.f32.from_bits(bits)),
+        .Neutral { bits, .. } => minecraft.volume.filled(v.size(), std.f32.from_bits(bits)),
+        .Noise { noise, xz, y: y_scale, shift_x, shift_y, shift_z } => {
+            if g.is_zero(shift_x) && g.is_zero(shift_y) && g.is_zero(shift_z) {
+                let out = minecraft.volume.filled(v.size(), 0.0)
+                g.noises[noise].add_to_volume(mut out, v, xz, y_scale, 1.0)
+                return out
+            }
+            let out = g.volume(mut c, shift_x, v)
+            let sy = g.volume(mut c, shift_y, v)
+            let sz = g.volume(mut c, shift_z, v)
+            let i: u64 = 0
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    for y in 0..v.size_y {
+                        out[i] = g.noises[noise].get(
+                            v.block_x(x).to_f64() * xz + out[i].to_f64(),
+                            v.block_y(y).to_f64() * y_scale + sy[i].to_f64(),
+                            v.block_z(z).to_f64() * xz + sz[i].to_f64(),
+                        )
+                        i += 1
+                    }
+                }
+            }
+            out
+        },
+        .ShiftB { noise, .. } => {
+            let turned = minecraft.volume.Volume {
+                size_x: v.size_z, size_y: v.size_x, size_z: 1, min_x: v.min_z, min_y: v.min_x, min_z: 0
+                step_x: v.step_z, step_y: v.step_x, step_z: 1
+            }
+            let b = minecraft.volume.filled(turned.size(), 0.0)
+            g.noises[noise].add_to_volume(mut b, turned, 0.25, 0.25, 4.0)
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    for _ in 0..v.size_y { out.push(b[turned.index(z, x, 0)]) }
+                }
+            }
+            out
+        },
+        .Blended { noise, .. } => g.blended[noise].volume(v),
+        .Gradient { axis, tiling, from, to, from_value, to_value } => {
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    for y in 0..v.size_y {
+                        let at = if axis == AXIS_X { v.block_x(x) } else if axis == AXIS_Y { v.block_y(y) } else { v.block_z(z) }
+                        out.push(gradient(tiling, from, to, from_value, to_value, at))
+                    }
+                }
+            }
+            out
+        },
+        .Map1 { kind, input } => {
+            let out = g.volume(mut c, input, v)
+            for i in 0..out.len() { out[i] = map1(kind, out[i]) }
+            out
+        },
+        .Map2 { kind, left, right } => {
+            let out = g.volume(mut c, left, v)
+            if kind == Binary.Div && g.constant_of(left).is_none() {
+                if g.constant_of(right) is .Some(d) {
+                    let factor = 1.0 / d
+                    for i in 0..out.len() { out[i] = out[i] * factor }
+                    return out
+                }
+            }
+            let other = g.volume(mut c, right, v)
+            for i in 0..out.len() {
+                out[i] = match kind {
+                    .Min => if other[i] < out[i] { other[i] } else { out[i] },
+                    .Max => if other[i] > out[i] { other[i] } else { out[i] },
+                    _ => map2(kind, out[i], other[i]),
+                }
+            }
+            out
+        },
+        .Clamp { input, lo, hi } => {
+            let out = g.volume(mut c, input, v)
+            for i in 0..out.len() { out[i] = minecraft.mth.clamp(out[i], lo, hi) }
+            out
+        },
+        .Lerp { alpha, first, second } => {
+            let out = g.volume(mut c, alpha, v)
+            let a = g.volume(mut c, first, v)
+            let b = g.volume(mut c, second, v)
+            for i in 0..out.len() { out[i] = mix(out[i], a[i], b[i]) }
+            out
+        },
+        .Range { input, lo, hi, inside, outside } => {
+            let out = g.volume(mut c, inside, v)
+            let chosen = g.volume(mut c, input, v)
+            let no = g.volume(mut c, outside, v)
+            for i in 0..out.len() {
+                if !(chosen[i] >= lo && chosen[i] < hi) { out[i] = no[i] }
+            }
+            out
+        },
+        .Select { input, table } => {
+            let out = g.volume(mut c, input, v)
+            let choices: Vec<Vec<f32>> = []
+            for i in 0..g.selects[table].functions.len() { choices.push(g.volume(mut c, g.selects[table].functions[i], v)) }
+            for i in 0..out.len() {
+                let k: u64 = 0
+                while k < g.selects[table].thresholds.len() && !(out[i] < g.selects[table].thresholds[k]) { k += 1 }
+                out[i] = choices[k][i]
+            }
+            out
+        },
+        .Spline { table, .. } => {
+            let known = Coordinates { nodes: [], buffers: [] }
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for i in 0..v.size() { out.push(spline(g, mut c, mut known, table, Place.Cell { volume: v, index: i })) }
+            out
+        },
+        .Interpolated { input, cell_xz, cell_y } => {
+            if on_grid(v.min_x, v.step_x, v.size_x, cell_xz)
+                && on_grid(v.min_y, v.step_y, v.size_y, cell_y)
+                && on_grid(v.min_z, v.step_z, v.size_z, cell_xz) {
+                return g.volume(mut c, input, v)
+            }
+            if v.step_x == 1 && v.step_y == 1 && v.step_z == 1 { return interpolate(g, mut c, input, cell_xz, cell_y, v) }
+            let blocks = minecraft.volume.Volume {
+                size_x: v.size_x * v.step_x, size_y: v.size_y * v.step_y, size_z: v.size_z * v.step_z
+                min_x: v.min_x, min_y: v.min_y, min_z: v.min_z
+            }
+            let b = interpolate(g, mut c, input, cell_xz, cell_y, blocks)
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    for y in 0..v.size_y { out.push(b[blocks.index(x * v.step_x, y * v.step_y, z * v.step_z)]) }
+                }
+            }
+            out
+        },
+        .Slice { axis, at, input } => {
+            let from = along(v, axis, at)
+            let b = g.volume(mut c, input, from)
+            if from == v { b } else { spread(v, axis, b, from) }
+        },
+        .FindTop { density, upper, lower, cell } => {
+            let from = along(v, AXIS_Y, 0)
+            let b = g.volume(mut c, upper, from)
+            for z in 0..from.size_z {
+                for x in 0..from.size_x {
+                    let i = from.index(x, 0, z)
+                    b[i] = find_top(g, mut c, density, from.block_x(x), from.block_z(z), b[i], lower, cell)
+                }
+            }
+            if from == v { b } else { spread(v, AXIS_Y, b, from) }
+        },
+        .Cache { input, .. } => g.volume(mut c, input, v),
+        .Prepared { input, .. } => {
+            if !c.caching { return g.volume(mut c, input, v) }
+            if c.cells.get_view(node) is .Some(cell) {
+                if cell.volume is .Some(known) {
+                    if known == v { return cell.buffer.clone() }
+                }
+            }
+            let b = g.volume(mut c, input, v)
+            let old = c.cells.remove(node)
+            let next = match move old {
+                .Some(cell) => Cell { volume: .Some(v), buffer: b.clone(), x: cell.x, y: cell.y, z: cell.z, value: cell.value },
+                .None => Cell { volume: .Some(v), buffer: b.clone(), x: 0, y: 0, z: 0, value: .None },
+            }
+            c.cells.insert(node, move next)
+            b
+        },
+    }
+}

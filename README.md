@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> Nothing is playable yet. Only random number generation and terrain noise are ported.
+> Nothing is playable yet. Only random number generation, noise and the shape of Overworld terrain are ported.
 
 ## Status
 
@@ -17,9 +17,11 @@
 |---|---|---|
 | [`util/mth`](port/util/mth.blood) | Functions used so far | Everything else |
 | [`levelgen/random`](port/levelgen/random.blood) | Legacy and Xoroshiro generators, positional factories, gaussians | Codecs |
-| [`levelgen/synth`](port/levelgen/synth.blood) | Perlin, simplex, noise stacks, normal noise | Smeared and blended noise, volume sampling, Nether variant, codecs |
+| [`levelgen/synth`](port/levelgen/synth.blood) | Perlin, simplex, smeared and blended noise, noise stacks, normal noise | Nether variant, codecs |
+| [`levelgen/density`](port/levelgen/density.blood) | Every density function the Overworld uses, sampled by point or by volume, with caches | `pow`, rounding, End islands, distance to a point, blending with old chunks, structure terrain |
+| [`levelgen/density_json`](port/levelgen/density_json.blood) | Density functions and noises read from your copy of the game | Dimensions with the legacy generator |
 
-277,024 values match Minecraft's own classes, bit for bit.
+824,326 values match Minecraft's own classes, bit for bit, including the full terrain density of three Overworld chunks.
 
 ## Getting started
 
@@ -43,8 +45,9 @@ MC_JAR=path/to/26.3.jar MC_LIBS=path/to/libraries MC_JAVA=path/to/jdk-25 ./tools
 ## Roadmap
 
 - [x] Random number generation and noise
-- [ ] Density functions
+- [x] Overworld density functions
 - [ ] Blocks, chunks and raw Overworld terrain
+- [ ] Nether and End density functions
 - [ ] Biomes, surface rules, caves and structures
 - [ ] World files that open in Minecraft
 - [ ] Minimal server for the official client

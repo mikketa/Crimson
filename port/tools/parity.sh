@@ -15,9 +15,10 @@ trap 'rm -rf "$out"' EXIT
 
 cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/Oracle.java
-"$MC_JAVA/bin/java" -cp "$out:$cp" Oracle > "$out/java.txt"
+"$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity/functions.txt > "$out/java.txt" 2> "$out/java.log" || { tail -30 "$out/java.log"; exit 1; }
 "$blood" build minecraft.parity.main -o "$out/parity"
-"$out/parity" > "$out/blood.txt"
+(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen)
+"$out/parity" "$out/data" parity/functions.txt > "$out/blood.txt"
 
 total=$(wc -l < "$out/java.txt")
 [ "$total" -gt 0 ] || { echo "the Java reference is empty"; exit 1; }

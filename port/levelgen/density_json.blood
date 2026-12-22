@@ -1,0 +1,281 @@
+// Reads density functions and noises from the worldgen JSON files of the player's own copy of the game.
+// `root` is the `data` folder of the game. Only dimensions without `legacy_random_source` are seeded like Java.
+namespace minecraft.density_json
+
+pub struct Unsupported { what: str }
+
+pub struct Loader {
+    root: str
+    graph: minecraft.density.Graph
+    random: minecraft.random.Positional
+    functions: Map<str, u64>
+    noises: Map<str, u64>
+}
+
+pub fn Loader.new(root: str, seed: i64) -> Loader {
+    let random = minecraft.random.RandomSource.xoroshiro(seed)
+    let positional = random.fork_positional()
+    Loader { root: root.clone(), graph: minecraft.density.Graph.new(), random: positional, functions: Map.new(), noises: Map.new() }
+}
+
+fn qualified(id: str) -> str { if id.contains(":") { id.clone() } else { "minecraft:$id" } }
+
+fn Loader.read(l: Loader, kind: str, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let colon = id.find(":")?
+    let space = id[0..colon]
+    let path = id[colon + 1..id.len()]
+    std.sys.Fs.read_text("${l.root}/$space/worldgen/$kind/$path.json")?
+}
+
+fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.raw()?)? }
+
+fn field_number(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { number(c.field(key)?)? }
+
+fn Loader.noise(mut l: Loader, name: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let id = qualified(name)
+    if l.noises.lookup(id) is .Some(known) { return known }
+    let text = l.read("noise", id)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    if !c.bool_or("normalize", true)? { fail Unsupported { what: "noise without normalize: $id" } }
+    let modifiers: Vec<f64> = []
+    if c.get_field("amplitude_modifiers")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(m) { modifiers.push(m.as_f64()?) }
+    }
+    let n = minecraft.synth.NormalNoise.new(
+        c.field("base_octave")?.as_i64()?.to_i32(), c.u64_or("octave_count", 1)?, c.f64_or("base_amplitude", 1.0)?, modifiers,
+    )
+    let random = l.random.from_hash_of(id)
+    l.graph.noises.push(n.create(mut random))
+    let index = l.graph.noises.len() - 1
+    l.noises.insert(id, index)
+    index
+}
+
+pub fn Loader.parse(mut l: Loader, text: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let bytes = std.bytes.of_str(text)
+    l.function(std.json.Cursor.new(bytes))?
+}
+
+fn Loader.reference(mut l: Loader, name: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let id = qualified(name)
+    if l.functions.lookup(id) is .Some(known) { return known }
+    let text = l.read("density_function", id)?
+    let index = l.parse(text)?
+    l.functions.insert(id, index)
+    index
+}
+
+fn Loader.input(mut l: Loader, c: std.json.Cursor, key: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    l.function(c.field(key)?)?
+}
+
+fn Loader.shift(mut l: Loader, c: std.json.Cursor, key: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    match c.get_field(key)? {
+        .Some(f) => l.function(f)?,
+        .None => l.graph.constant(0.0),
+    }
+}
+
+fn Loader.unary(mut l: Loader, c: std.json.Cursor, kind: minecraft.density.Unary) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let input = l.input(c, "input")?
+    l.graph.add(minecraft.density.Op.Map1 { kind: kind, input: input })
+}
+
+fn Loader.binary(mut l: Loader, c: std.json.Cursor, kind: minecraft.density.Binary) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let left = l.input(c, "left")?
+    let right = l.input(c, "right")?
+    l.graph.add(minecraft.density.Op.Map2 { kind: kind, left: left, right: right })
+}
+
+fn Loader.shifted(mut l: Loader, c: std.json.Cursor, y: f64) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let noise = l.noise(c.field("noise")?.as_str()?)?
+    let zero = l.graph.constant(0.0)
+    let four = l.graph.constant(4.0)
+    let base = l.graph.add(minecraft.density.Op.Noise { noise: noise, xz: 0.25, y: y, shift_x: zero, shift_y: zero, shift_z: zero })
+    l.graph.add(minecraft.density.Op.Map2 { kind: minecraft.density.Binary.Mul, left: base, right: four })
+}
+
+fn Loader.spline(mut l: Loader, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let coordinate = l.input(c, "coordinate")?
+    let locations: Vec<f32> = []
+    let values: Vec<minecraft.density.SplineValue> = []
+    let derivatives: Vec<f32> = []
+    let points = c.field("points")?
+    while points.next_elem()? is .Some(p) {
+        locations.push(field_number(p, "location")?)
+        derivatives.push(field_number(p, "derivative")?)
+        let value = p.field("value")?
+        if value.kind()? == std.json.Kind.Object {
+            let nested = l.spline(value)?
+            values.push(minecraft.density.SplineValue.Nested(nested))
+        } else {
+            values.push(minecraft.density.SplineValue.Fixed(number(value)?))
+        }
+    }
+    l.graph.splines.push(minecraft.density.Spline {
+        coordinate: coordinate, locations: move locations, values: move values, derivatives: move derivatives
+    })
+    l.graph.splines.len() - 1
+}
+
+fn axis(c: std.json.Cursor) -> u8 fails { std.json.Bad, Unsupported } {
+    match c.field("axis")?.as_str()? {
+        "x" => minecraft.density.AXIS_X,
+        "y" => minecraft.density.AXIS_Y,
+        "z" => minecraft.density.AXIS_Z,
+        other => fail Unsupported { what: "axis $other" },
+    }
+}
+
+fn tiling(name: str) -> minecraft.density.Tiling fails { Unsupported } {
+    match name {
+        "clamp_to_edge" => minecraft.density.Tiling.Clamp,
+        "repeat" => minecraft.density.Tiling.Repeat,
+        "mirrored_repeat" => minecraft.density.Tiling.Mirror,
+        other => fail Unsupported { what: "tiling $other" },
+    }
+}
+
+fn whole(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad } { c.field(key)?.as_i64()?.to_i32() }
+
+fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    match c.kind()? {
+        .Number => return l.graph.constant(number(c)?),
+        .Str => return l.reference(c.as_str()?)?,
+        _ => (),
+    }
+    let id = qualified(c.field("type")?.as_str()?)
+    match id {
+        "minecraft:constant" => l.graph.constant(field_number(c, "value")?),
+        "minecraft:abs" => l.unary(c, minecraft.density.Unary.Abs)?,
+        "minecraft:square" => l.unary(c, minecraft.density.Unary.Square)?,
+        "minecraft:cube" => l.unary(c, minecraft.density.Unary.Cube)?,
+        "minecraft:sqrt" => l.unary(c, minecraft.density.Unary.Sqrt)?,
+        "minecraft:half_negative" => l.unary(c, minecraft.density.Unary.HalfNegative)?,
+        "minecraft:quarter_negative" => l.unary(c, minecraft.density.Unary.QuarterNegative)?,
+        "minecraft:reciprocal" => l.unary(c, minecraft.density.Unary.Reciprocal)?,
+        "minecraft:negate" => l.unary(c, minecraft.density.Unary.Negate)?,
+        "minecraft:squeeze" => l.unary(c, minecraft.density.Unary.Squeeze)?,
+        "minecraft:log" => l.unary(c, minecraft.density.Unary.Log)?,
+        "minecraft:sign" => l.unary(c, minecraft.density.Unary.Sign)?,
+        "minecraft:add" => l.binary(c, minecraft.density.Binary.Add)?,
+        "minecraft:sub" => l.binary(c, minecraft.density.Binary.Sub)?,
+        "minecraft:mul" => l.binary(c, minecraft.density.Binary.Mul)?,
+        "minecraft:div" => l.binary(c, minecraft.density.Binary.Div)?,
+        "minecraft:min" => l.binary(c, minecraft.density.Binary.Min)?,
+        "minecraft:max" => l.binary(c, minecraft.density.Binary.Max)?,
+        "minecraft:noise" => {
+            let noise = l.noise(c.field("noise")?.as_str()?)?
+            let sx = l.shift(c, "shift_x")?
+            let sy = l.shift(c, "shift_y")?
+            let sz = l.shift(c, "shift_z")?
+            let xz = c.field("xz_scale")?.as_f64()?
+            let y = c.field("y_scale")?.as_f64()?
+            l.graph.add(minecraft.density.Op.Noise { noise: noise, xz: xz, y: y, shift_x: sx, shift_y: sy, shift_z: sz })
+        },
+        "minecraft:shift" => l.shifted(c, 0.25)?,
+        "minecraft:shift_a" => l.shifted(c, 0.0)?,
+        "minecraft:shift_b" => {
+            let noise = l.noise(c.field("noise")?.as_str()?)?
+            l.graph.add(minecraft.density.Op.ShiftB { noise: noise })
+        },
+        "minecraft:old_blended_noise" => {
+            let random = l.random.from_hash_of("minecraft:terrain")
+            let n = minecraft.synth.BlendedNoise.new(
+                mut random, c.field("xz_scale")?.as_f64()?, c.field("y_scale")?.as_f64()?, c.field("xz_factor")?.as_f64()?,
+                c.field("y_factor")?.as_f64()?, c.field("smear_scale_multiplier")?.as_f64()?,
+            )
+            l.graph.blended.push(move n)
+            l.graph.add(minecraft.density.Op.Blended { noise: l.graph.blended.len() - 1 })
+        },
+        "minecraft:gradient" => {
+            let tiles = tiling(c.str_or("tiling", "clamp_to_edge")?)?
+            l.graph.add(minecraft.density.Op.Gradient {
+                axis: axis(c)?, tiling: tiles, from: whole(c, "from_coordinate")?, to: whole(c, "to_coordinate")?
+                from_value: field_number(c, "from_value")?, to_value: field_number(c, "to_value")?
+            })
+        },
+        "minecraft:clamp" => {
+            let input = l.input(c, "input")?
+            l.graph.add(minecraft.density.Op.Clamp { input: input, lo: field_number(c, "min")?, hi: field_number(c, "max")? })
+        },
+        "minecraft:lerp" => {
+            let alpha = l.input(c, "alpha")?
+            let first = l.input(c, "first")?
+            let second = l.input(c, "second")?
+            l.graph.add(minecraft.density.Op.Lerp { alpha: alpha, first: first, second: second })
+        },
+        "minecraft:range_choice" => {
+            let input = l.input(c, "input")?
+            let inside = l.input(c, "when_in_range")?
+            let outside = l.input(c, "when_out_of_range")?
+            l.graph.add(minecraft.density.Op.Range {
+                input: input, lo: field_number(c, "min_inclusive")?, hi: field_number(c, "max_exclusive")?, inside: inside, outside: outside
+            })
+        },
+        "minecraft:interval_select" => {
+            let input = l.input(c, "input")?
+            let thresholds: Vec<f32> = []
+            let functions: Vec<u64> = []
+            let limits = c.field("thresholds")?
+            while limits.next_elem()? is .Some(t) { thresholds.push(number(t)?) }
+            let choices = c.field("functions")?
+            while choices.next_elem()? is .Some(f) {
+                let index = l.function(f)?
+                functions.push(index)
+            }
+            l.graph.selects.push(minecraft.density.Select { thresholds: move thresholds, functions: move functions })
+            l.graph.add(minecraft.density.Op.Select { input: input, table: l.graph.selects.len() - 1 })
+        },
+        "minecraft:spline" => {
+            let table = l.spline(c.field("spline")?)?
+            l.graph.add(minecraft.density.Op.Spline { table: table })
+        },
+        "minecraft:interpolated" => {
+            let input = l.input(c, "input")?
+            l.graph.add(minecraft.density.Op.Interpolated { input: input, cell_xz: whole(c, "cell_size_xz")?, cell_y: whole(c, "cell_size_y")? })
+        },
+        "minecraft:slice" => {
+            let input = l.input(c, "input")?
+            l.graph.add(minecraft.density.Op.Slice { axis: axis(c)?, at: whole(c, "coordinate")?, input: input })
+        },
+        "minecraft:find_top_surface" => {
+            let density = l.input(c, "density")?
+            let upper = l.input(c, "upper_bound")?
+            l.graph.add(minecraft.density.Op.FindTop {
+                density: density, upper: upper, lower: whole(c, "lower_bound")?, cell: whole(c, "cell_height")?
+            })
+        },
+        "minecraft:cache" => {
+            let input = l.input(c, "input")?
+            l.graph.add(minecraft.density.Op.Cache { input: input })
+        },
+        "minecraft:blend_density" => l.input(c, "input")?,
+        "minecraft:blend_alpha" => l.graph.add(minecraft.density.Op.Neutral { bits: (1.0f32).to_bits(), axes: 5 }),
+        "minecraft:blend_offset" => l.graph.add(minecraft.density.Op.Neutral { bits: 0, axes: 5 }),
+        "minecraft:beardifier" => l.graph.add(minecraft.density.Op.Neutral { bits: 0, axes: 7 }),
+        _ => fail Unsupported { what: "density function $id" },
+    }
+}

@@ -87,7 +87,53 @@ fn dump_normal(mut b: std.bytes.Bytes, n: minecraft.synth.NormalNoise, legacy: b
     }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn dump_buffer(mut b: std.bytes.Bytes, tag: str, values: Vec<f32>) {
+    for v in values { line(mut b, tag, v.to_bits().to_u64()) }
+}
+
+const DENSITY_SEEDS: [i64; 3] = [0, 42, -4172144997902289642]
+
+fn dump_density(mut b: std.bytes.Bytes, root: str, functions: str, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let volumes = [
+        minecraft.volume.Volume { size_x: 5, size_y: 9, size_z: 5, min_x: -16, min_y: -64, min_z: 32, step_x: 4, step_y: 8, step_z: 4 },
+        minecraft.volume.Volume { size_x: 7, size_y: 13, size_z: 6, min_x: 13, min_y: 41, min_z: -29 },
+        minecraft.volume.Volume { size_x: 3, size_y: 5, size_z: 4, min_x: -37, min_y: -20, min_z: 1000003, step_x: 2, step_y: 3, step_z: 5 },
+    ]
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let n: u64 = 0
+    for text in functions.lines() {
+        if text.is_empty() { continue }
+        let f = l.graph.compile(l.parse(text)?)
+        let r = source(false, seed)
+        let free = minecraft.density.Context.new(false)
+        for _ in 0..40u64 {
+            let x = r.next_int_between_inclusive(-3000, 3000)
+            let y = r.next_int_between_inclusive(-64, 319)
+            let z = r.next_int_between_inclusive(-3000, 3000)
+            line(mut b, "point_$n", l.graph.value(mut free, f, x, y, z).to_bits().to_u64())
+        }
+        for v in volumes {
+            let c = minecraft.density.Context.new(true)
+            dump_buffer(mut b, "volume_$n", l.graph.volume(mut c, f, v))
+            for i in 0..8i32 {
+                line(mut b, "cached_$n", l.graph.value(mut c, f, v.min_x + i, v.min_y + i * 3, v.min_z + i).to_bits().to_u64())
+            }
+        }
+        n += 1
+    }
+    let chunk = minecraft.volume.Volume { size_x: 16, size_y: 384, size_z: 16, min_x: -160, min_y: -64, min_z: 4096 }
+    let f = l.graph.compile(l.parse("\"minecraft:overworld/final_density\"")?)
+    let c = minecraft.density.Context.new(true)
+    dump_buffer(mut b, "chunk", l.graph.volume(mut c, f, chunk))
+}
+
+pub fn main()
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
     let b = std.bytes.Bytes.new()
     for seed in SEEDS {
         for legacy in [true, false] {
@@ -103,5 +149,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             dump_normal(mut b, silent, legacy, seed)
         }
     }
+    let args = std.os.args()
+    let functions = std.sys.Fs.read_text(args[1])?
+    for seed in DENSITY_SEEDS { dump_density(mut b, args[0], functions, seed)? }
     std.sys.Stdio.write_out(b)?
 }

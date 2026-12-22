@@ -22,6 +22,30 @@ pub fn smoothstep(x: f32) -> f32 { x * x * x * (x * (x * 6.0 - 15.0) + 10.0) }
 pub fn smoothstep_derivative(x: f32) -> f32 { 30.0f32 * x * x * (x - 1.0) * (x - 1.0) }
 
 @inline
+pub fn min(a: f32, b: f32) -> f32 {
+    if a != a { return a }
+    if a == 0.0 && b == 0.0 && b.to_bits() == 0x8000_0000 { return b }
+    if a <= b { a } else { b }
+}
+
+@inline
+pub fn max(a: f32, b: f32) -> f32 {
+    if a != a { return a }
+    if a == 0.0 && b == 0.0 && a.to_bits() == 0x8000_0000 { return b }
+    if a >= b { a } else { b }
+}
+
+@inline
+pub fn clamp(value: f32, lo: f32, hi: f32) -> f32 { if value < lo { lo } else { min(value, hi) } }
+
+pub fn floor_div(a: i32, b: i32) -> i32 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+pub fn floor_mod(a: i32, b: i32) -> i32 { a - floor_div(a, b) * b }
+
+@inline
 pub fn lerp(a: f32, p0: f32, p1: f32) -> f32 { p0 + a * (p1 - p0) }
 
 @inline

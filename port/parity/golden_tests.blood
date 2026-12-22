@@ -33,3 +33,23 @@ test "octaves don't depend on each other" {
     assert full.layers.len() == 4 && muted.layers.len() == 2
     assert full.layers[2].noise.perlin(1.5, 2.5, 3.5) == muted.layers[0].noise.perlin(1.5, 2.5, 3.5)
 }
+
+test "equal functions share an index" {
+    let g = minecraft.density.Graph.new()
+    let a = g.constant(1.5)
+    let b = g.constant(1.5)
+    let c = g.constant(-1.5)
+    assert a == b && a != c
+}
+
+test "interpolation is exact on a linear gradient" {
+    let g = minecraft.density.Graph.new()
+    let ramp = g.add(minecraft.density.Op.Gradient {
+        axis: minecraft.density.AXIS_Y, tiling: minecraft.density.Tiling.Clamp, from: -64, to: 64, from_value: -64.0, to_value: 64.0
+    })
+    let f = g.compile(g.add(minecraft.density.Op.Interpolated { input: ramp, cell_xz: 4, cell_y: 8 }))
+    let v = minecraft.volume.Volume { size_x: 5, size_y: 20, size_z: 3, min_x: -3, min_y: -11, min_z: 6 }
+    let c = minecraft.density.Context.new(true)
+    let values = g.volume(mut c, f, v)
+    for y in 0..20i32 { assert values[v.index(4, y, 2)] == (y - 11).to_f32() }
+}
