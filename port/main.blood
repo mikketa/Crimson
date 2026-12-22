@@ -1,0 +1,19 @@
+// The command line: `slice` draws terrain, `parity` prints the values that tools/parity.sh compares with Java.
+namespace minecraft
+
+const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS]\n  crimson parity DATA FUNCTIONS\n"
+
+pub fn main()
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let args = std.os.args()
+    let rest = if args.is_empty() { [] } else { args.slice(1, args.len()) }
+    if rest.len() >= 3 && args[0] == "slice" {
+        minecraft.slice.run(rest)?
+    } else if rest.len() == 2 && args[0] == "parity" {
+        minecraft.parity.run(rest)?
+    } else {
+        std.sys.Stdio.write_out(std.bytes.of_str(USAGE))?
+    }
+}

@@ -1,0 +1,32 @@
+// The blocks that raw terrain is made of. The full block registry isn't ported yet.
+namespace minecraft.block
+
+@derive(Copy, Eq)
+pub enum Block { Air, Stone, Water, Lava }
+
+pub fn Block.id(b: Block) -> u64 {
+    match b {
+        .Air => 0,
+        .Stone => 1,
+        .Water => 2,
+        .Lava => 3,
+    }
+}
+
+pub fn Block.name(b: Block) -> str {
+    match b {
+        .Air => "minecraft:air",
+        .Stone => "minecraft:stone",
+        .Water => "minecraft:water",
+        .Lava => "minecraft:lava",
+    }
+}
+
+pub fn from_name(name: str) -> Option<Block> {
+    for b in [Block.Air, Block.Stone, Block.Water, Block.Lava] {
+        if b.name() == name { return .Some(b) }
+    }
+    .None
+}
+
+pub fn Block.is_fluid(b: Block) -> bool { b == Block.Water || b == Block.Lava }

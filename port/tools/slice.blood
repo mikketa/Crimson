@@ -1,0 +1,54 @@
+// Draws a vertical slice of generated terrain as a BMP picture, one pixel per block.
+// Arguments: the game's data folder, the seed, the output file, then optionally the first chunk x, the block z and the width in chunks.
+namespace minecraft.slice
+
+fn color(b: minecraft.block.Block, y: i32) -> [u8; 3] {
+    match b {
+        .Air => if y >= 63 { [235, 206, 160] } else { [38, 30, 30] },
+        .Stone => {
+            let shade = (95 + (y + 64) / 6).to_u8()
+            [shade, shade, shade]
+        },
+        .Water => [200, 105, 45],
+        .Lava => [30, 110, 245],
+    }
+}
+
+fn option(args: Vec<str>, i: u64, fallback: i64) -> i64 fails { std.Malformed } {
+    if i >= args.len() { return fallback }
+    try { std.num.parse_i64(args[i])? } catch { std.Overflow {} => fail std.Malformed { at: i }, _ => ? }
+}
+
+fn header(width: i32, height: i32, size: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("BM")
+    for v in [54 + size, 0, 54, 40, width.to_u32(), height.to_u32(), 24 * 65536 + 1, 0, size, 0, 0, 0, 0] { b.push_u32_le(v) }
+    b
+}
+
+fn draw(g: minecraft.generator.Generator, first: i32, z: i32, count: i32) -> std.bytes.Bytes {
+    let chunks: Vec<minecraft.chunk.Chunk> = []
+    for i in 0..count { chunks.push(g.fill(first + i, z >> 4)) }
+    let b = header(count * 16, g.height, (count * 16 * 3 * g.height).to_u32())
+    for y in g.min_y..g.min_y + g.height {
+        for i in 0..chunks.len() {
+            for x in 0..16i32 {
+                let rgb = color(chunks[i].get(x, y, z & 15), y)
+                for k in 0..3u64 { b.push_byte(rgb[k]) }
+            }
+        }
+    }
+    b
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let seed = option(args, 1, 0)?
+    let first = option(args, 3, 0)?.to_i32()
+    let z = option(args, 4, 0)?.to_i32()
+    let count = option(args, 5, 48)?.to_i32()
+    let g = minecraft.generator.Generator.load(args[0], "minecraft:overworld", seed)?
+    std.sys.Fs.write_atomic(args[2], draw(g, first, z, count))?
+}

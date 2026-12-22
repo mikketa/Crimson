@@ -3,14 +3,23 @@ import com.google.gson.JsonParser;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
+import java.lang.reflect.Method;
 import java.nio.file.*;
 import net.minecraft.SharedConstants;
-import net.minecraft.core.HolderLookup;
+import net.minecraft.core.*;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.resources.*;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.tags.*;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.*;
+import net.minecraft.world.level.biome.*;
+import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.levelgen.*;
+import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.densityfunction.*;
 import net.minecraft.world.level.levelgen.synth.*;
 
@@ -139,6 +148,114 @@ public class Oracle {
         volume("chunk", s, SamplerContext.builder().enableCaches().build(), new DensityVolume(16, 384, 16, -160, -64, 4096));
     }
 
+    static final int[] CHUNK_X = {0, -7, 40, 1000, -1875000, 311};
+    static final int[] CHUNK_Z = {0, 12, -90, 1000, 1874999, -2048};
+
+    static long blockId(BlockState s) {
+        if (s.is(Blocks.AIR)) return 0;
+        if (s.is(Blocks.STONE)) return 1;
+        if (s.is(Blocks.WATER)) return 2;
+        if (s.is(Blocks.LAVA)) return 3;
+        throw new IllegalStateException(s.toString());
+    }
+
+    static class Terrain {
+        final NoiseGeneratorSettings settings;
+        final RandomState state;
+        final PalettedContainerFactory factory;
+        final NoiseBasedChunkGenerator generator;
+        final Aquifer.FluidPicker fluids;
+        final Method fill;
+        final int minY;
+        final int height;
+        ProtoChunk chunk;
+        DensityVolume volume;
+        boolean[] updates;
+
+        Terrain(HolderLookup.Provider lookup, String name, long seed) throws Exception {
+            Holder<NoiseGeneratorSettings> holder = lookup.lookupOrThrow(Registries.NOISE_SETTINGS)
+                .getOrThrow(ResourceKey.create(Registries.NOISE_SETTINGS, Identifier.parse(name)));
+            settings = holder.value();
+            state = RandomState.create(lookup.lookupOrThrow(Registries.NOISE), seed, settings);
+            Holder<Biome> plains = lookup.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+            IdMapper<Holder<Biome>> biomes = new IdMapper<>();
+            biomes.add(plains);
+            factory = new PalettedContainerFactory(
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState(), null, Strategy.createForBiomes(biomes), plains, null);
+            generator = new NoiseBasedChunkGenerator(new FixedBiomeSource(plains), holder);
+            Method picker = NoiseBasedChunkGenerator.class.getDeclaredMethod("createFluidPicker", NoiseGeneratorSettings.class);
+            picker.setAccessible(true);
+            fluids = (Aquifer.FluidPicker) picker.invoke(null, settings);
+            fill = NoiseBasedChunkGenerator.class.getDeclaredMethod("doFill", NoiseChunk.class, ChunkAccess.class);
+            fill.setAccessible(true);
+            minY = settings.noiseSettings().minY();
+            height = settings.noiseSettings().height();
+        }
+
+        void fill(int x, int z) throws Exception {
+            ChunkPos pos = new ChunkPos(x, z);
+            chunk = new ProtoChunk(pos, UpgradeData.EMPTY, LevelHeightAccessor.create(minY, height), factory, null);
+            volume = new DensityVolume(16, height, 16, pos.getMinBlockX(), minY, pos.getMinBlockZ());
+            try (NoiseChunk noise = new NoiseChunk(state, null, settings, fluids, Blender.empty(), volume)) {
+                fill.invoke(generator, noise, chunk);
+            }
+            updates = new boolean[volume.size()];
+            for (int s = 0; s < chunk.getPostProcessing().length; s++) {
+                if (chunk.getPostProcessing()[s] == null) continue;
+                for (short packed : chunk.getPostProcessing()[s]) {
+                    BlockPos p = ProtoChunk.unpackOffsetCoordinates(packed, chunk.getSectionYFromSectionIndex(s), pos);
+                    updates[volume.indexOfBlock(p.getX(), p.getY(), p.getZ())] = true;
+                }
+            }
+        }
+
+        long block(int x, int y, int z) {
+            return blockId(chunk.getBlockState(new BlockPos(volume.blockX(x), volume.blockY(y), volume.blockZ(z))));
+        }
+    }
+
+    static void terrain(HolderLookup.Provider lookup, String name, long seed) throws Exception {
+        Terrain t = new Terrain(lookup, name, seed);
+        for (int n = 0; n < CHUNK_X.length; n++) {
+            t.fill(CHUNK_X[n], CHUNK_Z[n]);
+            long bits = 0;
+            int i = 0;
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) for (int y = 0; y < t.height; y++) {
+                bits = bits << 3 | t.block(x, y, z) * 2 | (t.updates[i] ? 1 : 0);
+                if (i++ % 16 == 15) {
+                    line("blocks", bits);
+                    bits = 0;
+                }
+            }
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                line("ocean_floor", t.chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG).getFirstAvailable(x, z));
+                line("world_surface", t.chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG).getFirstAvailable(x, z));
+            }
+        }
+    }
+
+    static void columns(HolderLookup.Provider lookup, long seed) throws Exception {
+        Terrain t = new Terrain(lookup, "minecraft:overworld", seed);
+        RandomSource r = source(false, seed);
+        for (int n = 0; n < 400; n++) {
+            int chunkX = r.nextIntBetweenInclusive(-20000, 20000);
+            int chunkZ = r.nextIntBetweenInclusive(-20000, 20000);
+            t.fill(chunkX, chunkZ);
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                long hash = 0;
+                for (int y = 0; y < 384; y++) hash = hash * 31 + t.block(x, y, z);
+                for (int y = 383; y >= 0; y--) if (t.updates[t.volume.indexUnchecked(x, y, z)]) hash = hash * 31 + y;
+                line("column", hash);
+            }
+        }
+    }
+
+    static void bindTag(Block block, java.util.List<TagKey<Block>> tags) throws Exception {
+        Method bind = Holder.Reference.class.getDeclaredMethod("bindTags", java.util.Collection.class);
+        bind.setAccessible(true);
+        bind.invoke(block.builtInRegistryHolder(), tags);
+    }
+
     public static void main(String[] args) throws Exception {
         for (long seed : SEEDS) {
             for (boolean legacy : new boolean[]{true, false}) {
@@ -156,6 +273,13 @@ public class Oracle {
         Bootstrap.bootStrap();
         HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
         for (long seed : DENSITY_SEEDS) density(lookup, Files.readAllLines(Path.of(args[0])), seed);
+        bindTag(Blocks.STONE, java.util.List.of(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP));
+        bindTag(Blocks.WATER, java.util.List.of());
+        bindTag(Blocks.LAVA, java.util.List.of());
+        for (String name : new String[]{"minecraft:overworld", "minecraft:large_biomes", "minecraft:amplified"}) {
+            for (long seed : DENSITY_SEEDS) terrain(lookup, name, seed);
+        }
+        for (long seed : DENSITY_SEEDS) columns(lookup, seed);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

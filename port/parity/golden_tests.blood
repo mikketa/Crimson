@@ -53,3 +53,11 @@ test "interpolation is exact on a linear gradient" {
     let values = g.volume(mut c, f, v)
     for y in 0..20i32 { assert values[v.index(4, y, 2)] == (y - 11).to_f32() }
 }
+
+test "heightmaps ignore water on the ocean floor" {
+    let c = minecraft.chunk.Chunk.new(0, 0, -64, 384)
+    c.place(3, 62, 5, minecraft.block.Block.Water, true)
+    c.place(3, 40, 5, minecraft.block.Block.Stone, true)
+    assert c.world_surface[3 + 5 * 16] == 63 && c.ocean_floor[3 + 5 * 16] == 41 && c.fluid_updates.len() == 1
+    assert c.get(3, 40, 5) == minecraft.block.Block.Stone && c.get(4, 40, 5) == minecraft.block.Block.Air
+}
