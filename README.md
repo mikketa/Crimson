@@ -26,8 +26,8 @@
 Install [Blood 0.0.19](https://github.com/anomalyco/blood#get-started), then:
 
 ```sh
-git clone https://github.com/mikketa/crimson
-cd crimson/port
+git clone https://github.com/mikketa/Crimson
+cd Crimson/port
 blood test
 ```
 
@@ -60,8 +60,8 @@ Development builds will have an offline, local-only mode. It will not be include
 
 ## Contributors
 
-<a href="https://github.com/mikketa/crimson/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=mikketa/crimson" alt="Contributors">
+<a href="https://github.com/mikketa/Crimson/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=mikketa/Crimson" alt="Contributors">
 </a>
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. AI agents must also follow [AGENTS.md](AGENTS.md).
