@@ -1,0 +1,35 @@
+// Unit tests. Reference values come from Minecraft's own classes.
+namespace minecraft.golden
+
+test "the legacy generator matches java.util.Random" {
+    let r = minecraft.random.RandomSource.legacy(0)
+    assert r.next_int() == -1155484576
+}
+
+test "the xoroshiro generator matches the game" {
+    let r = minecraft.random.RandomSource.xoroshiro(0)
+    assert r.next_int() == -160476802
+}
+
+test "a name's hash matches String.hashCode" {
+    assert minecraft.random.java_hash("") == 0
+    assert minecraft.random.java_hash("hello") == 99162322
+}
+
+test "a bounded int stays in range" (seed: u64, mut random: std.Tape) {
+    let bound = (random.pick(2147483647) + 1).to_i32()
+    for legacy in [true, false] {
+        let r = if legacy { minecraft.random.RandomSource.legacy(seed.to_i64()) } else { minecraft.random.RandomSource.xoroshiro(seed.to_i64()) }
+        let v = r.next_int_bounded(bound)
+        assert v >= 0 && v < bound
+    }
+}
+
+test "octaves don't depend on each other" {
+    let a = minecraft.random.RandomSource.xoroshiro(7)
+    let b = minecraft.random.RandomSource.xoroshiro(7)
+    let full = minecraft.synth.NormalNoise.new(-4, 2, 1.0, [1.0, 1.0]).create(mut a)
+    let muted = minecraft.synth.NormalNoise.new(-4, 2, 1.0, [0.0, 1.0]).create(mut b)
+    assert full.layers.len() == 4 && muted.layers.len() == 2
+    assert full.layers[2].noise.perlin(1.5, 2.5, 3.5) == muted.layers[0].noise.perlin(1.5, 2.5, 3.5)
+}

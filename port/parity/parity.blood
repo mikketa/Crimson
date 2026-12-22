@@ -1,0 +1,107 @@
+// Prints the bits of many results, in the same order as tools/Oracle.java, for tools/parity.sh to compare.
+namespace minecraft.parity
+
+const SEEDS: [i64; 8] = [0, 1, -1, 42, -4172144997902289642, 8675309, std.i64.MIN, std.i64.MAX]
+const BOUNDS: [i32; 10] = [1, 2, 3, 7, 16, 100, 1000003, 1073741824, 1073741825, 2147483647]
+const NAMES: [str; 5] = ["", "octave_-7", "minecraft:temperature", "é€", "😀 blood"]
+const SCALES: [f64; 6] = [1.0, 300.0, 100000.0, 60000000.0, 5000000000.0, 1000000000000000000.0]
+
+fn line(mut b: std.bytes.Bytes, tag: str, bits: u64) {
+    b.push_str(tag)
+    b.push_byte(' ')
+    b.push_u64(bits)
+    b.push_byte('\n')
+}
+
+fn source(legacy: bool, seed: i64) -> minecraft.random.RandomSource {
+    if legacy { minecraft.random.RandomSource.legacy(seed) } else { minecraft.random.RandomSource.xoroshiro(seed) }
+}
+
+fn dump_random(mut b: std.bytes.Bytes, legacy: bool, seed: i64) {
+    let r = source(legacy, seed)
+    for _ in 0..50u64 { line(mut b, "int", r.next_int().to_i64().to_u64()) }
+    for bound in BOUNDS {
+        for _ in 0..50u64 { line(mut b, "bounded", r.next_int_bounded(bound).to_u64()) }
+    }
+    for _ in 0..50u64 {
+        line(mut b, "long", r.next_long().to_u64())
+        line(mut b, "bool", if r.next_boolean() { 1 } else { 0 })
+        line(mut b, "float", r.next_float().to_bits().to_u64())
+        line(mut b, "double", r.next_double().to_bits())
+        line(mut b, "between", r.next_int_between_inclusive(-5, 12).to_i64().to_u64())
+        line(mut b, "triangle", r.triangle(3.0, 1.5).to_bits())
+    }
+    for _ in 0..2001u64 { line(mut b, "gaussian", r.next_gaussian().to_bits()) }
+    r.consume_count(262)
+    line(mut b, "consumed", r.next_long().to_u64())
+    let f = r.fork()
+    line(mut b, "fork", f.next_long().to_u64())
+    let p = r.fork_positional()
+    for i in 0..50i32 {
+        let at = p.at(i * 7919 - 100000, i - 64, 30000000 - i * 1299709)
+        line(mut b, "at", at.next_long().to_u64())
+    }
+    for name in NAMES {
+        let h = p.from_hash_of(name)
+        line(mut b, "hash", h.next_long().to_u64())
+    }
+    let s = p.from_seed(seed)
+    line(mut b, "from_seed", s.next_long().to_u64())
+    r.set_seed(seed)
+    line(mut b, "reseeded", r.next_gaussian().to_bits())
+}
+
+fn dump_gradient(mut b: std.bytes.Bytes, legacy: bool, seed: i64) {
+    let r = source(legacy, seed)
+    let n = minecraft.synth.GradientNoise.new(mut r)
+    for scale in SCALES {
+        for _ in 0..200u64 {
+            let x = (r.next_double() - 0.5) * scale
+            let y = (r.next_double() - 0.5) * scale
+            let z = (r.next_double() - 0.5) * scale
+            line(mut b, "perlin3", n.perlin(x, y, z).to_bits().to_u64())
+            line(mut b, "perlin2", n.perlin2(x, z).to_bits().to_u64())
+            let d = n.perlin_derivative(x, y, z)
+            line(mut b, "derivative", d.value.to_bits().to_u64())
+            line(mut b, "dx", d.dx.to_bits().to_u64())
+            line(mut b, "dy", d.dy.to_bits().to_u64())
+            line(mut b, "dz", d.dz.to_bits().to_u64())
+            line(mut b, "simplex2", n.simplex2(x, z).to_bits().to_u64())
+            line(mut b, "simplex3", n.simplex3(x, y, z).to_bits().to_u64())
+        }
+    }
+}
+
+fn dump_normal(mut b: std.bytes.Bytes, n: minecraft.synth.NormalNoise, legacy: bool, seed: i64) {
+    line(mut b, "range", n.max_value.to_bits().to_u64())
+    let r = source(legacy, seed)
+    let s = n.create(mut r)
+    for scale in SCALES {
+        for _ in 0..100u64 {
+            let x = (r.next_double() - 0.5) * scale
+            let y = (r.next_double() - 0.5) * scale
+            let z = (r.next_double() - 0.5) * scale
+            line(mut b, "normal3", s.get(x, y, z).to_bits().to_u64())
+            line(mut b, "normal2", s.get2(x, z).to_bits().to_u64())
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    for seed in SEEDS {
+        for legacy in [true, false] {
+            dump_random(mut b, legacy, seed)
+            dump_gradient(mut b, legacy, seed)
+            let plain = minecraft.synth.NormalNoise.new(-7, 4, 1.0, [])
+            dump_normal(mut b, plain, legacy, seed)
+            let modified = minecraft.synth.NormalNoise.new(-9, 9, 1.25, [1.0, 1.0, 2.0, 0.0, 0.3, 1.0, 0.0, 0.7, 1.0])
+            dump_normal(mut b, modified, legacy, seed)
+            let temperature = minecraft.synth.NormalNoise.parity(-10, [1.5, 0.0, 1.0, 0.0, 0.0, 0.0])
+            dump_normal(mut b, temperature, legacy, seed)
+            let silent = minecraft.synth.NormalNoise.parity(-3, [0.0])
+            dump_normal(mut b, silent, legacy, seed)
+        }
+    }
+    std.sys.Stdio.write_out(b)?
+}

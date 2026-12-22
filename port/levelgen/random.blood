@@ -1,0 +1,264 @@
+// Port of net.minecraft.util.RandomSource, its generators and its positional factories.
+// One tagged struct replaces Java's class hierarchy.
+namespace minecraft.random
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Legacy
+    Xoroshiro
+}
+
+const LCG_MASK: u64 = 281474976710655
+const LCG_MULTIPLIER: u64 = 25214903917
+const LCG_INCREMENT: u64 = 11
+const GOLDEN_RATIO_64: u64 = 0x9E3779B97F4A7C15
+const SILVER_RATIO_64: u64 = 0x6A09E667F3BCC909
+const FLOAT_UNIT: f32 = 0.000000059604644775390625
+const DOUBLE_UNIT: f64 = 0.00000000000000011102230246251565404236316680908203125
+
+pub struct RandomSource {
+    kind: Kind
+    lo: u64
+    hi: u64
+    next_gaussian_value: f64 = 0.0
+    have_gaussian: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Seed128 { lo: u64, hi: u64 }
+
+@overflow(wrap)
+pub fn mix_stafford13(seed: u64) -> u64 {
+    let z = (seed ^ (seed >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+pub fn upgrade_seed(seed: i64) -> Seed128 {
+    let lo = seed.to_u64() ^ SILVER_RATIO_64
+    Seed128 { lo: mix_stafford13(lo), hi: mix_stafford13(lo + GOLDEN_RATIO_64) }
+}
+
+fn be64(d: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8 { v = (v << 8) | d[at + i].to_u64() }
+    v
+}
+
+pub fn seed_from_hash_of(name: str) -> Seed128 {
+    let digest = std.crypto.md5(std.bytes.of_str(name))
+    Seed128 { lo: be64(digest, 0), hi: be64(digest, 8) }
+}
+
+@overflow(wrap)
+pub fn java_hash(s: str) -> i32 {
+    let h: i32 = 0
+    for c in s.chars() {
+        if c >= 0x10000 {
+            let v = c - 0x10000
+            h = h * 31 + (0xD800 + (v >> 10)).to_i32()
+            h = h * 31 + (0xDC00 + (v & 0x3FF)).to_i32()
+        } else {
+            h = h * 31 + c.to_i32()
+        }
+    }
+    h
+}
+
+pub fn RandomSource.legacy(seed: i64) -> RandomSource {
+    RandomSource { kind: .Legacy, lo: (seed.to_u64() ^ LCG_MULTIPLIER) & LCG_MASK, hi: 0 }
+}
+
+pub fn RandomSource.xoroshiro(seed: i64) -> RandomSource {
+    let s = upgrade_seed(seed)
+    RandomSource.xoroshiro_state(s.lo, s.hi)
+}
+
+pub fn RandomSource.xoroshiro_state(lo: u64, hi: u64) -> RandomSource {
+    if (lo | hi) == 0 {
+        RandomSource { kind: .Xoroshiro, lo: GOLDEN_RATIO_64, hi: SILVER_RATIO_64 }
+    } else {
+        RandomSource { kind: .Xoroshiro, lo: lo, hi: hi }
+    }
+}
+
+pub fn RandomSource.set_seed(mut r: RandomSource, seed: i64) {
+    r = match r.kind {
+        .Legacy => RandomSource.legacy(seed)
+        .Xoroshiro => RandomSource.xoroshiro(seed)
+    }
+}
+
+@overflow(wrap)
+priv fn RandomSource.lcg(mut r: RandomSource, bits: u64) -> i32 {
+    r.lo = (r.lo * LCG_MULTIPLIER + LCG_INCREMENT) & LCG_MASK
+    (r.lo >> (48 - bits)).to_i32()
+}
+
+@overflow(wrap)
+priv fn RandomSource.xoro(mut r: RandomSource) -> u64 {
+    let s0 = r.lo
+    let s1 = r.hi
+    let result = (s0 + s1).rotate_left(17) + s0
+    s1 = s1 ^ s0
+    r.lo = s0.rotate_left(49) ^ s1 ^ (s1 << 21)
+    r.hi = s1.rotate_left(28)
+    result
+}
+
+pub fn RandomSource.next_int(mut r: RandomSource) -> i32 {
+    match r.kind {
+        .Legacy => r.lcg(32)
+        .Xoroshiro => r.xoro().to_i32()
+    }
+}
+
+@overflow(wrap)
+pub fn RandomSource.next_int_bounded(mut r: RandomSource, bound: i32) -> i32 requires bound > 0 {
+    match r.kind {
+        .Legacy => {
+            if (bound & (bound - 1)) == 0 {
+                return ((bound.to_i64() * r.lcg(31).to_i64()) >> 31).to_i32()
+            }
+            let sample = r.lcg(31)
+            let modulo = sample % bound
+            while sample - modulo + (bound - 1) < 0 {
+                sample = r.lcg(31)
+                modulo = sample % bound
+            }
+            modulo
+        }
+        .Xoroshiro => {
+            let b = bound.to_u64()
+            let product = (r.xoro() & 0xFFFFFFFF) * b
+            if (product & 0xFFFFFFFF) < b {
+                let threshold = (0x100000000 - b) % b
+                while (product & 0xFFFFFFFF) < threshold {
+                    product = (r.xoro() & 0xFFFFFFFF) * b
+                }
+            }
+            (product >> 32).to_i32()
+        }
+    }
+}
+
+pub fn RandomSource.next_int_between_inclusive(mut r: RandomSource, min: i32, max: i32) -> i32 {
+    r.next_int_bounded(max - min + 1) + min
+}
+
+@overflow(wrap)
+pub fn RandomSource.next_long(mut r: RandomSource) -> i64 {
+    match r.kind {
+        .Legacy => {
+            let upper = r.lcg(32).to_i64()
+            let lower = r.lcg(32).to_i64()
+            (upper << 32) + lower
+        }
+        .Xoroshiro => r.xoro().to_i64()
+    }
+}
+
+pub fn RandomSource.next_boolean(mut r: RandomSource) -> bool {
+    match r.kind {
+        .Legacy => r.lcg(1) != 0
+        .Xoroshiro => (r.xoro() & 1) != 0
+    }
+}
+
+pub fn RandomSource.next_float(mut r: RandomSource) -> f32 {
+    match r.kind {
+        .Legacy => r.lcg(24).to_f32() * FLOAT_UNIT
+        .Xoroshiro => (r.xoro() >> 40).to_f32() * FLOAT_UNIT
+    }
+}
+
+pub fn RandomSource.next_double(mut r: RandomSource) -> f64 {
+    match r.kind {
+        .Legacy => {
+            let upper = r.lcg(26).to_i64()
+            let lower = r.lcg(27).to_i64()
+            ((upper << 27) + lower).to_f64() * DOUBLE_UNIT
+        }
+        .Xoroshiro => (r.xoro() >> 11).to_f64() * DOUBLE_UNIT
+    }
+}
+
+pub fn RandomSource.next_gaussian(mut r: RandomSource) -> f64 {
+    if r.have_gaussian {
+        r.have_gaussian = false
+        return r.next_gaussian_value
+    }
+    let x = 0.0f64
+    let y = 0.0f64
+    let radius = 0.0f64
+    while radius >= 1.0 || radius == 0.0 {
+        x = 2.0 * r.next_double() - 1.0
+        y = 2.0 * r.next_double() - 1.0
+        radius = x * x + y * y
+    }
+    let multiplier = (-2.0 * minecraft.mth.log(radius) / radius).sqrt()
+    r.next_gaussian_value = y * multiplier
+    r.have_gaussian = true
+    x * multiplier
+}
+
+pub fn RandomSource.triangle(mut r: RandomSource, mean: f64, spread: f64) -> f64 {
+    let a = r.next_double()
+    let b = r.next_double()
+    mean + spread * (a - b)
+}
+
+pub fn RandomSource.consume_count(mut r: RandomSource, rounds: u64) {
+    for _ in 0..rounds { let _ = r.next_int() }
+}
+
+pub fn RandomSource.fork(mut r: RandomSource) -> RandomSource {
+    match r.kind {
+        .Legacy => RandomSource.legacy(r.next_long())
+        .Xoroshiro => {
+            let lo = r.xoro()
+            let hi = r.xoro()
+            RandomSource.xoroshiro_state(lo, hi)
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Positional { kind: Kind, lo: u64, hi: u64 }
+
+pub fn RandomSource.fork_positional(mut r: RandomSource) -> Positional {
+    match r.kind {
+        .Legacy => Positional { kind: .Legacy, lo: r.next_long().to_u64(), hi: 0 }
+        .Xoroshiro => {
+            let lo = r.xoro()
+            let hi = r.xoro()
+            Positional { kind: .Xoroshiro, lo: lo, hi: hi }
+        }
+    }
+}
+
+pub fn Positional.at(p: Positional, x: i32, y: i32, z: i32) -> RandomSource {
+    let seed = minecraft.mth.get_seed(x, y, z).to_u64() ^ p.lo
+    match p.kind {
+        .Legacy => RandomSource.legacy(seed.to_i64())
+        .Xoroshiro => RandomSource.xoroshiro_state(seed, p.hi)
+    }
+}
+
+pub fn Positional.from_hash_of(p: Positional, name: str) -> RandomSource {
+    match p.kind {
+        .Legacy => RandomSource.legacy(java_hash(name).to_i64() ^ p.lo.to_i64())
+        .Xoroshiro => {
+            let s = seed_from_hash_of(name)
+            RandomSource.xoroshiro_state(s.lo ^ p.lo, s.hi ^ p.hi)
+        }
+    }
+}
+
+pub fn Positional.from_seed(p: Positional, seed: i64) -> RandomSource {
+    match p.kind {
+        .Legacy => RandomSource.legacy(seed)
+        .Xoroshiro => RandomSource.xoroshiro_state(seed.to_u64() ^ p.lo, seed.to_u64() ^ p.hi)
+    }
+}

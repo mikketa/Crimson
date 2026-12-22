@@ -1,0 +1,322 @@
+// Port of net.minecraft.world.level.levelgen.synth.
+// Corner arrays follow the order of Mth.lerp3: 000, 100, 010, 110, 001, 101, 011, 111.
+// `target_amplitude` reproduces the Kahan compensation of Java's DoubleStream.sum.
+namespace minecraft.synth
+
+const GRAD_X: [i32; 16] = [1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0, 1, 0, -1, 0]
+const GRAD_Y: [i32; 16] = [1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1]
+const GRAD_Z: [i32; 16] = [0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, -1, 0, 1, 0, -1]
+
+const ROUND_OFF: f64 = 33554432.0
+const HALF_ROUND_OFF: f64 = 16777215.99999999813735485076904296875
+
+pub struct GradientNoise {
+    perms: [u8; 256]
+    offset_x: f64
+    offset_y: f64
+    offset_z: f64
+}
+
+pub fn GradientNoise.new(mut random: minecraft.random.RandomSource, offset_scale: f64 = 256.0) -> GradientNoise {
+    let ox = random.next_double() * offset_scale
+    let oy = random.next_double() * offset_scale
+    let oz = random.next_double() * offset_scale
+    let perms: [u8; 256] = [0; 256]
+    for i in 0..256u64 { perms[i] = i.to_u8() }
+    for i in 0..256u64 {
+        let j = i + random.next_int_bounded((256 - i).to_i32()).to_u64()
+        let tmp = perms[i]
+        perms[i] = perms[j]
+        perms[j] = tmp
+    }
+    GradientNoise { perms: perms, offset_x: ox, offset_y: oy, offset_z: oz }
+}
+
+@inline
+fn GradientNoise.permute(n: GradientNoise, x: i32) -> i32 { n.perms[(x & 0xFF).to_u64()].to_i32() }
+
+@inline
+fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
+    let g = (hash & 15).to_u64()
+    GRAD_X[g].to_f32() * x + GRAD_Y[g].to_f32() * y + GRAD_Z[g].to_f32() * z
+}
+
+@inline
+fn wrap(x: f64) -> f64 {
+    if x >= -HALF_ROUND_OFF && x < HALF_ROUND_OFF { x } else { x - (x / ROUND_OFF + 0.5).floor() * ROUND_OFF }
+}
+
+@inline @overflow(wrap)
+fn GradientNoise.corners(n: GradientNoise, x: i32, y: i32, z: i32) -> [i32; 8] {
+    let x0 = n.permute(x)
+    let x1 = n.permute(x + 1)
+    let xy00 = n.permute(x0 + y)
+    let xy01 = n.permute(x0 + y + 1)
+    let xy10 = n.permute(x1 + y)
+    let xy11 = n.permute(x1 + y + 1)
+    [
+        n.permute(xy00 + z), n.permute(xy10 + z), n.permute(xy01 + z), n.permute(xy11 + z),
+        n.permute(xy00 + z + 1), n.permute(xy10 + z + 1), n.permute(xy01 + z + 1), n.permute(xy11 + z + 1),
+    ]
+}
+
+@inline
+fn corner_dots(h: [i32; 8], x: f32, y: f32, z: f32) -> [f32; 8] {
+    [
+        grad_dot(h[0], x, y, z), grad_dot(h[1], x - 1.0, y, z),
+        grad_dot(h[2], x, y - 1.0, z), grad_dot(h[3], x - 1.0, y - 1.0, z),
+        grad_dot(h[4], x, y, z - 1.0), grad_dot(h[5], x - 1.0, y, z - 1.0),
+        grad_dot(h[6], x, y - 1.0, z - 1.0), grad_dot(h[7], x - 1.0, y - 1.0, z - 1.0),
+    ]
+}
+
+fn axis_of(h: [i32; 8], axis: [i32; 16]) -> [f32; 8] {
+    let out: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { out[i] = axis[(h[i] & 15).to_u64()].to_f32() }
+    out
+}
+
+pub fn GradientNoise.perlin(n: GradientNoise, px: f64, py: f64, pz: f64) -> f32 {
+    let x = wrap(px) + n.offset_x
+    let y = wrap(py) + n.offset_y
+    let z = wrap(pz) + n.offset_z
+    let fx = minecraft.mth.floor(x)
+    let fy = minecraft.mth.floor(y)
+    let fz = minecraft.mth.floor(z)
+    let rx = (x - fx.to_f64()).to_f32()
+    let ry = (y - fy.to_f64()).to_f32()
+    let rz = (z - fz.to_f64()).to_f32()
+    let d = corner_dots(n.corners(fx, fy, fz), rx, ry, rz)
+    minecraft.mth.lerp3(minecraft.mth.smoothstep(rx), minecraft.mth.smoothstep(ry), minecraft.mth.smoothstep(rz), d)
+}
+
+pub fn GradientNoise.perlin2(n: GradientNoise, x: f64, z: f64) -> f32 { n.perlin(wrap(x), 0.0, wrap(z)) }
+
+@derive(Copy)
+pub struct Derivative { value: f32, dx: f32, dy: f32, dz: f32 }
+
+pub fn GradientNoise.perlin_derivative(n: GradientNoise, px: f64, py: f64, pz: f64) -> Derivative {
+    let x = wrap(px) + n.offset_x
+    let y = wrap(py) + n.offset_y
+    let z = wrap(pz) + n.offset_z
+    let fx = minecraft.mth.floor(x)
+    let fy = minecraft.mth.floor(y)
+    let fz = minecraft.mth.floor(z)
+    let rx = (x - fx.to_f64()).to_f32()
+    let ry = (y - fy.to_f64()).to_f32()
+    let rz = (z - fz.to_f64()).to_f32()
+    let h = n.corners(fx, fy, fz)
+    let d = corner_dots(h, rx, ry, rz)
+    let ax = minecraft.mth.smoothstep(rx)
+    let ay = minecraft.mth.smoothstep(ry)
+    let az = minecraft.mth.smoothstep(rz)
+    let d1x = minecraft.mth.lerp3(ax, ay, az, axis_of(h, GRAD_X))
+    let d1y = minecraft.mth.lerp3(ax, ay, az, axis_of(h, GRAD_Y))
+    let d1z = minecraft.mth.lerp3(ax, ay, az, axis_of(h, GRAD_Z))
+    let d2x = minecraft.mth.lerp2(ay, az, d[1] - d[0], d[3] - d[2], d[5] - d[4], d[7] - d[6])
+    let d2y = minecraft.mth.lerp2(az, ax, d[2] - d[0], d[6] - d[4], d[3] - d[1], d[7] - d[5])
+    let d2z = minecraft.mth.lerp2(ax, ay, d[4] - d[0], d[5] - d[1], d[6] - d[2], d[7] - d[3])
+    Derivative {
+        value: minecraft.mth.lerp3(ax, ay, az, d)
+        dx: d1x + minecraft.mth.smoothstep_derivative(rx) * d2x
+        dy: d1y + minecraft.mth.smoothstep_derivative(ry) * d2y
+        dz: d1z + minecraft.mth.smoothstep_derivative(rz) * d2z
+    }
+}
+
+fn corner_noise(index: i32, x: f64, y: f64, z: f64, base: f64) -> f64 {
+    let t = base - x * x - y * y - z * z
+    if t < 0.0 { return 0.0 }
+    let g = index.to_u64()
+    t = t * t
+    t * t * (GRAD_X[g].to_f64() * x + GRAD_Y[g].to_f64() * y + GRAD_Z[g].to_f64() * z)
+}
+
+@overflow(wrap)
+pub fn GradientNoise.simplex2(n: GradientNoise, px: f64, py: f64) -> f32 {
+    let sqrt3 = (3.0f64).sqrt()
+    let f2 = 0.5 * (sqrt3 - 1.0)
+    let g2 = (3.0 - sqrt3) / 6.0
+    let xin = px + n.offset_x
+    let yin = py + n.offset_y
+    let s = (xin + yin) * f2
+    let i = minecraft.mth.floor(xin + s)
+    let j = minecraft.mth.floor(yin + s)
+    let t = (i + j).to_f64() * g2
+    let x0 = xin - (i.to_f64() - t)
+    let y0 = yin - (j.to_f64() - t)
+    let i1: i32 = if x0 > y0 { 1 } else { 0 }
+    let j1: i32 = 1 - i1
+    let x1 = x0 - i1.to_f64() + g2
+    let y1 = y0 - j1.to_f64() + g2
+    let x2 = x0 - 1.0 + 2.0 * g2
+    let y2 = y0 - 1.0 + 2.0 * g2
+    let ii = i & 0xFF
+    let jj = j & 0xFF
+    let h0 = n.permute(ii + n.permute(jj)) % 12
+    let h1 = n.permute(ii + i1 + n.permute(jj + j1)) % 12
+    let h2 = n.permute(ii + 1 + n.permute(jj + 1)) % 12
+    let n0 = corner_noise(h0, x0, y0, 0.0, 0.5)
+    let n1 = corner_noise(h1, x1, y1, 0.0, 0.5)
+    let n2 = corner_noise(h2, x2, y2, 0.0, 0.5)
+    (70.0 * (n0 + n1 + n2)).to_f32()
+}
+
+fn simplex_order(x0: f64, y0: f64, z0: f64) -> [i32; 6] {
+    if x0 >= y0 {
+        if y0 >= z0 { [1, 0, 0, 1, 1, 0] } else if x0 >= z0 { [1, 0, 0, 1, 0, 1] } else { [0, 0, 1, 1, 0, 1] }
+    } else {
+        if y0 < z0 { [0, 0, 1, 0, 1, 1] } else if x0 < z0 { [0, 1, 0, 0, 1, 1] } else { [0, 1, 0, 1, 1, 0] }
+    }
+}
+
+@overflow(wrap)
+pub fn GradientNoise.simplex3(n: GradientNoise, px: f64, py: f64, pz: f64) -> f32 {
+    let xin = px + n.offset_x
+    let yin = py + n.offset_y
+    let zin = pz + n.offset_z
+    let s = (xin + yin + zin) * 0.3333333333333333
+    let i = minecraft.mth.floor(xin + s)
+    let j = minecraft.mth.floor(yin + s)
+    let k = minecraft.mth.floor(zin + s)
+    let t = (i + j + k).to_f64() * 0.16666666666666666
+    let x0 = xin - (i.to_f64() - t)
+    let y0 = yin - (j.to_f64() - t)
+    let z0 = zin - (k.to_f64() - t)
+    let o = simplex_order(x0, y0, z0)
+    let x1 = x0 - o[0].to_f64() + 0.16666666666666666
+    let y1 = y0 - o[1].to_f64() + 0.16666666666666666
+    let z1 = z0 - o[2].to_f64() + 0.16666666666666666
+    let x2 = x0 - o[3].to_f64() + 0.3333333333333333
+    let y2 = y0 - o[4].to_f64() + 0.3333333333333333
+    let z2 = z0 - o[5].to_f64() + 0.3333333333333333
+    let x3 = x0 - 1.0 + 0.5
+    let y3 = y0 - 1.0 + 0.5
+    let z3 = z0 - 1.0 + 0.5
+    let ii = i & 0xFF
+    let jj = j & 0xFF
+    let kk = k & 0xFF
+    let h0 = n.permute(ii + n.permute(jj + n.permute(kk))) % 12
+    let h1 = n.permute(ii + o[0] + n.permute(jj + o[1] + n.permute(kk + o[2]))) % 12
+    let h2 = n.permute(ii + o[3] + n.permute(jj + o[4] + n.permute(kk + o[5]))) % 12
+    let h3 = n.permute(ii + 1 + n.permute(jj + 1 + n.permute(kk + 1))) % 12
+    let n0 = corner_noise(h0, x0, y0, z0, 0.6)
+    let n1 = corner_noise(h1, x1, y1, z1, 0.6)
+    let n2 = corner_noise(h2, x2, y2, z2, 0.6)
+    let n3 = corner_noise(h3, x3, y3, z3, 0.6)
+    (32.0 * (n0 + n1 + n2 + n3)).to_f32()
+}
+
+pub struct Layer { noise: GradientNoise, frequency: f64, amplitude: f32 }
+
+pub struct NoiseStack { layers: Vec<Layer> }
+
+pub fn NoiseStack.get(s: NoiseStack, x: f64, y: f64, z: f64) -> f32 {
+    let value = 0.0f32
+    for l in s.layers {
+        value += l.amplitude * l.noise.perlin(x * l.frequency, y * l.frequency, z * l.frequency)
+    }
+    value
+}
+
+pub fn NoiseStack.get2(s: NoiseStack, x: f64, z: f64) -> f32 {
+    let value = 0.0f32
+    for l in s.layers { value += l.amplitude * l.noise.perlin2(x * l.frequency, z * l.frequency) }
+    value
+}
+
+const INPUT_FACTOR: f64 = 1.0181268882175227
+const TARGET_DEVIATION: f64 = 0.3333333333333333
+const PERLIN_DEVIATION: f64 = 0.2702247831245211
+
+@derive(Copy)
+struct Octave { index: i32, frequency: f64, amplitude: f64 }
+
+pub struct NormalNoise {
+    octaves: Vec<Octave>
+    factor: f64
+    max_value: f32
+}
+
+fn pow2(e: i32) -> f64 {
+    let v = 1.0f64
+    let n = e.to_i64().unsigned_abs()
+    for _ in 0..n { v = if e < 0 { v * 0.5 } else { v * 2.0 } }
+    v
+}
+
+fn build_octaves(base_octave: i32, base_amplitude: f64, count: u64, modifiers: [f64]) -> Vec<Octave> {
+    let frequency = pow2(base_octave)
+    let n = count.to_i32()
+    let amplitude = base_amplitude * (pow2(n - 1) / (pow2(n) - 1.0))
+    let out: Vec<Octave> = []
+    for i in 0..count {
+        let m = if modifiers.len() == 0 { 1.0 } else { modifiers[i] }
+        if m != 0.0 { out.push(Octave { index: base_octave + i.to_i32(), frequency: frequency, amplitude: amplitude * m }) }
+        frequency = frequency * 2.0
+        amplitude = amplitude * 0.5
+    }
+    out
+}
+
+fn target_amplitude(octaves: Vec<Octave>) -> f64 {
+    let sum = 0.0f64
+    let comp = 0.0f64
+    for o in octaves {
+        let t = o.amplitude.abs() - comp
+        let next = sum + t
+        comp = (next - sum) - t
+        sum = next
+    }
+    sum - comp
+}
+
+fn normalization_factor(target: f64, octaves: Vec<Octave>) -> f64 {
+    let variance = 0.0f64
+    for o in octaves { variance += minecraft.mth.square(PERLIN_DEVIATION * o.amplitude.abs()) }
+    let deviation = variance.sqrt()
+    if deviation == 0.0 { return 0.0 }
+    target * TARGET_DEVIATION / (deviation * (2.0f64).sqrt())
+}
+
+pub fn NormalNoise.new(base_octave: i32, count: u64, base_amplitude: f64, modifiers: [f64]) -> NormalNoise {
+    let octaves = build_octaves(base_octave, base_amplitude, count, modifiers)
+    let target = target_amplitude(octaves)
+    let factor = normalization_factor(target, octaves)
+    NormalNoise { octaves: move octaves, factor: factor, max_value: (target * TARGET_DEVIATION * 6.0).to_f32() }
+}
+
+pub fn NormalNoise.parity(first_octave: i32, amplitudes: [f64]) -> NormalNoise {
+    let count = amplitudes.len()
+    let octaves = build_octaves(first_octave, 1.0, count, amplitudes)
+    let current = normalization_factor(target_amplitude(octaves), octaves)
+    let base = 1.0f64
+    if current != 0.0 {
+        let lo = count
+        let hi: u64 = 0
+        for i in 0..count {
+            if amplitudes[i] != 0.0 {
+                if lo == count { lo = i }
+                hi = i
+            }
+        }
+        let expected = 0.1 * (1.0 + 1.0 / (hi - lo + 1).to_f64())
+        base = 0.5 * TARGET_DEVIATION / expected / current
+    }
+    NormalNoise.new(first_octave, count, base, amplitudes)
+}
+
+pub fn NormalNoise.create(n: NormalNoise, mut random: minecraft.random.RandomSource) -> NoiseStack {
+    let first = random.fork_positional()
+    let second = random.fork_positional()
+    let layers: Vec<Layer> = []
+    for o in n.octaves {
+        let name = "octave_${o.index}"
+        let r1 = first.from_hash_of(name)
+        let r2 = second.from_hash_of(name)
+        let amplitude = (n.factor * o.amplitude).to_f32()
+        layers.push(Layer { noise: GradientNoise.new(mut r1), frequency: o.frequency, amplitude: amplitude })
+        layers.push(Layer { noise: GradientNoise.new(mut r2), frequency: o.frequency * INPUT_FACTOR, amplitude: amplitude })
+    }
+    NoiseStack { layers: move layers }
+}

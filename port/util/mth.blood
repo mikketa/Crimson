@@ -1,0 +1,86 @@
+// Port of net.minecraft.util.Mth.
+// Floating-point operations keep Java's order: reordering them changes the last bit.
+// `log` replaces std.f64.ln, which can be one unit off where Java's Math.log is correctly rounded.
+namespace minecraft.mth
+
+@inline
+pub fn floor(v: f64) -> i32 { v.floor().to_i32() }
+
+pub fn square(x: f64) -> f64 { x * x }
+
+@overflow(wrap)
+pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {
+    let seed = (x * 3129871).to_i64() ^ (z.to_i64() * 116129781) ^ y.to_i64()
+    seed = seed * seed * 42317861 + seed * 11
+    seed >> 16
+}
+
+@inline
+pub fn smoothstep(x: f32) -> f32 { x * x * x * (x * (x * 6.0 - 15.0) + 10.0) }
+
+@inline
+pub fn smoothstep_derivative(x: f32) -> f32 { 30.0f32 * x * x * (x - 1.0) * (x - 1.0) }
+
+@inline
+pub fn lerp(a: f32, p0: f32, p1: f32) -> f32 { p0 + a * (p1 - p0) }
+
+@inline
+pub fn lerp2(a1: f32, a2: f32, x00: f32, x10: f32, x01: f32, x11: f32) -> f32 {
+    lerp(a2, lerp(a1, x00, x10), lerp(a1, x01, x11))
+}
+
+@inline
+pub fn lerp3(a1: f32, a2: f32, a3: f32, d: [f32; 8]) -> f32 {
+    lerp(a3, lerp2(a1, a2, d[0], d[1], d[2], d[3]), lerp2(a1, a2, d[4], d[5], d[6], d[7]))
+}
+
+@derive(Copy)
+priv struct Wide { hi: f64, lo: f64 }
+
+@inline
+priv fn wide_sum(a: f64, b: f64) -> Wide {
+    let s = a + b
+    let t = s - a
+    Wide { hi: s, lo: (a - (s - t)) + (b - t) }
+}
+
+@inline
+priv fn wide_add(a: Wide, b: Wide) -> Wide {
+    let s = wide_sum(a.hi, b.hi)
+    wide_sum(s.hi, s.lo + a.lo + b.lo)
+}
+
+@inline
+priv fn wide_mul(a: Wide, b: Wide) -> Wide {
+    let p = a.hi * b.hi
+    wide_sum(p, std.f64.fma(a.hi, b.hi, -p) + (a.hi * b.lo + a.lo * b.hi))
+}
+
+@inline
+priv fn wide_div(a: f64, b: Wide) -> Wide {
+    let q = a / b.hi
+    wide_sum(q, (std.f64.fma(-q, b.hi, a) - q * b.lo) / b.hi)
+}
+
+pub fn log(x: f64) -> f64 {
+    let bits = x.to_bits()
+    let exponent = bits >> 52
+    if exponent == 0 || exponent >= 2047 { return x.ln() }
+    let k = exponent.to_i64() - 1023
+    let m = std.f64.from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000)
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        k += 1
+    }
+    let s = wide_div(m - 1.0, wide_sum(m, 1.0))
+    let s2 = wide_mul(s, s)
+    let p = Wide { hi: 0.0, lo: 0.0 }
+    let n = 41.0f64
+    while n > 0.0 {
+        p = wide_add(wide_mul(p, s2), wide_div(1.0, Wide { hi: n, lo: 0.0 }))
+        n = n - 2.0
+    }
+    let t = wide_mul(s, p)
+    let ln2 = Wide { hi: 0.6931471805599453, lo: 0.000000000000000023190468138462996 }
+    wide_add(wide_mul(Wide { hi: k.to_f64(), lo: 0.0 }, ln2), Wide { hi: 2.0 * t.hi, lo: 2.0 * t.lo }).hi
+}
