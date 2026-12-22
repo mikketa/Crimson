@@ -10,6 +10,34 @@
 > [!CAUTION]
 > Java integers wrap, Blood integers trap: use `@overflow(wrap)` where Java relies on it. Use `minecraft.mth.log` instead of `x.ln()`.
 
+## Commits
+
+Commits follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/), in English:
+
+```
+type(scope): description
+```
+
+| Type | Use |
+|---|---|
+| `feat` | New ported behavior or feature |
+| `fix` | Bug or parity fix |
+| `perf` | Performance |
+| `refactor` | No behavior change |
+| `test` | Tests and parity checks |
+| `docs` | Documentation |
+| `style` | Formatting |
+| `build`, `ci`, `chore` | Tooling and maintenance |
+| `revert` | Reverted commit |
+
+Examples: `feat(levelgen): port density functions`, `fix(random)!: change the seed type`. `!` marks a breaking change.
+
+> [!IMPORTANT]
+> Enable the hook once per clone:
+> ```sh
+> git config core.hooksPath .githooks
+> ```
+
 ## Before a pull request
 
 ```sh

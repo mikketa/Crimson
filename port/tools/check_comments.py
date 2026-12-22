@@ -28,7 +28,7 @@ def main():
         ["git", "ls-files", "-co", "--exclude-standard", "-z"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     ).stdout.split("\0")
-    files = [ROOT / name for name in listed if Path(name).suffix in SLASH | HASH]
+    files = [ROOT / name for name in listed if Path(name).suffix in SLASH | HASH or name.startswith(".githooks/")]
     found = 0
     for path in filter(Path.is_file, files):
         for number, line in violations(path):
