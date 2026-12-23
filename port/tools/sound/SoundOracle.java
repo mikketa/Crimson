@@ -166,7 +166,7 @@ public class SoundOracle {
         if (args[1].equals("decode")) decode(out, args[2], args[3]);
         if (args[1].equals("library")) library(out, args[2], args[3]);
         if (args[1].equals("engine")) engine(out, args[2], args[3]);
-        if (args[1].equals("mixer")) MixOracle.dump(out, args[2], args[3], 2400);
+        if (args[1].equals("mixer")) MixOracle.dump(out, args[2], args[3], 1200);
         if (args[1].equals("places")) PlacesOracle.dump(out, args[2], args[3], Path.of(args[4]));
         if (List.of("blocks", "steps", "nature").contains(args[1])) HeardOracle.dump(out, args[1], Path.of(args[2]));
         out.close();

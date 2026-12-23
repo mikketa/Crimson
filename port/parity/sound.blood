@@ -628,19 +628,79 @@ fn mixer(mut b: std.bytes.Bytes, assets: str, index: str, game: str) needs { std
         if stopped != 0 { ends += 1 }
         if stopped != word(theirs, turn * size + FRAMES * 8) { wrong += 1 }
         e.channels.retain { c => c.state != .Stopped }
-        if turn % 100 == 99 { b.push_str("mixer $turn worst $worst loudest $loudest ends $ends wrong $wrong\n") }
     }
     let samples = theirs.len() / size * FRAMES * 2
-    b.push_str("mixer samples $samples worst $worst mean ${(squares / samples.to_f64()).sqrt()} loudest $loudest ends $ends wrong $wrong\n")
+    let mean = (squares / samples.to_f64()).sqrt()
+    if theirs.len() / size == 0 || worst > 0.0003 || mean > 0.000001 || wrong != 0 || ends < 40 { b.push_str("DIFFERENT ") }
+    b.push_str("mixer: $samples samples, ${worst.to_f64() * 32768.0} steps of 16 bits apart at most, ${mean * 32768.0} on average, $ends ends, $wrong wrong\n")
 }
 
-pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+struct Hall { sound: minecraft.sound.Sound, play: minecraft.play.Play, player: minecraft.player.Player, rules: minecraft.movement.Rules, samples: Vec<f32>, known: u64 }
+
+fn Hall.tick(mut h: Hall, mut b: std.bytes.Bytes, keys: minecraft.player.Keys, moment: minecraft.sound.Moment) needs { std.sys.Fs } {
+    h.player.tick(h.play.world, h.rules, keys)
+    let hurts = h.sound.tick(h.player, h.play, h.rules, moment)
+    if hurts > 0 { b.push_str("hurt $hurts\n") }
+    for c in h.sound.engine.channels {
+        if c.id < h.known { continue }
+        h.known = c.id + 1
+        b.push_str("${c.name}\n")
+    }
+    h.samples.append_copy(h.sound.render(2400))
+}
+
+fn Hall.put(mut h: Hall, p: minecraft.pos.Pos, new: minecraft.block.State) -> minecraft.sound.Change {
+    let old = h.play.world.get(p)
+    let _ = h.play.world.set(p, new)
+    minecraft.sound.Change { at: p, old: old, new: new }
+}
+
+fn hall(mut b: std.bytes.Bytes, args: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported } {
+    let root = args[3].clone()
+    let level = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", 42)?)?
+    let min_y = level.terrain.generator.world_min_y
+    let height = level.terrain.generator.world_height
+    let world = minecraft.living.World.new(root, move level, true, 42)?
+    for z in -3..3i32 {
+        for x in -3..3i32 {
+            let chunk = minecraft.chunk.Chunk.new(x, z, min_y, height)
+            for i in 0..256i32 { chunk.set(i & 15, 188, i >> 4, minecraft.block.STONE) }
+            world.add(move chunk, Vec.filled((height * 4).to_u64(), 0u32))
+        }
+    }
+    world.settle()
+    let play = minecraft.play.Play.new(move world, false)
+    let sound = minecraft.sound.Sound.new(args[1], args[2], root, "overworld", play, 5)?
+    let h = Hall {
+        sound: move sound, play: move play, player: minecraft.player.Player.new(minecraft.phys.Vec3 { x: 0.5, y: 195.0, z: 0.5 })
+        rules: minecraft.movement.Rules.new(root, minecraft.block.States.new())?, samples: [], known: 0
+    }
+    for _ in 0..30u64 { h.tick(mut b, minecraft.player.Keys {}, minecraft.sound.Moment {}) }
+    for _ in 0..12u64 { h.tick(mut b, minecraft.player.Keys { forward: true }, minecraft.sound.Moment {}) }
+    let states = minecraft.block.States.new()
+    let stone = minecraft.block.STONE
+    let door = states.with(states.with(states.intern("oak_door"), "half", "lower"), "open", "false")
+    let place = minecraft.pos.at(2, 189, 1)
+    let used = h.play.world.items.of_block[h.play.world.block_of(stone)]
+    let changes = [h.put(minecraft.pos.at(1, 189, 3), stone)].to_vec()
+    h.tick(mut b, minecraft.player.Keys {}, minecraft.sound.Moment { changes: move changes, used: .Some(used) })
+    h.tick(mut b, minecraft.player.Keys {}, minecraft.sound.Moment { changes: [minecraft.sound.Change { at: place, old: door, new: states.with(door, "open", "true") }].to_vec() })
+    h.tick(mut b, minecraft.player.Keys {}, minecraft.sound.Moment { events: [minecraft.living.Event.Broken { at: place, state: stone }].to_vec() })
+    for _ in 0..20u64 { h.tick(mut b, minecraft.player.Keys {}, minecraft.sound.Moment {}) }
+    let loudest: f32 = 0.0
+    for s in h.samples { loudest = std.num.max(loudest, s.abs()) }
+    b.push_str("heard ${loudest > 0.01} ${loudest <= 1.0}\n")
+    if args.len() > 4 { std.sys.Fs.write(args[4], minecraft.mixer.wav(h.samples))? }
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported } {
     let b = std.bytes.Bytes.new()
     if args[0] == "decode" { decode(mut b, args[1], args[2])? }
     if args[0] == "library" { library(mut b, args[1], args[2])? }
     if args[0] == "engine" { engine(mut b, args[1], args[2])? }
     if args[0] == "places" { places(mut b, args)? }
     if args[0] == "mixer" { mixer(mut b, args[1], args[2], args[3])? }
+    if args[0] == "hall" { hall(mut b, args)? }
     if args[0] == "blocks" { blocks(mut b) }
     if args[0] == "steps" {
         let rules = minecraft.movement.Rules.new(args[1], minecraft.block.States.new())?
