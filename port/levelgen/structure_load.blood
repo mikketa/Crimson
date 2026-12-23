@@ -1,0 +1,147 @@
+// Structures as a chunk had saved them. Port of the "structures" part of SerializableChunkData.read and of StructureStart.loadStaticStart.
+// A start comes from the seed again, then takes what its pieces had learned while they were placed: their boxes, heights, chests and spawners.
+// It must then save exactly as it was, or the chunk is refused. The box of a jigsaw piece is computed again, as the game does.
+// The chunks whose structures reach this one are kept in the order that the game's hash set gives them after it reads them.
+namespace minecraft.structure_load
+
+fn flag(c: minecraft.nbt.Compound, name: str) -> bool { (c.whole(name) ?? 0) != 0 }
+
+fn int(c: minecraft.nbt.Compound, name: str, fallback: i32) -> i32 { (c.whole(name) ?? fallback.to_i64()).to_i32() }
+
+fn box_of(c: minecraft.nbt.Compound, fallback: minecraft.structure_template.Box) -> minecraft.structure_template.Box {
+    if c.find("BB") is .Some(t) && t is .IntArray(b) && b.len() == 6 {
+        return minecraft.structure_template.Box { min_x: b[0], min_y: b[1], min_z: b[2], max_x: b[3], max_y: b[4], max_z: b[5] }
+    }
+    fallback
+}
+
+fn worn(c: minecraft.nbt.Compound, own: minecraft.small_structures.Scattered, names: [str]) -> minecraft.small_structures.Scattered {
+    let out = own
+    out.height = int(c, "HPos", own.height)
+    for i in 0..names.len() { out.done[i] = flag(c, names[i]) }
+    out
+}
+
+fn part(mut p: minecraft.small_structures.Part, c: minecraft.nbt.Compound) {
+    p.box = box_of(c, p.box)
+    p.at = minecraft.structure_template.Pos { x: int(c, "TPX", p.at.x), y: int(c, "TPY", p.at.y), z: int(c, "TPZ", p.at.z) }
+    p.look = match p.look {
+        .Wreck { beached, .. } => .Wreck { beached: beached, settled: flag(c, "height_adjusted") },
+        .Desert(own) => .Desert(worn(c, own, ["hasPlacedChest0", "hasPlacedChest1", "hasPlacedChest2", "hasPlacedChest3"])),
+        .Jungle(own) => .Jungle(worn(c, own, ["placedMainChest", "placedHiddenChest", "placedTrap1", "placedTrap2"])),
+        .Hut(own) => .Hut(worn(c, own, ["Witch", "Cat"])),
+        other => other,
+    }
+}
+
+fn worked(store: minecraft.structure_template.Store, move pieces: minecraft.structure.Pieces, children: Vec<minecraft.nbt.Compound>) -> Option<minecraft.structure.Pieces> {
+    if pieces.boxes().len() != children.len() { return .None }
+    .Some(match move pieces {
+        .Jigsaw(own) => {
+            let all = own
+            for piece in mut all { piece.box = store.elements[piece.element].box(piece.position, piece.rotation) }
+            .Jigsaw(move all)
+        },
+        .Small(own) => {
+            let all = own
+            for i in 0..children.len() { part(mut all[i], children[i]) }
+            .Small(move all)
+        },
+        .Stronghold(own) => {
+            let all = own
+            for i in 0..children.len() {
+                all[i].box = box_of(children[i], all[i].box)
+                all[i].done = flag(children[i], "Chest") || flag(children[i], "Mob")
+            }
+            .Stronghold(move all)
+        },
+        .Fortress(own) => {
+            let all = own
+            for i in 0..children.len() {
+                all[i].box = box_of(children[i], all[i].box)
+                all[i].chest = flag(children[i], "Chest")
+                all[i].spawner = flag(children[i], "Mob")
+            }
+            .Fortress(move all)
+        },
+        .Mineshaft(own) => {
+            let all = own
+            for i in 0..children.len() {
+                all[i].box = box_of(children[i], all[i].box)
+                all[i].spawner_placed = flag(children[i], "hps")
+            }
+            .Mineshaft(move all)
+        },
+        .Monument(own) => .Monument(own),
+    })
+}
+
+fn children_of(c: minecraft.nbt.Compound) -> Vec<minecraft.nbt.Compound> {
+    let out: Vec<minecraft.nbt.Compound> = []
+    c.each("Children") { t => if t is .Compound(own) { out.push(own.clone()) } }
+    out
+}
+
+fn agrees(s: minecraft.structure.Structures, start: minecraft.structure.Start, children: Vec<minecraft.nbt.Compound>) -> bool {
+    let made = children_of(minecraft.structure_save.start(s, start))
+    for i in 0..made.len() {
+        if start.pieces is .Jigsaw(_) { made[i].drop("BB") }
+        if !made[i].within(children[i]) { return false }
+    }
+    made.len() == children.len()
+}
+
+fn place_of(s: minecraft.structure.Structures, name: str) -> Option<(u64, u64)> {
+    for set in 0..s.placements.sets.len() {
+        for c in s.placements.sets[set].choices { if s.list[c.structure].name == name { return .Some((set, c.structure)) } }
+    }
+    .None
+}
+
+fn start(s: minecraft.structure.Structures, ground: minecraft.structure.Ground, index: u64, x: i32, z: i32, c: minecraft.nbt.Compound) -> Option<minecraft.structure.Start> {
+    let made = s.generate(ground, index, x, z)?
+    let children = children_of(c)
+    let pieces = worked(s.store, made.pieces.clone(), children)?
+    let boxes = pieces.boxes()
+    let box = boxes[0]
+    for b in boxes { box = box.union(b) }
+    let out = minecraft.structure.Start { structure: index, x: x, z: z, box: box, pieces: move pieces }
+    if agrees(s, out, children) { .Some(move out) } else { .None }
+}
+
+pub fn restore(
+    mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, x: i32, z: i32, saved: minecraft.nbt.Compound, references: bool,
+) fails { minecraft.world_folder.Refused } {
+    let key = minecraft.structure.chunk_key(x, z)
+    for set in 0..s.starts.len() { s.starts[set].insert(key, .None) }
+    if saved.inside("starts") is .Some(starts) {
+        for e in starts.entries {
+            let .Compound(c) = e.value else { continue }
+            if c.string("id") == .Some("INVALID") { continue }
+            let .Some(place) = place_of(s, e.name) else {
+                fail minecraft.world_folder.Refused { what: "chunk $x $z starts a structure that this version doesn't know: ${e.name}" }
+            }
+            let .Some(found) = start(s, ground, place.1, x, z, c) else {
+                fail minecraft.world_folder.Refused { what: "chunk $x $z starts ${e.name}, which isn't the one that the seed gives there" }
+            }
+            s.starts[place.0].insert(key, .Some(move found))
+        }
+    }
+    if !references { return }
+    let all: Vec<minecraft.structure.Reference> = []
+    for i in 0..s.list.len() {
+        let .Some(place) = place_of(s, s.list[i].name) else { continue }
+        let .Some(known) = saved.inside("References") else { continue }
+        let .Some(t) = known.find(s.list[i].name) else { continue }
+        let .LongArray(chunks) = t else { continue }
+        let own: Vec<minecraft.structure.Reference> = []
+        for k in chunks {
+            let from_x = (k & 0xFFFF_FFFF).to_u32().to_i32()
+            let from_z = (k >> 32).to_u32().to_i32()
+            if (from_x - x).abs() > minecraft.structure.REACH || (from_z - z).abs() > minecraft.structure.REACH { continue }
+            own.push(minecraft.structure.Reference { set: place.0, structure: i, x: from_x, z: from_z })
+        }
+        all.append_move(minecraft.structure.hashed_order(own, minecraft.structure.room_for(own.len())))
+    }
+    s.saved.insert(key, move all)
+}

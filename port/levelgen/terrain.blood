@@ -1,4 +1,5 @@
 // The whole "terrain" step of a dimension: filling, surface, then carvers, on the real biome map.
+// `finished` lists the chunks around that were already full: like in the game, the surface knows no biome that only they have.
 // The ground is adapted to structures, but their blocks aren't placed yet.
 namespace minecraft.terrain
 
@@ -8,6 +9,7 @@ pub struct Terrain {
     carvers: minecraft.carver.Carvers
     structures: minecraft.structure.Structures
     stored: Map<u64, Vec<u32>>
+    finished: Vec<u64>
     dimension: str
 }
 
@@ -37,7 +39,22 @@ pub fn Terrain.open(root: str, d: minecraft.dimension.Dimension, seed: i64) -> T
     let structures = minecraft.structure.Structures.load(l, biomes.list, seed)?
     let minecraft.density_json.Loader { graph, .. } = move l
     g.graph = move graph
-    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, structures: move structures, stored: Map.new(), dimension: d.id.clone() }
+    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, structures: move structures, stored: Map.new(), finished: [], dimension: d.id.clone() }
+}
+
+fn Terrain.possible(t: Terrain, mut n: minecraft.generator.NoiseChunk, chunk_x: i32, chunk_z: i32) -> Vec<str> {
+    let seen: Vec<bool> = Vec.filled(t.biomes.list.len(), false)
+    for z in chunk_z - 1..=chunk_z + 1 {
+        for x in chunk_x - 1..=chunk_x + 1 {
+            let key = minecraft.level.place_key(x, z)
+            if t.finished.contains(key) { continue }
+            seen[t.biomes.at_quart(t.generator.graph, mut n.context, x * 4, 0, z * 4)] = true
+            if n.context.biomes.chunks.get_view(key) is .Some(cells) { for b in cells.view_of() { seen[b.to_u64()] = true } }
+        }
+    }
+    let out: Vec<str> = ["minecraft:plains"]
+    for i in 0..seen.len() { if seen[i] { out.push(t.biomes.list[i].name.clone()) } }
+    out
 }
 
 pub fn Terrain.generate(mut t: Terrain, chunk_x: i32, chunk_z: i32) -> Column {
@@ -46,7 +63,9 @@ pub fn Terrain.generate(mut t: Terrain, chunk_x: i32, chunk_z: i32) -> Column {
     let ground = minecraft.structure.Ground { generator: t.generator, biomes: t.biomes }
     n.context.beardifier = t.structures.beardifier(ground, chunk_x, chunk_z)
     let chunk = t.generator.fill_from(mut n)
+    if !t.finished.is_empty() { n.context.biomes.possible = t.possible(mut n, chunk_x, chunk_z) }
     t.generator.build_surface(mut n, t.biomes, mut chunk)
+    n.context.biomes.possible = []
     t.carvers.carve(t.generator, mut n, t.biomes, mut chunk) { at, mut own, x, y, z, under =>
         t.generator.top_material(mut own, t.biomes, at, x, y, z, under)
     }

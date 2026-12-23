@@ -99,6 +99,7 @@ pub struct Structures {
     placements: minecraft.structure_placement.Placements
     starts: Vec<Map<u64, Option<Start>>>
     kernel: Vec<f32>
+    saved: Map<u64, Vec<Reference>> = Map.new()
 }
 
 fn chunk_key(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() & 0xFFFF_FFFF) | (z.to_i64().to_u64() << 32) }
@@ -298,12 +299,18 @@ fn empty_slots(count: u64) -> Vec<Option<Reference>> {
     out
 }
 
-pub fn hashed_order(list: Vec<Reference>) -> Vec<Reference> {
-    let slots = empty_slots(32)
+fn room_for(count: u64) -> u64 {
+    let size: u64 = 2
+    while size * 3 < count * 4 { size *= 2 }
+    size
+}
+
+pub fn hashed_order(list: Vec<Reference>, room: u64 = 32) -> Vec<Reference> {
+    let slots = empty_slots(room)
     let out: Vec<Reference> = []
     for i in 0..list.len() {
         if chunk_key(list[i].x, list[i].z) == 0 { out.push(list[i]) } else { insert(mut slots, list[i]) }
-        if i < slots.len() / 4 * 3 { continue }
+        if i < std.num.min((slots.len() * 3 + 3) / 4, slots.len() - 1) { continue }
         let larger = empty_slots(slots.len() * 2)
         for down in 1..=slots.len() {
             if slots[slots.len() - down] is .Some(r) { insert(mut larger, r) }
@@ -318,6 +325,10 @@ pub fn hashed_order(list: Vec<Reference>) -> Vec<Reference> {
 
 pub fn Structures.references(mut s: Structures, ground: Ground, x: i32, z: i32, every: bool = false) -> Vec<Reference> {
     let all: Vec<Reference> = []
+    if s.saved.get_view(chunk_key(x, z)) is .Some(known) {
+        for r in known.view_of() { if every || s.list[r.structure].adjustment != minecraft.beardifier.Adjustment.None { all.push(r) } }
+        return all
+    }
     for set in 0..s.placements.sets.len() {
         if !every && !s.adapts(set) { continue }
         for from_x in x - REACH..=x + REACH {

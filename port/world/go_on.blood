@@ -1,0 +1,50 @@
+// `crimson continue DATA FOLDER [RADIUS]`: finishes the chunks of a saved world around chunk 0, 0 or the one of --at, where the last player stopped.
+// Dimensions, seed and terrain come from the world itself. Without --dimension only the Overworld goes on.
+// Chunks that were finished stay as they are. level.dat and players don't change: nobody plays here.
+namespace minecraft.go_on
+
+const DEFAULT_RADIUS: i64 = 4
+
+fn work(root: str, folder: str, ids: Vec<str>, at: (i32, i32), radius: i32, w: minecraft.world_folder.World)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails {
+        std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported, minecraft.world_folder.Refused
+    }
+{
+    let .Some(data) = w.settings.inside("data") else { fail minecraft.world_folder.Refused { what: "$folder has no world settings" } }
+    let .Some(dimensions) = data.inside("dimensions") else { fail minecraft.world_folder.Refused { what: "$folder has no dimensions" } }
+    let .Some(seed) = data.whole("seed") else { fail minecraft.world_folder.Refused { what: "$folder has no seed" } }
+    let structures = (data.whole("generate_structures") ?? 1) != 0
+    let time = if w.level.inside("Data") is .Some(level) { level.whole("Time") ?? 0 } else { 0 }
+    let seconds = (std.sys.Clock.wall().ns / 1_000_000_000).to_u32()
+    let changes = minecraft.world_folder.Changes.new()
+    w.sweep()?
+    let said = std.bytes.Bytes.new()
+    for id in ids {
+        let .Some(own) = dimensions.inside(id) else { fail minecraft.world_folder.Refused { what: "$folder has no dimension $id" } }
+        let r = minecraft.reopened.Reopened.open(root, folder, minecraft.dimension.Dimension.saved(root, id, own)?, seed, structures, time)?
+        r.go_on(at.0, at.1, radius)?
+        let count = r.save(mut changes, seconds)?
+        said.push_str("$id: $count chunks written to $folder\n")
+    }
+    changes.commit()?
+    std.sys.Stdio.write_out(said)?
+}
+
+pub fn run(all: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails {
+        std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported, minecraft.world_folder.Refused
+    }
+{
+    let minecraft.options.Options { plain: args, dimensions: chosen, at, .. } = minecraft.options.Options.read(all)?
+    if args.len() < 2 || args.len() > 3 { fail std.Malformed { at: args.len() } }
+    let radius = minecraft.slice.option(args, 2, DEFAULT_RADIUS)?
+    if radius < 0 || radius > 64 { fail std.Malformed { at: 2 } }
+    if chosen.is_empty() { chosen.push("minecraft:overworld") }
+    let lock = minecraft.world_folder.hold(args[1])?
+    defer std.sys.Fs.close_quiet(move lock)
+    let w = minecraft.world_folder.World.read(args[1])?
+    errdefer w.give_up()
+    work(args[0], args[1], chosen, at ?? (0, 0), radius.to_i32(), w)?
+}

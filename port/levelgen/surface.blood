@@ -205,6 +205,14 @@ fn Surface.holds(
 ) -> bool {
     match s.rules.conditions[condition] {
         .Biome(set) => {
+            if !c.biomes.possible.is_empty() {
+                let some = false
+                for name in s.rules.biomes[set] { if c.biomes.possible.contains(name) { some = true } }
+                if !some { return false }
+                let every = true
+                for name in c.biomes.possible { if !s.rules.biomes[set].contains(name) { every = false } }
+                if every { return true }
+            }
             let biome = biome_of(mut c, mut t, at)
             for name in s.rules.biomes[set] {
                 if name == biomes.list[biome].name { return true }

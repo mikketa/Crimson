@@ -1,11 +1,30 @@
 // The command line: `slice` and `render` draw a world, `world` saves it for the game, and the `parity` commands print what tools/parity.sh compares.
 namespace minecraft
 
-const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--at X,Z] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n"
+const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--at X,Z] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson resave DATA FOLDER\n  crimson continue DATA FOLDER [RADIUS] [--at X,Z] [--dimension NAME]...\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-hold FOLDER\n  crimson parity-wake DATA FOLDER DIMENSION NOW\n  crimson parity-arrive DATA FOLDER\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n"
 
 pub fn main()
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let refused: Option<str> = try {
+        command()?
+        .None
+    } catch {
+        minecraft.world_folder.Refused { what } => .Some(what),
+        _ => ?
+    }
+    if refused is .Some(what) {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str("crimson: $what\n"))?
+        std.sys.Process.exit(1)
+    }
+}
+
+fn command()
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails {
+        std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported, minecraft.world_folder.Refused
+    }
 {
     let args = std.os.args()
     let rest = if args.is_empty() { [] } else { args.slice(1, args.len()) }
@@ -13,6 +32,10 @@ pub fn main()
         minecraft.slice.run(rest)?
     } else if rest.len() >= 3 && args[0] == "world" {
         minecraft.save.run(rest)?
+    } else if rest.len() == 2 && args[0] == "resave" {
+        minecraft.resave.run(rest)?
+    } else if rest.len() >= 2 && args[0] == "continue" {
+        minecraft.go_on.run(rest)?
     } else if rest.len() >= 4 && args[0] == "render" {
         minecraft.picture.run(rest)?
     } else if rest.len() >= 2 && args[0] == "parity" {
@@ -23,6 +46,12 @@ pub fn main()
         minecraft.nether_end_parity.run(rest)?
     } else if rest.len() == 3 && args[0] == "parity-light" {
         minecraft.light_parity.run(rest)?
+    } else if rest.len() == 1 && args[0] == "parity-hold" {
+        minecraft.hold_parity.run(rest)?
+    } else if rest.len() == 4 && args[0] == "parity-wake" {
+        minecraft.wake_parity.run(rest)?
+    } else if rest.len() == 2 && args[0] == "parity-arrive" {
+        minecraft.wake_parity.arrive(rest)?
     } else if rest.len() >= 4 && args[0] == "parity-mesh" {
         minecraft.mesh_parity.run(rest)?
     } else if rest.len() >= 2 && args[0] == "parity-view" {

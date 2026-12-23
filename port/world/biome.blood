@@ -31,9 +31,9 @@ pub struct Noises {
     info: minecraft.synth.GradientNoise
 }
 
-pub struct Memory { chunks: Map<u64, Vec<u32>>, last: Option<u64> }
+pub struct Memory { chunks: Map<u64, Vec<u32>>, last: Option<u64>, possible: Vec<str> }
 
-pub fn Memory.new() -> Memory { Memory { chunks: Map.new(), last: .None } }
+pub fn Memory.new() -> Memory { Memory { chunks: Map.new(), last: .None, possible: [] } }
 
 fn Noises.new() -> Noises {
     let temperature = minecraft.random.RandomSource.legacy(1234)

@@ -434,6 +434,8 @@ pub fn Light.spread(mut l: Light, x: i32, z: i32) {
     if l.has_sky { l.spread_sky(column) }
 }
 
+pub fn Light.settle(mut l: Light, x: i32, z: i32) { let _ = l.retained.remove(chunk_key(x, z)) }
+
 pub fn Light.keep(mut l: Light, x: i32, z: i32) {
     let column = l.loaded_column(x, z) ?? return
     l.lit[column] = true
@@ -498,6 +500,13 @@ pub fn Light.set_block(mut l: Light, x: i32, y: i32, z: i32, state: minecraft.bl
     if !l.rules.differs(old, class) { return }
     if up + 1 >= l.sources[column * 256 + cell] && !l.move_source(column, cell, up + 1) { let _ = l.move_source(column, cell, up) }
     if l.checked.insert(column << 32 | up.to_u64() << 8 | cell) { l.checks.push(Check { column: column.to_u32(), x: x, y: up, z: z }) }
+}
+
+pub fn Light.forget_block(mut l: Light, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let column = l.loaded_column(x >> 4, z >> 4) ?? return
+    let up = y - l.min_y
+    let slot = l.slots[column * l.height + (up >> 4).to_u64()].to_u64()
+    if slot != 0 { l.classes[slot * 4096 + ((up & 15) << 8 | (z & 15) << 4 | x & 15).to_u64()] = l.rules.class(state) }
 }
 
 @inline

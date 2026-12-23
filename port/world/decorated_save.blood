@@ -55,8 +55,8 @@ fn ticks(states: minecraft.block.States, all: Vec<minecraft.level.Tick>, fluid: 
         c.put("x", .Int(t.at.x))
         c.put("y", .Int(t.at.y))
         c.put("z", .Int(t.at.z))
-        c.put("t", .Int(0))
-        c.put("p", .Int(0))
+        c.put("t", .Int(t.delay))
+        c.put("p", .Int(t.priority))
         out.push(.Compound(move c))
     }
     .List(move out)
@@ -205,10 +205,14 @@ fn Sweep.flush(mut s: Sweep, z: i32) -> Vec<Saved> {
 }
 
 fn Sweep.started(s: Sweep, x: i32, z: i32, move starts: minecraft.nbt.Tag) -> minecraft.nbt.Compound {
+    started_tag(s.decorator.level.terrain.generator.world_min_y, x, z, move starts)
+}
+
+pub fn started_tag(min_y: i32, x: i32, z: i32, move starts: minecraft.nbt.Tag) -> minecraft.nbt.Compound {
     let t = minecraft.nbt.Compound.new()
     t.put("DataVersion", .Int(minecraft.save.DATA_VERSION))
     t.put("xPos", .Int(x))
-    t.put("yPos", .Int(s.decorator.level.terrain.generator.world_min_y >> 4))
+    t.put("yPos", .Int(min_y >> 4))
     t.put("zPos", .Int(z))
     t.put("LastUpdate", .Long(0))
     t.put("InhabitedTime", .Long(0))

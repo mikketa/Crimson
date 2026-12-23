@@ -3,6 +3,8 @@
 // Terrain keeps the two *_WG heightmaps in minecraft.chunk. They stay as they are while the four final ones follow every block.
 // A section with nothing but air reads as plain air, even where cave air was put, until another block joins it.
 // Light comes after features in the game, so block light is always 0 here.
+// In a world that goes on, a neighbor can be past features: `changes` lists what is written into a lit one, and a frozen one, which is finished,
+// takes nothing except ores: like the game's, they write straight into its sections.
 namespace minecraft.level
 
 pub const UNLOADED: u64 = std.u64.MAX
@@ -15,7 +17,10 @@ pub const FINAL: [Heightmap; 4] = [
 ]
 
 @derive(Copy)
-pub struct Tick { at: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool }
+pub struct Tick { at: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool, delay: i32 = 0, priority: i32 = 0 }
+
+@derive(Copy, Eq)
+pub enum Guard { Open, Lit, Frozen }
 
 pub struct Slot {
     chunk: minecraft.chunk.Chunk
@@ -26,7 +31,11 @@ pub struct Slot {
     ticked: Set<u64>
     block_entities: Map<u64, minecraft.nbt.Compound>
     entities: Vec<minecraft.nbt.Compound>
+    guard: Guard = Guard.Open
 }
+
+@derive(Copy)
+pub struct Change { at: minecraft.pos.Pos, state: minecraft.block.State, seen: bool }
 
 pub struct Level {
     terrain: minecraft.terrain.Terrain
@@ -46,6 +55,7 @@ pub struct Level {
     carpet: minecraft.block.State
     climates: minecraft.structure_mobs.Climates
     random: minecraft.random.RandomSource
+    changes: Vec<Change> = []
 }
 
 pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
@@ -139,6 +149,11 @@ fn Level.close(l: Level, chunk_x: i32, chunk_z: i32) -> u64 {
     if dx < 0 || dx > 2 || dz < 0 || dz > 2 { UNLOADED } else { l.near[(dx + dz * 3).to_u64()] }
 }
 
+fn Level.target(l: Level, p: minecraft.pos.Pos) -> u64 {
+    let slot = l.close(p.x >> 4, p.z >> 4)
+    if slot != UNLOADED && l.slots[slot].guard == .Frozen { UNLOADED } else { slot }
+}
+
 pub fn Level.slot(l: Level, chunk_x: i32, chunk_z: i32) -> u64 {
     let near = l.close(chunk_x, chunk_z)
     if near != UNLOADED { near } else { l.places.lookup(place_key(chunk_x, chunk_z)) ?? UNLOADED }
@@ -209,9 +224,11 @@ fn Level.empty_section(l: Level, slot: u64, y: i32) -> bool {
 pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, mark: bool = true) -> bool {
     let slot = l.close(p.x >> 4, p.z >> 4)
     if slot == UNLOADED { return false }
+    if l.slots[slot].guard == .Frozen { return true }
     if l.inside(p.y) {
         if state == minecraft.block.AIR && l.empty_section(slot, p.y) { return true }
         let i = l.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
+        if l.slots[slot].guard == .Lit { l.changes.push(Change { at: p, state: state, seen: true }) }
         l.follow_entity(slot, p, l.slots[slot].chunk.blocks[i], state)
         l.slots[slot].chunk.blocks[i] = state
         for map in 0..4u64 {
@@ -245,12 +262,12 @@ pub fn Level.block_entity(l: Level, p: minecraft.pos.Pos) -> Option<str> {
 }
 
 pub fn Level.fill_entity(mut l: Level, p: minecraft.pos.Pos, move c: minecraft.nbt.Compound) {
-    let slot = l.close(p.x >> 4, p.z >> 4)
+    let slot = l.target(p)
     if slot != UNLOADED { l.slots[slot].block_entities.insert(place_in(p), move c) }
 }
 
 pub fn Level.add_entity(mut l: Level, p: minecraft.pos.Pos, move c: minecraft.nbt.Compound) {
-    let slot = l.close(p.x >> 4, p.z >> 4)
+    let slot = l.target(p)
     if slot != UNLOADED { l.slots[slot].entities.push(move c) }
 }
 
@@ -258,12 +275,13 @@ pub fn Level.can_write(l: Level, p: minecraft.pos.Pos) -> bool { l.close(p.x >> 
 
 pub fn Level.set_in_section(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State) {
     let slot = l.close(p.x >> 4, p.z >> 4)
+    if l.slots[slot].guard != .Open { l.changes.push(Change { at: p, state: state, seen: false }) }
     let i = l.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
     l.slots[slot].chunk.blocks[i] = state
 }
 
 pub fn Level.mark(mut l: Level, p: minecraft.pos.Pos) {
-    let slot = l.close(p.x >> 4, p.z >> 4)
+    let slot = l.target(p)
     if slot != UNLOADED && l.inside(p.y) { l.slots[slot].chunk.update_fluid_later(p.x & 15, p.y, p.z & 15) }
 }
 
@@ -303,7 +321,7 @@ pub fn Level.schedule_fluid(mut l: Level, p: minecraft.pos.Pos) {
 }
 
 pub fn Level.schedule(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) {
-    let slot = l.close(p.x >> 4, p.z >> 4)
+    let slot = l.target(p)
     if slot == UNLOADED { return }
     if l.slots[slot].ticked.insert(l.tick_key(p, state, fluid)) {
         l.slots[slot].ticks.push(Tick { at: p, state: state, fluid: fluid })
