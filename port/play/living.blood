@@ -88,6 +88,7 @@ pub struct World {
     meal: Meal
     crafts: Crafts
     changed: Vec<minecraft.pos.Pos>
+    before: Vec<minecraft.block.State> = []
     events: Vec<Event>
     gaps: Vec<str>
 }
@@ -286,7 +287,9 @@ fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, f
     if old == state || (state.is_air() && w.level.empty_section(w.level.near[4], p.y)) { return .None }
     let _ = w.level.set(p, state, false)
     w.light.set_block(p.x, p.y, p.z, state)
+    if w.changed.is_empty() { w.before.clear() }
     w.changed.push(p)
+    w.before.push(old)
     w.count(p, old, state)
     let moved = flags & MOVED != 0
     if !w.same(old, state) && flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state) }

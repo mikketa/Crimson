@@ -3,6 +3,7 @@
 //   `attack` once for each press of the attack button and `use_once` for each press of the use button, before that tick,
 //   `tick` with the player and whether each button is held: it digs, places again every 4 ticks, then runs the world's ticks and light,
 //   `world.changed` lists the blocks to draw again and `world.events` what broke, dropped, fell or gave experience. Empty both after reading.
+//   `world.before` gives the state that each block of `world.changed` had. It empties itself at the first change after `world.changed` was emptied.
 // `used` tells what the last use did, for whoever shows the hands. `target` is the block in sight, `crack` how far its breaking is, from 0 to 9. `inventory` holds 36 slots, the hotbar first; `pick_up` fills it.
 // The world lives alone once it has the chunks of the player's surroundings in `world.ticking`: plants, fire, ice and snow. With
 // `world.bodies.awake`, items, falling blocks, orbs and primed TNT are entities; without it they are only events, and what falls is gone.
