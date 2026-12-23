@@ -289,6 +289,7 @@ public class Oracle {
         NetherEndOracle.dump(lookup);
         LightOracle.dump(lookup);
         FeaturesOracle.dump(Path.of(args[0]).resolveSibling("features.txt"));
+        StructuresOracle.dump();
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

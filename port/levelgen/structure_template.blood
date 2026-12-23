@@ -1,0 +1,396 @@
+// Boxes, rotations, structure templates and template pools: what jigsaw assembly needs from the structure files of the game.
+// Port of BoundingBox, Rotation, StructureTemplate, StructureTemplatePool and its elements. Blocks other than jigsaws are ignored.
+namespace minecraft.structure_template
+
+const MAX_TEMPLATE_BYTES: u64 = 268435456
+pub const NO_NAME: u64 = 0xFFFF_FFFF
+pub const EMPTY_ELEMENT: u64 = 0
+
+@derive(Copy, Eq)
+pub struct Pos { x: i32, y: i32, z: i32 }
+
+@derive(Copy, Eq)
+pub struct Box { min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32 }
+
+@derive(Copy, Eq)
+pub enum Direction { Down, Up, North, South, West, East }
+
+@derive(Copy, Eq)
+pub enum Rotation { Zero, Clockwise90, Clockwise180, Counterclockwise90 }
+
+pub const ROTATIONS: [Rotation; 4] = [Rotation.Zero, Rotation.Clockwise90, Rotation.Clockwise180, Rotation.Counterclockwise90]
+
+pub fn lesser(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+pub fn greater(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+pub fn Pos.plus(a: Pos, b: Pos) -> Pos { Pos { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+pub fn Pos.minus(a: Pos, b: Pos) -> Pos { Pos { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+pub fn Pos.up(a: Pos, dy: i32) -> Pos { Pos { x: a.x, y: a.y + dy, z: a.z } }
+
+pub fn Box.of_corners(a: Pos, b: Pos) -> Box {
+    Box {
+        min_x: lesser(a.x, b.x), min_y: lesser(a.y, b.y), min_z: lesser(a.z, b.z)
+        max_x: greater(a.x, b.x), max_y: greater(a.y, b.y), max_z: greater(a.z, b.z)
+    }
+}
+
+pub fn Box.union(a: Box, b: Box) -> Box {
+    Box {
+        min_x: lesser(a.min_x, b.min_x), min_y: lesser(a.min_y, b.min_y), min_z: lesser(a.min_z, b.min_z)
+        max_x: greater(a.max_x, b.max_x), max_y: greater(a.max_y, b.max_y), max_z: greater(a.max_z, b.max_z)
+    }
+}
+
+pub fn Box.up(b: Box, dy: i32) -> Box {
+    Box { min_x: b.min_x, min_y: b.min_y + dy, min_z: b.min_z, max_x: b.max_x, max_y: b.max_y + dy, max_z: b.max_z }
+}
+
+pub fn Box.inflated(b: Box, by: i32) -> Box {
+    Box {
+        min_x: b.min_x - by, min_y: b.min_y - by, min_z: b.min_z - by, max_x: b.max_x + by, max_y: b.max_y + by, max_z: b.max_z + by
+    }
+}
+
+pub fn Box.y_span(b: Box) -> i32 { b.max_y - b.min_y + 1 }
+
+pub fn Box.has(b: Box, p: Pos) -> bool {
+    p.x >= b.min_x && p.x <= b.max_x && p.y >= b.min_y && p.y <= b.max_y && p.z >= b.min_z && p.z <= b.max_z
+}
+
+pub fn Box.meets_area(b: Box, min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> bool {
+    b.max_x >= min_x && b.min_x <= max_x && b.max_z >= min_z && b.min_z <= max_z
+}
+
+pub fn Box.meets(a: Box, b: Box) -> bool { a.meets_area(b.min_x, b.min_z, b.max_x, b.max_z) && a.max_y >= b.min_y && a.min_y <= b.max_y }
+
+pub fn Box.holds(a: Box, b: Box) -> bool {
+    a.min_x <= b.min_x && a.min_y <= b.min_y && a.min_z <= b.min_z && a.max_x >= b.max_x && a.max_y >= b.max_y && a.max_z >= b.max_z
+}
+
+pub fn Direction.step(d: Direction) -> Pos {
+    match d {
+        .Down => Pos { x: 0, y: -1, z: 0 },
+        .Up => Pos { x: 0, y: 1, z: 0 },
+        .North => Pos { x: 0, y: 0, z: -1 },
+        .South => Pos { x: 0, y: 0, z: 1 },
+        .West => Pos { x: -1, y: 0, z: 0 },
+        .East => Pos { x: 1, y: 0, z: 0 },
+    }
+}
+
+fn clockwise(d: Direction) -> Direction {
+    match d {
+        .North => .East,
+        .East => .South,
+        .South => .West,
+        .West => .North,
+        .Down => .Down,
+        .Up => .Up,
+    }
+}
+
+pub fn Rotation.turn(r: Rotation, d: Direction) -> Direction {
+    match r {
+        .Zero => d,
+        .Clockwise90 => clockwise(d),
+        .Clockwise180 => clockwise(clockwise(d)),
+        .Counterclockwise90 => clockwise(clockwise(clockwise(d))),
+    }
+}
+
+pub fn Rotation.move_pos(r: Rotation, p: Pos) -> Pos {
+    match r {
+        .Zero => p,
+        .Clockwise90 => Pos { x: -p.z, y: p.y, z: p.x },
+        .Clockwise180 => Pos { x: -p.x, y: p.y, z: -p.z },
+        .Counterclockwise90 => Pos { x: p.z, y: p.y, z: -p.x },
+    }
+}
+
+fn direction(name: str) -> Option<Direction> {
+    match name {
+        "down" => .Some(.Down),
+        "up" => .Some(.Up),
+        "north" => .Some(.North),
+        "south" => .Some(.South),
+        "west" => .Some(.West),
+        "east" => .Some(.East),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+pub struct Jigsaw {
+    pos: Pos
+    front: Direction
+    top: Direction
+    rollable: bool
+    name: u64
+    target: u64
+    pool: u64
+    placement_priority: i32
+    selection_priority: i32
+}
+
+pub fn Jigsaw.placed(j: Jigsaw, at: Pos, r: Rotation) -> Jigsaw {
+    let out = j
+    out.pos = r.move_pos(j.pos).plus(at)
+    out.front = r.turn(j.front)
+    out.top = r.turn(j.top)
+    out
+}
+
+pub fn Jigsaw.attaches(source: Jigsaw, target: Jigsaw) -> bool {
+    let front = source.front.step()
+    let facing = target.front.step()
+    front.plus(facing) == Pos { x: 0, y: 0, z: 0 } && (source.rollable || source.top == target.top)
+        && (target.name == NO_NAME || source.target == target.name)
+}
+
+pub struct Template { size: Pos, jigsaws: Vec<Jigsaw> }
+
+pub struct Element { name: str, rigid: bool, sizes: Vec<Pos>, jigsaws: Vec<Jigsaw> }
+
+pub fn Element.box(e: Element, at: Pos, r: Rotation) -> Box {
+    let out: Option<Box> = .None
+    for size in e.sizes {
+        let far = r.move_pos(Pos { x: size.x - 1, y: size.y - 1, z: size.z - 1 })
+        let b = Box.of_corners(at, far.plus(at))
+        out = if out is .Some(known) { .Some(known.union(b)) } else { .Some(b) }
+    }
+    out ?? Box.of_corners(at, at)
+}
+
+pub struct Pool { name: str, elements: Vec<u64>, fallback: u64, max_size: i32 }
+
+pub struct Store {
+    root: str
+    names: Map<str, u64>
+    pool_ids: Map<str, u64>
+    pools: Vec<Option<Pool>>
+    waiting: Vec<str>
+    elements: Vec<Element>
+    templates: Map<str, Template>
+}
+
+pub fn Store.new(root: str) -> Store {
+    let s = Store {
+        root: root.clone(), names: Map.new(), pool_ids: Map.new(), pools: [], waiting: []
+        elements: [Element { name: "minecraft:empty", rigid: false, sizes: [], jigsaws: [] }], templates: Map.new()
+    }
+    let _ = s.pool_id("minecraft:empty")
+    s
+}
+
+pub fn Store.name_id(mut s: Store, name: str) -> u64 {
+    let id = minecraft.density_json.qualified(name)
+    if s.names.lookup(id) is .Some(known) { return known }
+    let next = s.names.len()
+    s.names.insert(id, next)
+    next
+}
+
+pub fn Store.pool_id(mut s: Store, name: str) -> u64 {
+    let id = minecraft.density_json.qualified(name)
+    if s.pool_ids.lookup(id) is .Some(known) { return known }
+    let next = s.pools.len()
+    s.pools.push(.None)
+    s.waiting.push(id.clone())
+    s.pool_ids.insert(id, next)
+    next
+}
+
+fn child(c: minecraft.nbt.Compound, name: str) -> Option<view minecraft.nbt.Tag> from { c } {
+    for i in 0..c.entries.len() {
+        if c.entries[i].name == name { return .Some(c.entries[i].value) }
+    }
+    .None
+}
+
+fn text_of(c: minecraft.nbt.Compound, name: str, fallback: str) -> str {
+    if child(c, name) is .Some(t) && t is .String(s) { s.clone() } else { fallback.clone() }
+}
+
+fn int_of(c: minecraft.nbt.Compound, name: str) -> i32 {
+    if child(c, name) is .Some(t) && t is .Int(v) { v } else { 0 }
+}
+
+fn pos_of(c: minecraft.nbt.Compound, name: str) -> Pos {
+    let at = [0i32, 0, 0]
+    if child(c, name) is .Some(t) && t is .List(items) {
+        for i in 0..3u64 {
+            if i < items.len() && items[i] is .Int(v) { at[i] = v }
+        }
+    }
+    Pos { x: at[0], y: at[1], z: at[2] }
+}
+
+@derive(Copy)
+struct Facing { state: i32, front: Direction, top: Direction }
+
+fn facings(palette: Vec<minecraft.nbt.Tag>) -> Vec<Facing> {
+    let out: Vec<Facing> = []
+    for i in 0..palette.len() {
+        if !(palette[i] is .Compound(_)) { continue }
+        let .Compound(entry) = palette[i] else { continue }
+        if text_of(entry, "id", "") != "minecraft:jigsaw" { continue }
+        let orientation = "north_up"
+        if child(entry, "properties") is .Some(p) && p is .Compound(properties) {
+            orientation = text_of(properties, "orientation", orientation)
+        }
+        let cut = orientation.find("_") ?? 0
+        let front = direction(orientation[0..cut]) ?? Direction.North
+        let top = direction(orientation[cut + 1..orientation.len()]) ?? Direction.Up
+        out.push(Facing { state: i.to_i32(), front: front, top: top })
+    }
+    out
+}
+
+fn Store.jigsaw(mut s: Store, at: Pos, f: Facing, nbt: minecraft.nbt.Compound) -> Jigsaw {
+    let level = f.front != Direction.Down && f.front != Direction.Up
+    let joint = text_of(nbt, "joint", if level { "aligned" } else { "rollable" })
+    Jigsaw {
+        pos: at, front: f.front, top: f.top, rollable: joint == "rollable"
+        name: s.name_id(text_of(nbt, "name", "minecraft:empty")), target: s.name_id(text_of(nbt, "target", "minecraft:empty"))
+        pool: s.pool_id(text_of(nbt, "pool", "minecraft:empty"))
+        placement_priority: int_of(nbt, "placement_priority"), selection_priority: int_of(nbt, "selection_priority")
+    }
+}
+
+fn order(a: Jigsaw, b: Jigsaw) -> std.Ordering {
+    if a.pos.y != b.pos.y { return a.pos.y.cmp(b.pos.y) }
+    if a.pos.x != b.pos.x { return a.pos.x.cmp(b.pos.x) }
+    a.pos.z.cmp(b.pos.z)
+}
+
+fn Store.parse(mut s: Store, id: str, root: minecraft.nbt.Compound) -> Template fails { minecraft.density_json.Unsupported } {
+    let turned: Vec<Facing> = []
+    if child(root, "palettes") is .Some(t) && t is .List(palettes) {
+        for p in palettes {
+            if p is .List(states) {
+                if !facings(states).is_empty() { fail minecraft.density_json.Unsupported { what: "jigsaws in several palettes: $id" } }
+            }
+        }
+    }
+    if child(root, "palette") is .Some(t) && t is .List(states) { turned = facings(states) }
+    let jigsaws: Vec<Jigsaw> = []
+    if child(root, "blocks") is .Some(t) && t is .List(blocks) {
+        for b in blocks {
+            if turned.is_empty() { break }
+            let .Compound(block) = b else { continue }
+            let state = int_of(block, "state")
+            for f in turned {
+                if f.state != state { continue }
+                if child(block, "nbt") is .Some(n) && n is .Compound(nbt) { jigsaws.push(s.jigsaw(pos_of(block, "pos"), f, nbt)) }
+            }
+        }
+    }
+    jigsaws.sort_by { a, b => order(a, b) }
+    Template { size: pos_of(root, "size"), jigsaws: move jigsaws }
+}
+
+fn Store.template(mut s: Store, name: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound, minecraft.density_json.Unsupported }
+{
+    let id = minecraft.density_json.qualified(name)
+    if s.templates.contains(id) { return id }
+    let colon = id.find(":")?
+    let space = id[0..colon]
+    let path = id[colon + 1..id.len()]
+    let from = "${s.root}/$space/structure/$path.nbt"
+    if !std.sys.Fs.exists(from)? {
+        s.templates.insert(id.clone(), Template { size: Pos { x: 0, y: 0, z: 0 }, jigsaws: [] })
+        return id
+    }
+    let packed = std.sys.Fs.read(from)?
+    let bytes = (try std.compress.gzip.decompress(packed, MAX_TEMPLATE_BYTES)).ok()
+    let .Some(plain) = bytes else { fail minecraft.density_json.Unsupported { what: "compression of the template $id" } }
+    let tag = minecraft.nbt.read(plain)
+    if tag is .Some(t) && t is .Compound(root) {
+        let parsed = s.parse(id, root)?
+        s.templates.insert(id.clone(), move parsed)
+        return id
+    }
+    fail minecraft.density_json.Unsupported { what: "NBT of the template $id" }
+}
+
+fn Store.element(mut s: Store, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = minecraft.density_json.qualified(c.field("element_type")?.as_str()?)
+    if kind == "minecraft:empty_pool_element" { return EMPTY_ELEMENT }
+    let rigid = c.field("projection")?.as_str()? == "rigid"
+    let e = Element { name: "", rigid: rigid, sizes: [], jigsaws: [] }
+    match kind {
+        "minecraft:single_pool_element" | "minecraft:legacy_single_pool_element" => {
+            e.name = s.template(c.field("location")?.as_str()?)?
+            if s.templates.get_view(e.name) is .Some(t) {
+                e.sizes.push(t.size)
+                e.jigsaws = t.jigsaws.clone()
+            }
+        },
+        "minecraft:list_pool_element" => {
+            let parts = c.field("elements")?
+            while parts.next_elem()? is .Some(part) {
+                let i = s.element(part)?
+                if e.name.is_empty() {
+                    e.name = s.elements[i].name.clone()
+                    e.jigsaws = s.elements[i].jigsaws.clone()
+                }
+                for size in s.elements[i].sizes { e.sizes.push(size) }
+            }
+        },
+        "minecraft:feature_pool_element" => {
+            e.name = "feature"
+            e.sizes.push(Pos { x: 1, y: 1, z: 1 })
+            e.jigsaws.push(Jigsaw {
+                pos: Pos { x: 0, y: 0, z: 0 }, front: Direction.Down, top: Direction.South, rollable: true
+                name: NO_NAME, target: s.name_id("minecraft:empty"), pool: s.pool_id("minecraft:empty")
+                placement_priority: 0, selection_priority: 0
+            })
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "pool element $kind" },
+    }
+    s.elements.push(move e)
+    s.elements.len() - 1
+}
+
+fn Store.pool(mut s: Store, name: str, text: str) -> Pool
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let elements: Vec<u64> = []
+    let max_size: i32 = 0
+    let list = c.field("elements")?
+    while list.next_elem()? is .Some(item) {
+        let i = s.element(item.field("element")?)?
+        for _ in 0..item.field("weight")?.as_u64()? { elements.push(i) }
+        if i != EMPTY_ELEMENT {
+            max_size = greater(max_size, s.elements[i].box(Pos { x: 0, y: 0, z: 0 }, Rotation.Zero).y_span())
+        }
+    }
+    Pool { name: name.clone(), elements: move elements, fallback: s.pool_id(c.field("fallback")?.as_str()?), max_size: max_size }
+}
+
+pub fn Store.load_waiting(mut s: Store)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    while s.waiting.try_pop() is .Some(id) {
+        let colon = id.find(":")?
+        let space = id[0..colon]
+        let path = id[colon + 1..id.len()]
+        let from = "${s.root}/$space/worldgen/template_pool/$path.json"
+        if !std.sys.Fs.exists(from)? { continue }
+        let pool = s.pool(id, std.sys.Fs.read_text(from)?)?
+        let .Some(at) = s.pool_ids.lookup(id) else { continue }
+        s.pools[at] = .Some(move pool)
+    }
+}

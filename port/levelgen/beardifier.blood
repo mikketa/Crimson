@@ -1,0 +1,139 @@
+// Port of net.minecraft.world.level.levelgen.Beardifier: the density that raises, digs or buries the ground around structures.
+namespace minecraft.beardifier
+
+const RADIUS: i32 = 12
+const SIZE: i32 = 24
+const MARGIN: i32 = 24
+
+@derive(Copy, Eq)
+pub enum Adjustment { None, Bury, BeardThin, BeardBox, Encapsulate }
+
+@derive(Copy)
+pub struct Rigid { box: minecraft.structure_template.Box, adjustment: Adjustment, ground_delta: i32 }
+
+pub struct Beardifier {
+    rigids: Vec<Rigid>
+    junctions: Vec<minecraft.jigsaw.Junction>
+    affected: Option<minecraft.structure_template.Box>
+    kernel: Vec<f32>
+}
+
+pub fn Adjustment.read(c: std.json.Cursor) -> Adjustment fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let name = c.str_or("terrain_adaptation", "none")?
+    match name {
+        "none" => .None,
+        "bury" => .Bury,
+        "beard_thin" => .BeardThin,
+        "beard_box" => .BeardBox,
+        "encapsulate" => .Encapsulate,
+        _ => fail minecraft.density_json.Unsupported { what: "terrain adaptation $name" },
+    }
+}
+
+pub fn kernel() -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(13824)
+    for z in -RADIUS..RADIUS {
+        for x in -RADIUS..RADIUS {
+            for y in -RADIUS..RADIUS {
+                let dy = y.to_f64() + 0.5
+                let distance = (x * x).to_f64() + dy * dy + (z * z).to_f64()
+                out.push(std.f64.E.pow(-distance / 16.0).to_f32())
+            }
+        }
+    }
+    out
+}
+
+pub fn Beardifier.new(kernel: Vec<f32>) -> Beardifier { Beardifier { rigids: [], junctions: [], affected: .None, kernel: kernel.clone() } }
+
+fn Beardifier.include(mut b: Beardifier, box: minecraft.structure_template.Box) {
+    b.affected = if b.affected is .Some(known) { .Some(known.union(box)) } else { .Some(box) }
+}
+
+pub fn Beardifier.add_rigid(mut b: Beardifier, box: minecraft.structure_template.Box, adjustment: Adjustment, ground_delta: i32) {
+    b.rigids.push(Rigid { box: box, adjustment: adjustment, ground_delta: ground_delta })
+    b.include(box)
+}
+
+pub fn Beardifier.add_junction(mut b: Beardifier, j: minecraft.jigsaw.Junction) {
+    b.junctions.push(j)
+    let at = minecraft.structure_template.Pos { x: j.x, y: j.ground_y, z: j.z }
+    b.include(minecraft.structure_template.Box.of_corners(at, at))
+}
+
+pub fn Beardifier.finish(mut b: Beardifier) {
+    if b.affected is .Some(box) { b.affected = .Some(box.inflated(MARGIN)) }
+}
+
+fn bury(dx: f32, dy: f32, dz: f32) -> f32 {
+    let distance = dx * dx + dy * dy + dz * dz
+    if distance >= 36.0 { 0.0 } else { 1.0 - distance.sqrt() / 6.0 }
+}
+
+fn beard(kernel: [f32], dx: i32, dy: i32, dz: i32, to_ground: i32) -> f32 {
+    let x = dx + RADIUS
+    let y = dy + RADIUS
+    let z = dz + RADIUS
+    if x < 0 || x >= SIZE || y < 0 || y >= SIZE || z < 0 || z >= SIZE { return 0.0 }
+    let height = to_ground.to_f32() + 0.5
+    let fx = dx.to_f32()
+    let fz = dz.to_f32()
+    let distance = fx * fx + height * height + fz * fz
+    let value = -height * minecraft.mth.fast_inv_sqrt((distance / 2.0).to_f64()).to_f32() / 2.0
+    value * kernel[((z * SIZE + x) * SIZE + y).to_u64()]
+}
+
+fn outside(low: i32, high: i32, at: i32) -> i32 {
+    minecraft.structure_template.greater(0, minecraft.structure_template.greater(low - at, at - high))
+}
+
+fn Beardifier.sum(b: Beardifier, x: i32, y: i32, z: i32) -> f32 {
+    let total: f32 = 0.0
+    for r in b.rigids {
+        let dx = outside(r.box.min_x, r.box.max_x, x)
+        let dz = outside(r.box.min_z, r.box.max_z, z)
+        let ground = r.box.min_y + r.ground_delta
+        let to_ground = y - ground
+        total = total + match r.adjustment {
+            .None => 0.0,
+            .Bury => bury(dx.to_f32(), to_ground.to_f32() / 2.0, dz.to_f32()),
+            .BeardThin => beard(b.kernel, dx, to_ground, dz, to_ground) * 0.8,
+            .BeardBox => beard(b.kernel, dx, outside(ground, r.box.max_y, y), dz, to_ground) * 0.8,
+            .Encapsulate => {
+                bury(dx.to_f32() / 2.0, outside(r.box.min_y, r.box.max_y, y).to_f32() / 2.0, dz.to_f32() / 2.0) * 0.8
+            },
+        }
+    }
+    for j in b.junctions { total = total + beard(b.kernel, x - j.x, y - j.ground_y, z - j.z, y - j.ground_y) * 0.4 }
+    total
+}
+
+pub fn Beardifier.value(b: Beardifier, x: i32, y: i32, z: i32) -> f32 {
+    let .Some(box) = b.affected else { return 0.0 }
+    if box.has(minecraft.structure_template.Pos { x: x, y: y, z: z }) { b.sum(x, y, z) } else { 0.0 }
+}
+
+@derive(Copy)
+struct Span { from: i32, to: i32 }
+
+fn span(low: i32, high: i32, min: i32, step: i32, size: i32) -> Span {
+    let last = minecraft.mth.floor_div(high - min, step)
+    Span {
+        from: minecraft.mth.floor_div(minecraft.structure_template.greater(0, low - min), step)
+        to: minecraft.structure_template.lesser(size - 1, last)
+    }
+}
+
+pub fn Beardifier.volume(b: Beardifier, v: minecraft.volume.Volume) -> Vec<f32> {
+    let out = minecraft.volume.filled(v.size(), 0.0)
+    let .Some(box) = b.affected else { return out }
+    let across = span(box.min_x, box.max_x, v.min_x, v.step_x, v.size_x)
+    let up = span(box.min_y, box.max_y, v.min_y, v.step_y, v.size_y)
+    let along = span(box.min_z, box.max_z, v.min_z, v.step_z, v.size_z)
+    for z in along.from..=along.to {
+        for x in across.from..=across.to {
+            for y in up.from..=up.to { out[v.index(x, y, z)] = b.sum(v.block_x(x), v.block_y(y), v.block_z(z)) }
+        }
+    }
+    out
+}

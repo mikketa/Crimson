@@ -93,6 +93,10 @@ pub fn Generator.noise_chunk(g: Generator, chunk_x: i32, chunk_z: i32) -> NoiseC
     let v = minecraft.volume.Volume {
         size_x: 16, size_y: g.height, size_z: 16, min_x: chunk_x * 16, min_y: g.min_y, min_z: chunk_z * 16
     }
+    g.noise_volume(v)
+}
+
+pub fn Generator.noise_volume(g: Generator, v: minecraft.volume.Volume) -> NoiseChunk {
     let c = minecraft.density.Context.new(true)
     let a = match g.aquifers {
         .Some(f) => minecraft.aquifer.Aquifer.new(g.graph, mut c, f, g.aquifer_random, g.sea, v),

@@ -1,11 +1,12 @@
 // The whole "terrain" step of a dimension: filling, surface, then carvers, on the real biome map.
-// Structures aren't ported: the ground isn't adapted around villages and other buildings yet.
+// The ground is adapted to structures, but their blocks aren't placed yet.
 namespace minecraft.terrain
 
 pub struct Terrain {
     generator: minecraft.generator.Generator
     biomes: minecraft.biome.Biomes
     carvers: minecraft.carver.Carvers
+    structures: minecraft.structure.Structures
     stored: Map<u64, Vec<u32>>
 }
 
@@ -32,14 +33,17 @@ pub fn Terrain.open(root: str, d: minecraft.dimension.Dimension, seed: i64) -> T
     g.world_height = d.height
     let biomes = minecraft.biome.Biomes.open(mut l, d.settings, d.layout, seed, d.min_y, d.height)?
     let carvers = minecraft.carver.Carvers.load(l, mut g.states, biomes.list, seed)?
+    let structures = minecraft.structure.Structures.load(l, biomes.list, seed)?
     let minecraft.density_json.Loader { graph, .. } = move l
     g.graph = move graph
-    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, stored: Map.new() }
+    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, structures: move structures, stored: Map.new() }
 }
 
 pub fn Terrain.generate(mut t: Terrain, chunk_x: i32, chunk_z: i32) -> Column {
     let n = t.generator.noise_chunk(chunk_x, chunk_z)
     n.context.biomes.chunks = std.mem.replace(mut t.stored, Map.new())
+    let ground = minecraft.structure.Ground { generator: t.generator, biomes: t.biomes }
+    n.context.beardifier = t.structures.beardifier(ground, chunk_x, chunk_z)
     let chunk = t.generator.fill_from(mut n)
     t.generator.build_surface(mut n, t.biomes, mut chunk)
     t.carvers.carve(t.generator, mut n, t.biomes, mut chunk) { at, mut own, x, y, z, under =>

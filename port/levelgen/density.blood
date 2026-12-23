@@ -1,6 +1,6 @@
 // Port of net.minecraft.world.level.levelgen.densityfunction.
 // Functions live in one table and refer to each other by index. Equal functions share an index, so caches deduplicate as in Java.
-// Blending with old chunks and structure terrain (beardifier) use the values Java gives when neither is present.
+// Blending with old chunks uses the values Java gives without them. Structure terrain (beardifier) comes from the Context.
 namespace minecraft.density
 
 pub const AXIS_X: u8 = 1
@@ -45,6 +45,7 @@ pub enum Op {
     Cache { input: u64, unused: u8 = 0 }
     Prepared { input: u64, unused: u8 = 0 }
     Neutral { bits: u32, axes: u8 }
+    Beardifier { unused: u64 = 0, padding: u8 = 0 }
     EndIslands { noise: u64, unused: u8 = 0 }
     Distance { metric: Metric, x: i32, y: i32, z: i32 }
     Pow { base: u64, exponent: u64 }
@@ -110,6 +111,7 @@ fn Graph.axes_of(g: Graph, op: Op) -> u8 {
         .Cache { input, .. } => g.nodes[input].axes,
         .Prepared { input, .. } => g.nodes[input].axes,
         .Neutral { axes, .. } => axes,
+        .Beardifier { .. } => AXES_ALL,
         .EndIslands { .. } => AXES_XZ,
         .Distance { .. } => AXES_ALL,
         .Pow { base, exponent } => g.nodes[base].axes | g.nodes[exponent].axes,
@@ -286,7 +288,12 @@ struct Cell {
     value: Option<f32>
 }
 
-pub struct Context { cells: Map<u64, Cell>, caching: bool, biomes: minecraft.biome.Memory }
+pub struct Context {
+    cells: Map<u64, Cell>
+    caching: bool
+    biomes: minecraft.biome.Memory
+    beardifier: Option<minecraft.beardifier.Beardifier> = .None
+}
 
 pub fn Context.new(caching: bool) -> Context { Context { cells: Map.new(), caching: caching, biomes: minecraft.biome.Memory.new() } }
 
@@ -484,6 +491,7 @@ pub fn Graph.value(g: Graph, mut c: Context, node: u64, x: i32, y: i32, z: i32) 
     match g.nodes[node].op {
         .Const { bits, .. } => std.f32.from_bits(bits),
         .Neutral { bits, .. } => std.f32.from_bits(bits),
+        .Beardifier { .. } => if c.beardifier is .Some(b) { b.value(x, y, z) } else { 0.0 },
         .Noise { noise, xz, y: y_scale, shift_x, shift_y, shift_z } => {
             let sx = g.value(mut c, shift_x, x, y, z)
             let sy = g.value(mut c, shift_y, x, y, z)
@@ -694,6 +702,7 @@ pub fn Graph.volume(g: Graph, mut c: Context, node: u64, v: minecraft.volume.Vol
     match g.nodes[node].op {
         .Const { bits, .. } => minecraft.volume.filled(v.size(), std.f32.from_bits(bits)),
         .Neutral { bits, .. } => minecraft.volume.filled(v.size(), std.f32.from_bits(bits)),
+        .Beardifier { .. } => if c.beardifier is .Some(b) { b.volume(v) } else { minecraft.volume.filled(v.size(), 0.0) },
         .Noise { noise, xz, y: y_scale, shift_x, shift_y, shift_z } => {
             if g.is_zero(shift_x) && g.is_zero(shift_y) && g.is_zero(shift_z) {
                 let out = minecraft.volume.filled(v.size(), 0.0)

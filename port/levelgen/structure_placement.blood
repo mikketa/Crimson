@@ -1,0 +1,255 @@
+// Port of net.minecraft.world.level.levelgen.structure.placement and of the ring positions of ChunkGeneratorStructureState.
+// Java computes every stronghold position at once. Here a ring moves to its preferred biome only when a nearby chunk asks for it.
+namespace minecraft.structure_placement
+
+const RING_SEARCH: i32 = 112
+const RING_REACH: i32 = 9
+
+@derive(Copy, Eq)
+pub enum Reduction { Default, Legacy1, Legacy2, Legacy3 }
+
+@derive(Copy)
+pub enum Spread {
+    Random { spacing: i32, separation: i32, triangular: bool }
+    Rings { distance: i32, spread: i32, count: i32 }
+}
+
+pub struct Placement {
+    spread: Spread
+    salt: i32
+    frequency: f32
+    reduction: Reduction
+    excluded_by: Option<str>
+    excluded_chunks: i32
+    preferred: Vec<bool>
+}
+
+@derive(Copy)
+pub struct Choice { structure: u64, weight: i32 }
+
+pub struct Ring { x: i32, z: i32, random: minecraft.random.RandomSource, settled: bool }
+
+pub struct StructureSet { name: str, choices: Vec<Choice>, placement: Placement, rings: Vec<Ring> }
+
+pub struct Placements { seed: i64, sets: Vec<StructureSet> }
+
+pub fn Placement.read(root: str, biomes: Vec<minecraft.biome.Biome>, c: std.json.Cursor) -> Placement
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    let preferred: Vec<bool> = []
+    let spread = match kind {
+        "minecraft:random_spread" => {
+            let shape = c.str_or("spread_type", "linear")?
+            if shape != "linear" && shape != "triangular" { fail minecraft.density_json.Unsupported { what: "spread type $shape" } }
+            Spread.Random {
+                spacing: c.field("spacing")?.as_i64()?.to_i32(), separation: c.field("separation")?.as_i64()?.to_i32()
+                triangular: shape == "triangular"
+            }
+        },
+        "minecraft:concentric_rings" => {
+            preferred = biome_set(root, biomes, c.field("preferred_biomes")?)?
+            Spread.Rings {
+                distance: c.field("distance")?.as_i64()?.to_i32(), spread: c.field("spread")?.as_i64()?.to_i32()
+                count: c.field("count")?.as_i64()?.to_i32()
+            }
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "structure placement $kind" },
+    }
+    let method = c.str_or("frequency_reduction_method", "default")?
+    let reduction = match method {
+        "default" => Reduction.Default,
+        "legacy_type_1" => Reduction.Legacy1,
+        "legacy_type_2" => Reduction.Legacy2,
+        "legacy_type_3" => Reduction.Legacy3,
+        _ => fail minecraft.density_json.Unsupported { what: "frequency reduction $method" },
+    }
+    let frequency: f32 = match c.get_field("frequency")? {
+        .Some(f) => std.num.parse_f32_bytes(f.raw()?)?,
+        .None => 1.0,
+    }
+    let excluded_by: Option<str> = .None
+    let excluded_chunks: i32 = 0
+    if c.get_field("exclusion_zone")? is .Some(zone) {
+        excluded_by = .Some(minecraft.density_json.qualified(zone.field("other_set")?.as_str()?))
+        excluded_chunks = zone.field("chunk_count")?.as_i64()?.to_i32()
+    }
+    Placement {
+        spread: spread, salt: c.i64_or("salt", 0)?.to_i32(), frequency: frequency, reduction: reduction
+        excluded_by: move excluded_by, excluded_chunks: excluded_chunks, preferred: move preferred
+    }
+}
+
+fn mark(root: str, biomes: Vec<minecraft.biome.Biome>, entry: str, mut out: Vec<bool>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if !entry.starts_with("#") {
+        let id = minecraft.density_json.qualified(entry)
+        for i in 0..biomes.len() {
+            if biomes[i].name == id { out[i] = true }
+        }
+        return
+    }
+    let id = minecraft.density_json.qualified(entry[1..entry.len()].clone())
+    let colon = id.find(":")?
+    let space = id[0..colon]
+    let path = id[colon + 1..id.len()]
+    let text = std.sys.Fs.read_text("$root/$space/tags/worldgen/biome/$path.json")?
+    let bytes = std.bytes.of_str(text)
+    let values = std.json.Cursor.new(bytes).field("values")?
+    while values.next_elem()? is .Some(v) {
+        let name = if v.kind()? == std.json.Kind.Object { v.field("id")?.as_str()? } else { v.as_str()? }
+        mark(root, biomes, name, mut out)?
+    }
+}
+
+pub fn biome_set(root: str, biomes: Vec<minecraft.biome.Biome>, c: std.json.Cursor) -> Vec<bool>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let out: Vec<bool> = []
+    for _ in 0..biomes.len() { out.push(false) }
+    if c.kind()? != std.json.Kind.Array {
+        mark(root, biomes, c.as_str()?, mut out)?
+        return out
+    }
+    let list = c
+    while list.next_elem()? is .Some(v) { mark(root, biomes, v.as_str()?, mut out)? }
+    out
+}
+
+pub fn Placement.rings(p: Placement, seed: i64) -> Vec<Ring> {
+    let out: Vec<Ring> = []
+    let .Rings { distance, spread, count } = p.spread else { return out }
+    let random = minecraft.random.RandomSource.legacy(seed)
+    let angle = random.next_double() * std.f64.PI * 2.0
+    let in_circle: i32 = 0
+    let circle: i32 = 0
+    for i in 0..count {
+        let reach = (4 * distance + distance * circle * 6).to_f64() + (random.next_double() - 0.5) * (distance.to_f64() * 2.5)
+        let x = (angle.cos() * reach + 0.5).floor().to_i32()
+        let z = (angle.sin() * reach + 0.5).floor().to_i32()
+        out.push(Ring { x: x, z: z, random: random.fork(), settled: false })
+        angle = angle + std.f64.PI * 2.0 / spread.to_f64()
+        in_circle += 1
+        if in_circle == spread {
+            circle += 1
+            in_circle = 0
+            spread += 2 * spread / (circle + 1)
+            if spread > count - i { spread = count - i }
+            angle = angle + random.next_double() * std.f64.PI * 2.0
+        }
+    }
+    out
+}
+
+fn Ring.settle(mut r: Ring, preferred: Vec<bool>, g: minecraft.density.Graph, biomes: minecraft.biome.Biomes) {
+    r.settled = true
+    let .Some(s) = biomes.source else { return }
+    let radius = RING_SEARCH >> 2
+    let center_x = (r.x * 16 + 8) >> 2
+    let center_z = (r.z * 16 + 8) >> 2
+    let v = minecraft.volume.Volume {
+        size_x: radius * 2 + 1, size_y: 1, size_z: radius * 2 + 1
+        min_x: (center_x - radius) * 4, min_y: 0, min_z: (center_z - radius) * 4
+        step_x: 4, step_y: 4, step_z: 4
+    }
+    let c = minecraft.density.Context.new(true)
+    let climate: Vec<Vec<f32>> = []
+    for f in s.climate { climate.push(g.volume(mut c, f, v)) }
+    let last: Option<u64> = .None
+    let found: i32 = 0
+    for z in 0..v.size_z {
+        for x in 0..v.size_x {
+            let i = v.index(x, 0, z)
+            let at = [climate[0][i], climate[1][i], climate[2][i], climate[3][i], climate[4][i], climate[5][i]]
+            let node = s.tree.search(minecraft.biome.target(at), last)
+            last = .Some(node)
+            if !preferred[s.tree.value(node)] { continue }
+            if found == 0 || r.random.next_int_bounded(found + 1) == 0 {
+                r.x = v.block_x(x) >> 4
+                r.z = v.block_z(z) >> 4
+            }
+            found += 1
+        }
+    }
+}
+
+fn Placement.kept(p: Placement, seed: i64, x: i32, z: i32) -> bool {
+    if p.frequency >= 1.0 { return true }
+    let r = minecraft.random.RandomSource.legacy(0)
+    match p.reduction {
+        .Default => {
+            r.set_large_feature_with_salt(seed, p.salt, x, z)
+            r.next_float() < p.frequency
+        },
+        .Legacy1 => {
+            r.set_seed(((x >> 4) ^ ((z >> 4) << 4)).to_i64() ^ seed)
+            let _ = r.next_int()
+            r.next_int_bounded((1.0f32 / p.frequency).to_i32()) == 0
+        },
+        .Legacy2 => {
+            r.set_large_feature_with_salt(seed, x, z, 10387320)
+            r.next_float() < p.frequency
+        },
+        .Legacy3 => {
+            r.set_large_feature_seed(seed, x, z)
+            r.next_double() < p.frequency.to_f64()
+        },
+    }
+}
+
+fn Placement.in_grid(p: Placement, seed: i64, x: i32, z: i32) -> bool {
+    let .Random { spacing, separation, triangular } = p.spread else { return false }
+    let cell_x = minecraft.mth.floor_div(x, spacing)
+    let cell_z = minecraft.mth.floor_div(z, spacing)
+    let r = minecraft.random.RandomSource.legacy(0)
+    r.set_large_feature_with_salt(seed, cell_x, cell_z, p.salt)
+    let limit = spacing - separation
+    let offset_x = spread_in(mut r, limit, triangular)
+    let offset_z = spread_in(mut r, limit, triangular)
+    x == cell_x * spacing + offset_x && z == cell_z * spacing + offset_z
+}
+
+fn spread_in(mut r: minecraft.random.RandomSource, limit: i32, triangular: bool) -> i32 {
+    let first = r.next_int_bounded(limit)
+    if triangular { (first + r.next_int_bounded(limit)) / 2 } else { first }
+}
+
+fn near(a: i32, b: i32) -> bool { a - b <= RING_REACH && b - a <= RING_REACH }
+
+pub fn Placements.settle(mut p: Placements, set: u64, g: minecraft.density.Graph, biomes: minecraft.biome.Biomes, x: i32, z: i32) {
+    for i in 0..p.sets[set].rings.len() {
+        let ring = p.sets[set].rings[i]
+        if ring.settled || !near(ring.x, x) || !near(ring.z, z) { continue }
+        ring.settle(p.sets[set].placement.preferred, g, biomes)
+        p.sets[set].rings[i] = ring
+    }
+}
+
+pub fn Placements.starts_at(
+    mut p: Placements, set: u64, g: minecraft.density.Graph, biomes: minecraft.biome.Biomes, x: i32, z: i32,
+) -> bool {
+    if p.sets[set].rings.is_empty() {
+        if !p.sets[set].placement.in_grid(p.seed, x, z) { return false }
+    } else {
+        p.settle(set, g, biomes, x, z)
+        let found = false
+        for ring in p.sets[set].rings { found = found || (ring.x == x && ring.z == z) }
+        if !found { return false }
+    }
+    if !p.sets[set].placement.kept(p.seed, x, z) { return false }
+    let .Some(other) = p.sets[set].placement.excluded_by.clone() else { return true }
+    let reach = p.sets[set].placement.excluded_chunks
+    for i in 0..p.sets.len() {
+        if p.sets[i].name != other { continue }
+        for near_x in x - reach..=x + reach {
+            for near_z in z - reach..=z + reach {
+                if p.starts_at(i, g, biomes, near_x, near_z) { return false }
+            }
+        }
+    }
+    true
+}

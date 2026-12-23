@@ -1,0 +1,265 @@
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces: rooms and their boxes, without blocks.
+namespace minecraft.stronghold
+
+const MAX_DEPTH: i32 = 50
+const MAX_REACH: i32 = 112
+const LOWEST_Y: i32 = 10
+const START_Y: i32 = 64
+
+@derive(Copy, Eq)
+pub enum Room {
+    Straight
+    PrisonHall
+    LeftTurn
+    RightTurn
+    RoomCrossing
+    StraightStairsDown
+    StairsDown
+    FiveCrossing
+    ChestCorridor
+    Library
+    PortalRoom
+    Filler
+    Start
+}
+
+@derive(Copy)
+struct Weight { room: Room, weight: i32, max: i32, deeper_than: i32, placed: i32 }
+
+@derive(Copy)
+pub struct Piece {
+    room: Room
+    box: minecraft.structure_template.Box
+    facing: minecraft.structure_template.Direction
+    depth: i32
+    exits: [bool; 4]
+}
+
+struct Layout { pieces: Vec<Piece>, pending: Vec<u64>, weights: Vec<Weight>, previous: Option<Room>, imposed: Option<Room>, portal: bool }
+
+fn weights() -> Vec<Weight> {
+    let out: Vec<Weight> = []
+    for w in [
+        (Room.Straight, 40i32, 0i32, -1i32), (Room.PrisonHall, 5, 5, -1), (Room.LeftTurn, 20, 0, -1), (Room.RightTurn, 20, 0, -1)
+        (Room.RoomCrossing, 10, 6, -1), (Room.StraightStairsDown, 5, 5, -1), (Room.StairsDown, 5, 5, -1), (Room.FiveCrossing, 5, 4, -1)
+        (Room.ChestCorridor, 5, 4, -1), (Room.Library, 10, 2, 4), (Room.PortalRoom, 20, 1, 5)
+    ] {
+        out.push(Weight { room: w.0, weight: w.1, max: w.2, deeper_than: w.3, placed: 0 })
+    }
+    out
+}
+
+fn Weight.available(w: Weight) -> bool { w.max == 0 || w.placed < w.max }
+
+@derive(Copy)
+struct Door { x: i32, y: i32, z: i32, facing: minecraft.structure_template.Direction }
+
+fn oriented(d: Door, x: i32, y: i32, width: i32, height: i32, depth: i32) -> minecraft.structure_template.Box {
+    let low = d.y + y
+    let high = low + height - 1
+    match d.facing {
+        .North => minecraft.structure_template.Box {
+            min_x: d.x + x, min_y: low, min_z: d.z - depth + 1, max_x: d.x + width - 1 + x, max_y: high, max_z: d.z
+        },
+        .West => minecraft.structure_template.Box {
+            min_x: d.x - depth + 1, min_y: low, min_z: d.z + x, max_x: d.x, max_y: high, max_z: d.z + width - 1 + x
+        },
+        .East => minecraft.structure_template.Box {
+            min_x: d.x, min_y: low, min_z: d.z + x, max_x: d.x + depth - 1, max_y: high, max_z: d.z + width - 1 + x
+        },
+        _ => minecraft.structure_template.Box {
+            min_x: d.x + x, min_y: low, min_z: d.z, max_x: d.x + width - 1 + x, max_y: high, max_z: d.z + depth - 1
+        },
+    }
+}
+
+fn Layout.collision(l: Layout, b: minecraft.structure_template.Box) -> Option<minecraft.structure_template.Box> {
+    for p in l.pieces {
+        if p.box.meets(b) { return .Some(p.box) }
+    }
+    .None
+}
+
+fn Layout.free(l: Layout, b: minecraft.structure_template.Box) -> bool { b.min_y > LOWEST_Y && l.collision(b).is_none() }
+
+fn Layout.room(l: Layout, mut r: minecraft.random.RandomSource, room: Room, d: Door, depth: i32) -> Option<Piece> {
+    let box = match room {
+        .Straight => oriented(d, -1, -1, 5, 5, 7),
+        .PrisonHall => oriented(d, -1, -1, 9, 5, 11),
+        .LeftTurn | .RightTurn => oriented(d, -1, -1, 5, 5, 5),
+        .RoomCrossing => oriented(d, -4, -1, 11, 7, 11),
+        .StraightStairsDown => oriented(d, -1, -7, 5, 11, 8),
+        .StairsDown => oriented(d, -1, -7, 5, 11, 5),
+        .FiveCrossing => oriented(d, -4, -3, 10, 9, 11),
+        .ChestCorridor => oriented(d, -1, -1, 5, 5, 7),
+        .Library => oriented(d, -4, -1, 14, 11, 15),
+        _ => oriented(d, -4, -1, 11, 8, 16),
+    }
+    if !l.free(box) {
+        if room != Room.Library { return .None }
+        box = oriented(d, -4, -1, 14, 6, 15)
+        if !l.free(box) { return .None }
+    }
+    let exits = [false; 4]
+    if room != Room.PortalRoom { let _ = r.next_int_bounded(5) }
+    if room == Room.Straight {
+        exits[0] = r.next_int_bounded(2) == 0
+        exits[1] = r.next_int_bounded(2) == 0
+    } else if room == Room.RoomCrossing {
+        let _ = r.next_int_bounded(5)
+    } else if room == Room.FiveCrossing {
+        for i in 0..3u64 { exits[i] = r.next_boolean() }
+        exits[3] = r.next_int_bounded(3) > 0
+    }
+    .Some(Piece { room: room, box: box, facing: d.facing, depth: depth, exits: exits })
+}
+
+fn Layout.filler(l: Layout, d: Door, depth: i32) -> Option<Piece> {
+    let box = oriented(d, -1, -1, 5, 5, 4)
+    let .Some(hit) = l.collision(box) else { return .None }
+    if hit.min_y != box.min_y || box.min_y <= 1 { return .None }
+    for shorter in 1..=2i32 {
+        if hit.meets(oriented(d, -1, -1, 5, 5, 3 - shorter)) { continue }
+        return .Some(Piece { room: Room.Filler, box: oriented(d, -1, -1, 5, 5, 4 - shorter), facing: d.facing, depth: depth, exits: [false; 4] })
+    }
+    .None
+}
+
+fn Layout.choose(mut l: Layout, mut r: minecraft.random.RandomSource, d: Door, depth: i32) -> Option<Piece> {
+    let total: i32 = 0
+    let limited = false
+    for w in l.weights {
+        limited = limited || (w.max > 0 && w.placed < w.max)
+        total += w.weight
+    }
+    if !limited { return .None }
+    if l.imposed is .Some(room) {
+        l.imposed = .None
+        let piece = l.room(mut r, room, d, depth)
+        if piece.is_some() { return piece }
+    }
+    for _ in 0..5u64 {
+        let left = r.next_int_bounded(total)
+        for i in 0..l.weights.len() {
+            let w = l.weights[i]
+            left -= w.weight
+            if left >= 0 { continue }
+            if !w.available() || depth <= w.deeper_than || l.previous == .Some(w.room) { break }
+            let .Some(piece) = l.room(mut r, w.room, d, depth) else { continue }
+            l.weights[i].placed += 1
+            l.previous = .Some(w.room)
+            if !l.weights[i].available() { let _ = l.weights.try_remove(i) }
+            return .Some(piece)
+        }
+    }
+    l.filler(d, depth)
+}
+
+fn Layout.open(mut l: Layout, mut r: minecraft.random.RandomSource, d: Door, depth: i32) {
+    if depth > MAX_DEPTH { return }
+    let start = l.pieces[0].box
+    if (d.x - start.min_x).abs() > MAX_REACH || (d.z - start.min_z).abs() > MAX_REACH { return }
+    let .Some(piece) = l.choose(mut r, d, depth + 1) else { return }
+    l.pieces.push(piece)
+    l.pending.push(l.pieces.len() - 1)
+}
+
+fn Layout.forward(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, across: i32, up: i32) {
+    let b = p.box
+    let y = b.min_y + up
+    let door = match p.facing {
+        .North => Door { x: b.min_x + across, y: y, z: b.min_z - 1, facing: p.facing },
+        .West => Door { x: b.min_x - 1, y: y, z: b.min_z + across, facing: p.facing },
+        .East => Door { x: b.max_x + 1, y: y, z: b.min_z + across, facing: p.facing },
+        _ => Door { x: b.min_x + across, y: y, z: b.max_z + 1, facing: p.facing },
+    }
+    l.open(mut r, door, p.depth)
+}
+
+fn Layout.side(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, left: bool, up: i32, along: i32) {
+    let b = p.box
+    let y = b.min_y + up
+    let across = p.facing == minecraft.structure_template.Direction.North || p.facing == minecraft.structure_template.Direction.South
+    let door = if across {
+        Door {
+            x: if left { b.min_x - 1 } else { b.max_x + 1 }, y: y, z: b.min_z + along
+            facing: if left { minecraft.structure_template.Direction.West } else { minecraft.structure_template.Direction.East }
+        }
+    } else {
+        Door {
+            x: b.min_x + along, y: y, z: if left { b.min_z - 1 } else { b.max_z + 1 }
+            facing: if left { minecraft.structure_template.Direction.North } else { minecraft.structure_template.Direction.South }
+        }
+    }
+    l.open(mut r, door, p.depth)
+}
+
+fn Layout.children(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
+    let backward = p.facing == minecraft.structure_template.Direction.West || p.facing == minecraft.structure_template.Direction.North
+    let to_left = p.facing == minecraft.structure_template.Direction.North || p.facing == minecraft.structure_template.Direction.East
+    match p.room {
+        .Straight => {
+            l.forward(mut r, p, 1, 1)
+            if p.exits[0] { l.side(mut r, p, true, 1, 2) }
+            if p.exits[1] { l.side(mut r, p, false, 1, 2) }
+        },
+        .PrisonHall | .StraightStairsDown | .StairsDown | .ChestCorridor => l.forward(mut r, p, 1, 1),
+        .Start => {
+            l.imposed = .Some(Room.FiveCrossing)
+            l.forward(mut r, p, 1, 1)
+        },
+        .LeftTurn => l.side(mut r, p, to_left, 1, 1),
+        .RightTurn => l.side(mut r, p, !to_left, 1, 1),
+        .RoomCrossing => {
+            l.forward(mut r, p, 4, 1)
+            l.side(mut r, p, true, 1, 4)
+            l.side(mut r, p, false, 1, 4)
+        },
+        .FiveCrossing => {
+            let near: i32 = if backward { 5 } else { 3 }
+            l.forward(mut r, p, 5, 1)
+            if p.exits[0] { l.side(mut r, p, true, near, 1) }
+            if p.exits[1] { l.side(mut r, p, true, 8 - near, 7) }
+            if p.exits[2] { l.side(mut r, p, false, near, 1) }
+            if p.exits[3] { l.side(mut r, p, false, 8 - near, 7) }
+        },
+        .PortalRoom => { l.portal = true },
+        .Library | .Filler => {},
+    }
+}
+
+@overflow(wrap)
+fn try_layout(seed: i64, attempt: i64, chunk_x: i32, chunk_z: i32, world: minecraft.provider.World) -> Layout {
+    let r = minecraft.random.RandomSource.legacy(0)
+    r.set_large_feature_seed(seed + attempt, chunk_x, chunk_z)
+    let facing = [
+        minecraft.structure_template.Direction.North, minecraft.structure_template.Direction.East
+        minecraft.structure_template.Direction.South, minecraft.structure_template.Direction.West
+    ][r.next_int_bounded(4).to_u64()]
+    let x = chunk_x * 16 + 2
+    let z = chunk_z * 16 + 2
+    let box = minecraft.structure_template.Box { min_x: x, min_y: START_Y, min_z: z, max_x: x + 4, max_y: START_Y + 10, max_z: z + 4 }
+    let start = Piece { room: Room.Start, box: box, facing: facing, depth: 0, exits: [false; 4] }
+    let l = Layout { pieces: [start], pending: [], weights: weights(), previous: .None, imposed: .None, portal: false }
+    l.children(mut r, start)
+    while !l.pending.is_empty() {
+        let .Some(next) = l.pending.try_remove(r.next_int_bounded(l.pending.len().to_i32()).to_u64()) else { break }
+        l.children(mut r, l.pieces[next])
+    }
+    let whole = box
+    for p in l.pieces { whole = whole.union(p.box) }
+    let highest = world.sea_level - 10
+    let top = whole.y_span() + world.min_y + 1
+    if top < highest { top += r.next_int_bounded(highest - top) }
+    for p in mut l.pieces { p.box = p.box.up(top - whole.max_y) }
+    l
+}
+
+pub fn generate(seed: i64, chunk_x: i32, chunk_z: i32, world: minecraft.provider.World) -> Vec<Piece> {
+    let attempt: i64 = 0
+    loop {
+        let l = try_layout(seed, attempt, chunk_x, chunk_z, world)
+        if l.portal { return l.pieces }
+        attempt += 1
+    }
+}

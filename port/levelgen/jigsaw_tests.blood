@@ -1,0 +1,25 @@
+// Unit tests for jigsaw rules that no structure of the game reaches.
+namespace minecraft.jigsaw_tests
+
+fn pool(name: str, fallback: u64, height: i32) -> Option<minecraft.structure_template.Pool> {
+    .Some(minecraft.structure_template.Pool { name: name.clone(), elements: [], fallback: fallback, max_size: height })
+}
+
+test "a jigsaw makes room for the tallest of its pool and of the fallback" {
+    let s = minecraft.structure_template.Store.new("")
+    let low = s.pool_id("low")
+    let tall = s.pool_id("tall")
+    s.pools[low] = pool("low", tall, 4)
+    s.pools[tall] = pool("tall", low, 9)
+    let zero = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
+    let inside = minecraft.structure_template.Jigsaw {
+        pos: zero, front: .East, top: .Up, rollable: false, name: 0, target: 0, pool: low, placement_priority: 0, selection_priority: 0
+    }
+    let box = minecraft.structure_template.Box { min_x: 0, min_y: 0, min_z: 0, max_x: 3, max_y: 15, max_z: 3 }
+    assert minecraft.jigsaw.expansion(s, Map.new(), box, [inside]) == 9
+    let outside = inside
+    outside.front = .West
+    assert minecraft.jigsaw.expansion(s, Map.new(), box, [outside]) == 0
+    box.max_y = 16
+    assert minecraft.jigsaw.expansion(s, Map.new(), box, [inside]) == 0
+}

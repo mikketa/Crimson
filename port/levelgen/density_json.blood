@@ -355,7 +355,7 @@ pub fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
         "minecraft:blend_density" => l.input(c, "input")?,
         "minecraft:blend_alpha" => l.graph.add(minecraft.density.Op.Neutral { bits: (1.0f32).to_bits(), axes: 5 }),
         "minecraft:blend_offset" => l.graph.add(minecraft.density.Op.Neutral { bits: 0, axes: 5 }),
-        "minecraft:beardifier" => l.graph.add(minecraft.density.Op.Neutral { bits: 0, axes: 7 }),
+        "minecraft:beardifier" => l.graph.add(minecraft.density.Op.Beardifier {}),
         _ => fail Unsupported { what: "density function $id" },
     }
 }

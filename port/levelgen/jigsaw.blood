@@ -1,0 +1,396 @@
+// Port of JigsawPlacement and of the pool aliases: assembles villages, trial chambers and the like from their template pools.
+// Free space is an outer box minus the boxes already taken, which gives the same answers as Java's voxel shapes on whole blocks.
+namespace minecraft.jigsaw
+
+const EXPANSION_LIMIT: i32 = 16
+
+@derive(Copy, Eq)
+pub enum Heightmap { WorldSurface, OceanFloor }
+
+pub enum Alias {
+    Direct { from: u64, to: u64 }
+    Random { from: u64, targets: Vec<(u64, i32)> }
+    Group { groups: Vec<(Vec<Alias>, i32)> }
+}
+
+pub struct Rules {
+    start_pool: u64
+    start_jigsaw: Option<u64>
+    depth: i32
+    start_height: minecraft.provider.HeightProvider
+    expansion: bool
+    projection: Option<Heightmap>
+    horizontal: i32
+    vertical: i32
+    aliases: Vec<Alias>
+    padding_bottom: i32
+    padding_top: i32
+}
+
+@derive(Copy)
+pub struct Junction { x: i32, ground_y: i32, z: i32, delta_y: i32, rigid: bool }
+
+pub struct Piece {
+    box: minecraft.structure_template.Box
+    element: u64
+    rigid: bool
+    ground_delta: i32
+    rotation: minecraft.structure_template.Rotation
+    position: minecraft.structure_template.Pos
+    junctions: Vec<Junction>
+}
+
+pub struct Stub { center: minecraft.structure_template.Pos, piece: Piece }
+
+struct Free { outer: minecraft.structure_template.Box, taken: Vec<minecraft.structure_template.Box> }
+
+@derive(Copy)
+struct Waiting { piece: u64, free: u64, depth: i32, priority: i32 }
+
+fn weight_of(c: std.json.Cursor) -> i32 fails { std.json.Bad } { c.field("weight")?.as_i64()?.to_i32() }
+
+fn Alias.read(mut s: minecraft.structure_template.Store, c: std.json.Cursor) -> Alias
+    fails { std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    match kind {
+        "minecraft:direct" => .Direct { from: s.pool_id(c.field("alias")?.as_str()?), to: s.pool_id(c.field("target")?.as_str()?) },
+        "minecraft:random" => {
+            let targets: Vec<(u64, i32)> = []
+            let list = c.field("targets")?
+            while list.next_elem()? is .Some(t) { targets.push((s.pool_id(t.field("data")?.as_str()?), weight_of(t)?)) }
+            .Random { from: s.pool_id(c.field("alias")?.as_str()?), targets: move targets }
+        },
+        "minecraft:random_group" => {
+            let groups: Vec<(Vec<Alias>, i32)> = []
+            let list = c.field("groups")?
+            while list.next_elem()? is .Some(g) { groups.push((read_aliases(mut s, g.field("data")?)?, weight_of(g)?)) }
+            .Group { groups: move groups }
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "pool alias $kind" },
+    }
+}
+
+fn read_aliases(mut s: minecraft.structure_template.Store, c: std.json.Cursor) -> Vec<Alias>
+    fails { std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let out: Vec<Alias> = []
+    let list = c
+    while list.next_elem()? is .Some(a) { out.push(Alias.read(mut s, a)?) }
+    out
+}
+
+pub fn Rules.read(mut s: minecraft.structure_template.Store, c: std.json.Cursor) -> Rules
+    fails { std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let projection: Option<Heightmap> = .None
+    if c.get_field("project_start_to_heightmap")? is .Some(name) {
+        projection = match name.as_str()? {
+            "WORLD_SURFACE_WG" => .Some(.WorldSurface),
+            "OCEAN_FLOOR_WG" => .Some(.OceanFloor),
+            _ => fail minecraft.density_json.Unsupported { what: "jigsaw heightmap" },
+        }
+    }
+    let reach = c.field("max_distance_from_center")?
+    let whole = reach.kind()? == std.json.Kind.Number
+    let horizontal = if whole { reach.as_i64()? } else { reach.field("horizontal")?.as_i64()? }
+    let vertical = if whole { horizontal } else { reach.i64_or("vertical", 4096)? }
+    let bottom: i64 = 0
+    let top: i64 = 0
+    if c.get_field("dimension_padding")? is .Some(p) {
+        let same = p.kind()? == std.json.Kind.Number
+        bottom = if same { p.as_i64()? } else { p.i64_or("bottom", 0)? }
+        top = if same { bottom } else { p.i64_or("top", 0)? }
+    }
+    let start_jigsaw: Option<u64> = .None
+    if c.get_field("start_jigsaw_name")? is .Some(name) { start_jigsaw = .Some(s.name_id(name.as_str()?)) }
+    let aliases: Vec<Alias> = []
+    if c.get_field("pool_aliases")? is .Some(list) { aliases = read_aliases(mut s, list)? }
+    Rules {
+        start_pool: s.pool_id(c.field("start_pool")?.as_str()?), start_jigsaw: start_jigsaw
+        depth: c.field("size")?.as_i64()?.to_i32(), start_height: minecraft.provider.HeightProvider.read(c.field("start_height")?)?
+        expansion: c.field("use_expansion_hack")?.as_bool()?, projection: projection
+        horizontal: horizontal.to_i32(), vertical: vertical.to_i32(), aliases: move aliases
+        padding_bottom: bottom.to_i32(), padding_top: top.to_i32()
+    }
+}
+
+fn pick(total: i32, mut r: minecraft.random.RandomSource, weights: Vec<i32>) -> u64 {
+    let left = r.next_int_bounded(total)
+    for i in 0..weights.len() {
+        left -= weights[i]
+        if left < 0 { return i }
+    }
+    0
+}
+
+fn resolve(list: Vec<Alias>, mut r: minecraft.random.RandomSource, mut out: Map<u64, u64>) {
+    for a in list {
+        match a {
+            .Direct { from, to } => { out.insert(from, to) },
+            .Random { from, targets } => {
+                let weights: Vec<i32> = []
+                let total: i32 = 0
+                for t in targets {
+                    weights.push(t.1)
+                    total += t.1
+                }
+                if total > 0 { out.insert(from, targets[pick(total, mut r, weights)].0) }
+            },
+            .Group { groups } => {
+                let weights: Vec<i32> = []
+                let total: i32 = 0
+                for g in groups {
+                    weights.push(g.1)
+                    total += g.1
+                }
+                if total > 0 { resolve(groups[pick(total, mut r, weights)].0, mut r, mut out) }
+            },
+        }
+    }
+}
+
+pub fn Rules.aliases_at(j: Rules, seed: i64, at: minecraft.structure_template.Pos) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    if j.aliases.is_empty() { return out }
+    let source = minecraft.random.RandomSource.legacy(seed)
+    let r = source.fork_positional().at(at.x, at.y, at.z)
+    resolve(j.aliases, mut r, mut out)
+    out
+}
+
+fn shuffle(mut v: Vec<u64>, mut r: minecraft.random.RandomSource) {
+    let i = v.len()
+    while i > 1 {
+        v.swap(i - 1, r.next_int_bounded(i.to_i32()).to_u64())
+        i -= 1
+    }
+}
+
+fn shuffled_jigsaws(
+    s: minecraft.structure_template.Store, element: u64, at: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
+    mut r: minecraft.random.RandomSource,
+) -> Vec<minecraft.structure_template.Jigsaw> {
+    let order: Vec<u64> = []
+    for i in 0..s.elements[element].jigsaws.len() { order.push(i) }
+    shuffle(mut order, mut r)
+    let out: Vec<minecraft.structure_template.Jigsaw> = Vec.with_capacity(order.len())
+    for i in order { out.push(s.elements[element].jigsaws[i].placed(at, turn)) }
+    out.sort_by { a, b => b.selection_priority.cmp(a.selection_priority) }
+    out
+}
+
+fn shuffled_rotations(mut r: minecraft.random.RandomSource) -> [minecraft.structure_template.Rotation; 4] {
+    let out = minecraft.structure_template.ROTATIONS
+    let i: u64 = 4
+    while i > 1 {
+        let k = r.next_int_bounded(i.to_i32()).to_u64()
+        let held = out[i - 1]
+        out[i - 1] = out[k]
+        out[k] = held
+        i -= 1
+    }
+    out
+}
+
+pub fn Rules.start(
+    j: Rules, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, aliases: Map<u64, u64>, allowed: Vec<bool>,
+    mut r: minecraft.random.RandomSource, at: minecraft.structure_template.Pos,
+) -> Option<Stub> {
+    let turn = minecraft.structure_template.ROTATIONS[r.next_int_bounded(4).to_u64()]
+    let alias = aliases.lookup(j.start_pool) ?? j.start_pool
+    let from = if s.pools[alias].is_none() { j.start_pool } else { alias }
+    let .Some(pool) = s.pools[from] else { return .None }
+    if pool.elements.is_empty() { return .None }
+    let element = pool.elements[r.next_int_bounded(pool.elements.len().to_i32()).to_u64()]
+    if element == minecraft.structure_template.EMPTY_ELEMENT { return .None }
+    let anchor = at
+    if j.start_jigsaw is .Some(name) {
+        let found = false
+        for candidate in shuffled_jigsaws(s, element, at, turn, mut r) {
+            if found || candidate.name != name { continue }
+            anchor = candidate.pos
+            found = true
+        }
+        if !found { return .None }
+    }
+    let offset = anchor.minus(at)
+    let position = at.minus(offset)
+    let box = s.elements[element].box(position, turn)
+    let center_x = (box.max_x + box.min_x) / 2
+    let center_z = (box.max_z + box.min_z) / 2
+    let bottom = position.y
+    if j.projection is .Some(map) {
+        if !ground.allows_column(allowed, center_x, center_z) { return .None }
+        bottom = at.y + ground.first_free(center_x, center_z, map)
+    }
+    let dy = bottom - (box.min_y + 1)
+    box = box.up(dy)
+    let low = ground.min_y() + j.padding_bottom
+    let high = ground.max_y() - j.padding_top
+    if (j.padding_bottom != 0 || j.padding_top != 0) && (box.min_y < low || box.max_y > high) { return .None }
+    .Some(Stub {
+        center: minecraft.structure_template.Pos { x: center_x, y: bottom + offset.y, z: center_z }
+        piece: Piece {
+            box: box, element: element, rigid: s.elements[element].rigid, ground_delta: 1, rotation: turn, position: position.up(dy), junctions: []
+        }
+    })
+}
+
+struct Assembly { pieces: Vec<Piece>, free: Vec<Free>, waiting: Vec<Waiting> }
+
+pub fn Rules.grow(
+    j: Rules, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, aliases: Map<u64, u64>,
+    mut r: minecraft.random.RandomSource, move stub: Stub,
+) -> Vec<Piece> {
+    let c = stub.center
+    let first = stub.piece.box
+    let Stub { piece, .. } = move stub
+    if j.depth <= 0 { return [] }
+    let outer = minecraft.structure_template.Box {
+        min_x: c.x - j.horizontal, min_z: c.z - j.horizontal, max_x: c.x + j.horizontal, max_z: c.z + j.horizontal
+        min_y: minecraft.structure_template.greater(c.y - j.vertical, ground.min_y() + j.padding_bottom)
+        max_y: minecraft.structure_template.lesser(c.y + j.vertical, ground.max_y() - j.padding_top)
+    }
+    let a = Assembly { pieces: [move piece], free: [Free { outer: outer, taken: [first] }], waiting: [] }
+    a.attach_children(j, s, ground, aliases, mut r, Waiting { piece: 0, free: 0, depth: 0, priority: 0 })
+    while !a.waiting.is_empty() {
+        let best: u64 = 0
+        for i in 1..a.waiting.len() {
+            if a.waiting[i].priority > a.waiting[best].priority { best = i }
+        }
+        let .Some(next) = a.waiting.try_remove(best) else { break }
+        a.attach_children(j, s, ground, aliases, mut r, next)
+    }
+    a.pieces
+}
+
+fn usable(s: minecraft.structure_template.Store, pool: u64) -> bool {
+    if s.pools[pool] is .Some(p) { !p.elements.is_empty() || p.name == "minecraft:empty" } else { false }
+}
+
+fn fallback_of(s: minecraft.structure_template.Store, pool: u64) -> u64 {
+    if s.pools[pool] is .Some(p) { p.fallback } else { 0 }
+}
+
+fn largest(s: minecraft.structure_template.Store, pool: u64) -> i32 { if s.pools[pool] is .Some(p) { p.max_size } else { 0 } }
+
+fn push_shuffled(s: minecraft.structure_template.Store, pool: u64, mut r: minecraft.random.RandomSource, mut out: Vec<u64>) {
+    let .Some(p) = s.pools[pool] else { return }
+    let mixed = p.elements.clone()
+    shuffle(mut mixed, mut r)
+    out.append_move(move mixed)
+}
+
+fn expansion(
+    s: minecraft.structure_template.Store, aliases: Map<u64, u64>, box: minecraft.structure_template.Box,
+    targets: Vec<minecraft.structure_template.Jigsaw>,
+) -> i32 {
+    if box.y_span() > EXPANSION_LIMIT { return 0 }
+    let out: i32 = 0
+    for t in targets {
+        if !box.has(t.pos.plus(t.front.step())) { continue }
+        let pool = aliases.lookup(t.pool) ?? t.pool
+        out = minecraft.structure_template.greater(out, largest(s, pool))
+        out = minecraft.structure_template.greater(out, largest(s, fallback_of(s, pool)))
+    }
+    out
+}
+
+fn Free.fits(f: Free, b: minecraft.structure_template.Box) -> bool {
+    if !f.outer.holds(b) { return false }
+    for t in f.taken {
+        if t.meets(b) { return false }
+    }
+    true
+}
+
+fn Assembly.attach_children(
+    mut a: Assembly, j: Rules, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, aliases: Map<u64, u64>,
+    mut r: minecraft.random.RandomSource, w: Waiting,
+) {
+    let own: Option<u64> = .None
+    let box = a.pieces[w.piece].box
+    for source in shuffled_jigsaws(s, a.pieces[w.piece].element, a.pieces[w.piece].position, a.pieces[w.piece].rotation, mut r) {
+        let pool = aliases.lookup(source.pool) ?? source.pool
+        if !usable(s, pool) || !usable(s, fallback_of(s, pool)) { continue }
+        let free = w.free
+        if box.has(source.pos.plus(source.front.step())) {
+            if own.is_none() {
+                a.free.push(Free { outer: box, taken: [] })
+                own = .Some(a.free.len() - 1)
+            }
+            free = own ?? w.free
+        }
+        let candidates: Vec<u64> = []
+        if w.depth != j.depth { push_shuffled(s, pool, mut r, mut candidates) }
+        push_shuffled(s, fallback_of(s, pool), mut r, mut candidates)
+        let base: Option<i32> = .None
+        for element in candidates {
+            if element == minecraft.structure_template.EMPTY_ELEMENT { break }
+            if a.attach(j, s, ground, aliases, mut r, w, source, free, element, mut base) { break }
+        }
+    }
+}
+
+fn base_height(ground: minecraft.structure.Ground, mut known: Option<i32>, at: minecraft.structure_template.Pos) -> i32 {
+    if known is .Some(y) { return y }
+    let y = ground.first_free(at.x, at.z, Heightmap.WorldSurface)
+    known = .Some(y)
+    y
+}
+
+fn Assembly.attach(
+    mut a: Assembly, j: Rules, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, aliases: Map<u64, u64>,
+    mut r: minecraft.random.RandomSource, w: Waiting, source: minecraft.structure_template.Jigsaw, free: u64, element: u64, mut base: Option<i32>,
+) -> bool {
+    let zero = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
+    let from = a.pieces[w.piece].box.min_y
+    let source_rigid = a.pieces[w.piece].rigid
+    let source_delta = a.pieces[w.piece].ground_delta
+    let target_rigid = s.elements[element].rigid
+    let target_at = source.pos.plus(source.front.step())
+    let source_y = source.pos.y - from
+    for turn in shuffled_rotations(mut r) {
+        let targets = shuffled_jigsaws(s, element, zero, turn, mut r)
+        let expand = if j.expansion { expansion(s, aliases, s.elements[element].box(zero, turn), targets) } else { 0 }
+        for target in targets {
+            if !source.attaches(target) { continue }
+            let raw = target_at.minus(target.pos)
+            let raw_box = s.elements[element].box(raw, turn)
+            let delta_y = source_y - target.pos.y + source.front.step().y
+            let box_y = if source_rigid && target_rigid { from + delta_y } else { base_height(ground, mut base, source.pos) - target.pos.y }
+            let dy = box_y - raw_box.min_y
+            let box = raw_box.up(dy)
+            if expand > 0 {
+                box.max_y = minecraft.structure_template.greater(
+                    box.max_y, box.min_y + minecraft.structure_template.greater(expand + 1, box.max_y - box.min_y),
+                )
+            }
+            if !a.free[free].fits(box) { continue }
+            a.free[free].taken.push(box)
+            let target_delta = if target_rigid { source_delta - delta_y } else { 1 }
+            let y = if source_rigid {
+                from + source_y
+            } else if target_rigid {
+                box_y + target.pos.y
+            } else {
+                base_height(ground, mut base, source.pos) + delta_y / 2
+            }
+            a.pieces[w.piece].junctions.push(Junction {
+                x: target_at.x, ground_y: y - source_y + source_delta, z: target_at.z, delta_y: delta_y, rigid: target_rigid
+            })
+            a.pieces.push(Piece {
+                box: box, element: element, rigid: target_rigid, ground_delta: target_delta, rotation: turn, position: raw.up(dy)
+                junctions: [Junction {
+                    x: source.pos.x, ground_y: y - target.pos.y + target_delta, z: source.pos.z, delta_y: -delta_y, rigid: source_rigid
+                }]
+            })
+            if w.depth + 1 <= j.depth {
+                a.waiting.push(Waiting { piece: a.pieces.len() - 1, free: free, depth: w.depth + 1, priority: source.placement_priority })
+            }
+            return true
+        }
+    }
+    false
+}

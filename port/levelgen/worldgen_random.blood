@@ -23,3 +23,8 @@ pub fn RandomSource.set_decoration_seed(mut r: RandomSource, seed: i64, x: i32, 
 pub fn RandomSource.set_feature_seed(mut r: RandomSource, seed: i64, index: i32, step: i32) {
     r.set_seed(seed + index.to_i64() + (10000 * step).to_i64())
 }
+
+@overflow(wrap)
+pub fn RandomSource.set_large_feature_with_salt(mut r: RandomSource, seed: i64, x: i32, z: i32, salt: i32) {
+    r.set_seed(x.to_i64() * 341873128712 + z.to_i64() * 132897987541 + seed + salt.to_i64())
+}

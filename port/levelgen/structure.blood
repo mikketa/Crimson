@@ -1,0 +1,301 @@
+// Where structures start in the Overworld, their pieces, and the ground they reshape. Placing their blocks comes later.
+// Port of the structure steps of ChunkGenerator, of Structure and of JigsawStructure and StrongholdStructure.
+// Other structure types only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
+// at every launch: here they keep the order of their files. Starts of one structure keep the order of fastutil's LongOpenHashSet.
+namespace minecraft.structure
+
+const REACH: i32 = 8
+const CLOSE: i32 = 12
+const KEPT_STARTS: u64 = 4096
+
+@derive(Copy)
+pub struct Ground { generator: view minecraft.generator.Generator, biomes: view minecraft.biome.Biomes }
+
+pub fn Ground.min_y(g: Ground) -> i32 { g.generator.min_y }
+
+pub fn Ground.max_y(g: Ground) -> i32 { g.generator.min_y + g.generator.height - 1 }
+
+fn Ground.world(g: Ground) -> minecraft.provider.World {
+    minecraft.provider.World { min_y: g.generator.min_y, height: g.generator.height, sea_level: g.generator.sea.level }
+}
+
+pub fn Ground.first_free(g: Ground, x: i32, z: i32, map: minecraft.jigsaw.Heightmap) -> i32 {
+    let v = minecraft.volume.Volume { size_x: 1, size_y: g.generator.height, size_z: 1, min_x: x, min_y: g.generator.min_y, min_z: z }
+    let n = g.generator.noise_volume(v)
+    let densities = g.generator.graph.volume(mut n.context, g.generator.final_density, v)
+    for down in 1..=v.size_y {
+        let i = v.size_y - down
+        let y = v.block_y(i)
+        let state = n.substance(g.generator, x, y, z, densities[i.to_u64()].to_f64()) ?? g.generator.default_block
+        let found = if map == minecraft.jigsaw.Heightmap.OceanFloor { state.blocks_motion() } else { state != minecraft.block.AIR }
+        if found { return y + 1 }
+    }
+    v.min_y
+}
+
+fn Ground.allows(g: Ground, allowed: Vec<bool>, at: minecraft.structure_template.Pos) -> bool {
+    let c = minecraft.density.Context.new(false)
+    allowed[g.biomes.sample_quart(g.generator.graph, mut c, at.x >> 2, at.y >> 2, at.z >> 2)]
+}
+
+pub fn Ground.allows_column(g: Ground, allowed: Vec<bool>, x: i32, z: i32) -> bool {
+    let c = minecraft.density.Context.new(false)
+    for y in g.min_y() >> 2..=g.max_y() >> 2 {
+        if allowed[g.biomes.sample_quart(g.generator.graph, mut c, x >> 2, y, z >> 2)] { return true }
+    }
+    false
+}
+
+pub enum Kind { Jigsaw(minecraft.jigsaw.Rules), Stronghold, Other(str) }
+
+pub struct Structure { name: str, kind: Kind, allowed: Vec<bool>, adjustment: minecraft.beardifier.Adjustment }
+
+pub enum Pieces { Jigsaw(Vec<minecraft.jigsaw.Piece>), Stronghold(Vec<minecraft.stronghold.Piece>) }
+
+pub struct Start { structure: u64, x: i32, z: i32, box: minecraft.structure_template.Box, pieces: Pieces }
+
+pub struct Structures {
+    store: minecraft.structure_template.Store
+    list: Vec<Structure>
+    placements: minecraft.structure_placement.Placements
+    starts: Vec<Map<u64, Option<Start>>>
+    kernel: Vec<f32>
+}
+
+fn chunk_key(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() & 0xFFFF_FFFF) | (z.to_i64().to_u64() << 32) }
+
+fn read_structure(
+    l: minecraft.density_json.Loader, mut store: minecraft.structure_template.Store, biomes: Vec<minecraft.biome.Biome>, name: str,
+) -> Structure
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = l.read("structure", name)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let allowed = minecraft.structure_placement.biome_set(l.root, biomes, c.field("biomes")?)?
+    let kind = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    let possible = false
+    for b in allowed { possible = possible || b }
+    let found = if !possible {
+        Kind.Other(kind)
+    } else if kind == "minecraft:jigsaw" {
+        Kind.Jigsaw(minecraft.jigsaw.Rules.read(mut store, c)?)
+    } else if kind == "minecraft:stronghold" {
+        Kind.Stronghold
+    } else {
+        Kind.Other(kind)
+    }
+    Structure { name: name.clone(), kind: move found, allowed: move allowed, adjustment: minecraft.beardifier.Adjustment.read(c)? }
+}
+
+pub fn Structures.load(l: minecraft.density_json.Loader, biomes: Vec<minecraft.biome.Biome>, seed: i64) -> Structures
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let store = minecraft.structure_template.Store.new(l.root)
+    let list: Vec<Structure> = []
+    let sets: Vec<minecraft.structure_placement.StructureSet> = []
+    let starts: Vec<Map<u64, Option<Start>>> = []
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list("${l.root}/minecraft/worldgen/structure_set")? {
+        if entry.name.ends_with(".json") { files.push(entry.name[0..entry.name.len() - 5].clone()) }
+    }
+    files.sort()
+    for file in files {
+        let id = "minecraft:$file"
+        let text = l.read("structure_set", id)?
+        let bytes = std.bytes.of_str(text)
+        let c = std.json.Cursor.new(bytes)
+        let choices: Vec<minecraft.structure_placement.Choice> = []
+        let entries = c.field("structures")?
+        while entries.next_elem()? is .Some(e) {
+            let name = minecraft.density_json.qualified(e.field("structure")?.as_str()?)
+            list.push(read_structure(l, mut store, biomes, name)?)
+            choices.push(minecraft.structure_placement.Choice {
+                structure: list.len() - 1, weight: e.field("weight")?.as_i64()?.to_i32()
+            })
+        }
+        let placement = minecraft.structure_placement.Placement.read(l.root, biomes, c.field("placement")?)?
+        let rings = placement.rings(seed)
+        sets.push(minecraft.structure_placement.StructureSet {
+            name: id, choices: move choices, placement: move placement, rings: move rings
+        })
+        starts.push(Map.new())
+    }
+    store.load_waiting()?
+    Structures {
+        store: move store, list: move list, placements: minecraft.structure_placement.Placements { seed: seed, sets: move sets }
+        starts: move starts, kernel: minecraft.beardifier.kernel()
+    }
+}
+
+fn Structures.generate(s: Structures, ground: Ground, index: u64, x: i32, z: i32) -> Option<Start> {
+    let seed = s.placements.seed
+    let world = ground.world()
+    match s.list[index].kind {
+        .Other(_) => .None,
+        .Stronghold => {
+            if !ground.allows(s.list[index].allowed, minecraft.structure_template.Pos { x: x * 16, y: 0, z: z * 16 }) { return .None }
+            let pieces = minecraft.stronghold.generate(seed, x, z, world)
+            let box = pieces[0].box
+            for p in pieces { box = box.union(p.box) }
+            .Some(Start { structure: index, x: x, z: z, box: box, pieces: Pieces.Stronghold(move pieces) })
+        },
+        .Jigsaw(rules) => {
+            let r = minecraft.random.RandomSource.legacy(0)
+            r.set_large_feature_seed(seed, x, z)
+            let at = minecraft.structure_template.Pos { x: x * 16, y: rules.start_height.sample(mut r, world), z: z * 16 }
+            let aliases = rules.aliases_at(seed, at)
+            let .Some(stub) = rules.start(s.store, ground, aliases, s.list[index].allowed, mut r, at) else { return .None }
+            if !ground.allows(s.list[index].allowed, stub.center) { return .None }
+            let pieces = rules.grow(s.store, ground, aliases, mut r, move stub)
+            if pieces.is_empty() { return .None }
+            let box = pieces[0].box
+            for p in pieces { box = box.union(p.box) }
+            .Some(Start { structure: index, x: x, z: z, box: box, pieces: Pieces.Jigsaw(move pieces) })
+        },
+    }
+}
+
+fn Structures.choose(s: Structures, ground: Ground, set: u64, x: i32, z: i32) -> Option<Start> {
+    let left = s.placements.sets[set].choices.clone()
+    if left.len() == 1 { return s.generate(ground, left[0].structure, x, z) }
+    let r = minecraft.random.RandomSource.legacy(0)
+    r.set_large_feature_seed(s.placements.seed, x, z)
+    let total: i32 = 0
+    for c in left { total += c.weight }
+    while !left.is_empty() {
+        let choice = r.next_int_bounded(total)
+        let index: u64 = 0
+        for i in 0..left.len() {
+            choice -= left[i].weight
+            index = i
+            if choice < 0 { break }
+        }
+        let found = s.generate(ground, left[index].structure, x, z)
+        if found.is_some() { return found }
+        total -= left[index].weight
+        let _ = left.try_remove(index)
+    }
+    .None
+}
+
+pub fn Structures.prepare(mut s: Structures, ground: Ground, set: u64, x: i32, z: i32) -> bool {
+    if !s.placements.starts_at(set, ground.generator.graph, ground.biomes, x, z) { return false }
+    let key = chunk_key(x, z)
+    if !s.starts[set].contains(key) {
+        if s.starts[set].len() >= KEPT_STARTS { s.starts[set].clear() }
+        let found = s.choose(ground, set, x, z)
+        s.starts[set].insert(key, move found)
+    }
+    s.start(set, x, z).is_some()
+}
+
+pub fn Structures.start(s: Structures, set: u64, x: i32, z: i32) -> Option<view Start> from { s } {
+    let .Some(known) = s.starts[set].get_view(chunk_key(x, z)) else { return .None }
+    if known is .Some(v) { .Some(v) } else { .None }
+}
+
+pub fn Structures.adapts(s: Structures, set: u64) -> bool {
+    for c in s.placements.sets[set].choices {
+        if s.list[c.structure].adjustment != minecraft.beardifier.Adjustment.None { return true }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct Reference { set: u64, structure: u64, x: i32, z: i32 }
+
+@overflow(wrap)
+fn slot_of(key: u64) -> u64 {
+    let h = key * 0x9E37_79B9_7F4A_7C15
+    h = h ^ (h >> 32)
+    h ^ (h >> 16)
+}
+
+fn insert(mut slots: Vec<Option<Reference>>, r: Reference) {
+    let mask = slots.len() - 1
+    let at = slot_of(chunk_key(r.x, r.z)) & mask
+    while slots[at].is_some() { at = (at + 1) & mask }
+    slots[at] = .Some(r)
+}
+
+fn empty_slots(count: u64) -> Vec<Option<Reference>> {
+    let out: Vec<Option<Reference>> = Vec.with_capacity(count)
+    for _ in 0..count { out.push(.None) }
+    out
+}
+
+pub fn hashed_order(list: Vec<Reference>) -> Vec<Reference> {
+    let slots = empty_slots(32)
+    let out: Vec<Reference> = []
+    for i in 0..list.len() {
+        if chunk_key(list[i].x, list[i].z) == 0 { out.push(list[i]) } else { insert(mut slots, list[i]) }
+        if i < slots.len() / 4 * 3 { continue }
+        let larger = empty_slots(slots.len() * 2)
+        for down in 1..=slots.len() {
+            if slots[slots.len() - down] is .Some(r) { insert(mut larger, r) }
+        }
+        slots = move larger
+    }
+    for down in 1..=slots.len() {
+        if slots[slots.len() - down] is .Some(r) { out.push(r) }
+    }
+    out
+}
+
+fn Structures.references(mut s: Structures, ground: Ground, x: i32, z: i32) -> Vec<Reference> {
+    let all: Vec<Reference> = []
+    for set in 0..s.placements.sets.len() {
+        if !s.adapts(set) { continue }
+        for from_x in x - REACH..=x + REACH {
+            for from_z in z - REACH..=z + REACH {
+                if !s.prepare(ground, set, from_x, from_z) { continue }
+                let .Some(start) = s.start(set, from_x, from_z) else { continue }
+                if s.list[start.structure].adjustment == minecraft.beardifier.Adjustment.None { continue }
+                if !start.box.inflated(CLOSE).meets_area(x * 16, z * 16, x * 16 + 15, z * 16 + 15) { continue }
+                all.push(Reference { set: set, structure: start.structure, x: from_x, z: from_z })
+            }
+        }
+    }
+    let out: Vec<Reference> = []
+    for i in 0..s.list.len() {
+        let own: Vec<Reference> = []
+        for r in all {
+            if r.structure == i { own.push(r) }
+        }
+        out.append_move(hashed_order(own))
+    }
+    out
+}
+
+pub fn Structures.beardifier(mut s: Structures, ground: Ground, x: i32, z: i32) -> Option<minecraft.beardifier.Beardifier> {
+    let found = s.references(ground, x, z)
+    if found.is_empty() { return .None }
+    let b = minecraft.beardifier.Beardifier.new(s.kernel)
+    let min_x = x * 16
+    let min_z = z * 16
+    for r in found {
+        let .Some(start) = s.start(r.set, r.x, r.z) else { continue }
+        let adjustment = s.list[r.structure].adjustment
+        match start.pieces {
+            .Stronghold(pieces) => {
+                for p in pieces {
+                    if p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(p.box, adjustment, 0) }
+                }
+            },
+            .Jigsaw(pieces) => {
+                for p in pieces {
+                    if !p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { continue }
+                    if p.rigid { b.add_rigid(p.box, adjustment, p.ground_delta) }
+                    for j in p.junctions {
+                        if j.x > min_x - CLOSE && j.z > min_z - CLOSE && j.x < min_x + 15 + CLOSE && j.z < min_z + 15 + CLOSE { b.add_junction(j) }
+                    }
+                }
+            },
+        }
+    }
+    b.finish()
+    .Some(move b)
+}

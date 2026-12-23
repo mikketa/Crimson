@@ -49,6 +49,13 @@ pub fn max(a: f32, b: f32) -> f32 {
 @inline
 pub fn clamp(value: f32, lo: f32, hi: f32) -> f32 { if value < lo { lo } else { min(value, hi) } }
 
+@overflow(wrap)
+pub fn fast_inv_sqrt(x: f64) -> f64 {
+    let half = 0.5 * x
+    let guess = std.f64.from_bits((6910469410427058090 - (x.to_bits().to_i64() >> 1)).to_u64())
+    guess * (1.5 - half * guess * guess)
+}
+
 pub fn floor_div(a: i32, b: i32) -> i32 {
     let q = a / b
     if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
