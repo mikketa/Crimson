@@ -1,0 +1,115 @@
+// The animals of new chunks, in the same order as tools/SpawnOracle.java: what each block state allows, the block entities that nothing filled, then for every biome many rounds of spawning
+// on one made-up chunk, with grass, sand, ice, water, lava, plants, fences and rails, and a made-up light. The nether has a roof over lakes of lava, and deserts
+// and beaches have more sand.
+namespace minecraft.spawn_parity
+
+const X: i32 = 5
+const Z: i32 = -9
+const ROUNDS: i64 = 1000
+const WORLDS: [str; 3] = ["minecraft:overworld", "minecraft:nether", "minecraft:end"]
+const TOPS: [str; 40] = [
+    "grass_block", "grass_block", "grass_block", "grass_block", "grass_block", "grass_block", "grass_block", "grass_block", "sand", "sand", "red_sand"
+    "coarse_dirt", "podzol", "mycelium", "mycelium", "stone", "ice", "ice", "snow_block", "packed_ice", "gravel", "mud", "oak_slab", "powder_snow", "glass"
+    "magma_block", "soul_sand", "oak_leaves", "jungle_log", "terracotta", "water", "water", "lava", "oak_fence", "cobblestone_wall", "farmland"
+    "oak_stairs", "mangrove_roots", "chest", "repeater",
+]
+const PLANTS: [str; 24] = [
+    "air", "air", "air", "air", "air", "air", "air", "air", "air", "air", "air", "air", "short_grass", "short_grass", "snow", "sweet_berry_bush", "cactus", "rail"
+    "stone_pressure_plate", "white_carpet", "oak_leaves", "oak_fence", "water", "redstone_torch",
+]
+const BOTTOMS: [str; 8] = ["lava", "lava", "lava", "lava", "netherrack", "soul_sand", "magma_block", "netherrack"]
+
+fn noise(x: i32, y: i32, z: i32) -> u64 { minecraft.structure_blocks_parity.noise(x, y, z).to_u64() }
+
+fn light(x: i32, y: i32, z: i32) -> u32 { (noise(x >> 1, y >> 2, z >> 1) % 11 + 5).to_u32() }
+
+fn put(mut c: minecraft.chunk.Chunk, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let i = c.index(x, y, z)
+    c.blocks[i] = state
+}
+
+fn build(mut l: minecraft.level.Level, x: i32, z: i32, biome: u32, roofed: bool, dry: bool) {
+    let g: view minecraft.generator.Generator = l.terrain.generator
+    let s: view minecraft.block.States = g.states
+    let c = minecraft.chunk.Chunk.new(x, z, g.world_min_y, g.world_height)
+    for bz in 0..16i32 {
+        for bx in 0..16i32 {
+            let wx = x * 16 + bx
+            let wz = z * 16 + bz
+            let patch_x = wx >> 1
+            let patch_z = wz >> 1
+            let top = 58 + (noise(wx >> 2, 1, wz >> 2) % 10).to_i32() + (noise(wx, 2, wz) % 9 / 8).to_i32()
+            if roofed {
+                top = 30 + (noise(wx >> 2, 1, wz >> 2) % 2).to_i32()
+                for y in 90 - (noise(wx >> 2, 5, wz >> 2) % 9).to_i32()..=100 { put(mut c, bx, y, bz, minecraft.block.STONE) }
+            }
+            for y in top - 3..top { put(mut c, bx, y, bz, minecraft.block.STONE) }
+            let ground = if roofed { BOTTOMS[noise(patch_x, 3, patch_z) % 8] } else { TOPS[noise(patch_x, 3, patch_z) % 40] }
+            if dry && noise(patch_x, 6, patch_z) % 4 != 0 { ground = "sand" }
+            put(mut c, bx, top, bz, s.intern(ground))
+            if roofed && ground == "lava" { put(mut c, bx, top - 1, bz, minecraft.block.LAVA) }
+            put(mut c, bx, top + 1, bz, s.intern(PLANTS[noise(wx, 4, wz) % 24]))
+        }
+    }
+    let cells: Vec<u32> = Vec.filled((g.world_height / 4 * 16).to_u64(), biome)
+    let _ = l.keep(move c, move cells)
+}
+
+fn dump_facts(mut b: std.bytes.Bytes, s: minecraft.block.States, rails: minecraft.block_tags.BlockSet) {
+    let facts = minecraft.spawn.facts(s, rails)
+    for block in s.blocks {
+        let hash = minecraft.features_parity.text_hash(block.name)
+        for id in block.first..block.first + s.kinds[block.kind].traits.len() { hash = minecraft.parity.mix(hash, facts[id].to_u64()) }
+        minecraft.parity.line(mut b, "spawn_facts", hash)
+    }
+}
+
+fn dump_empty(mut b: std.bytes.Bytes, s: minecraft.block.States) {
+    for block in s.blocks {
+        let name = block.name
+        if minecraft.block_entity.kind_of(name) is .Some(kind) {
+            if name.ends_with("_sign") || name.ends_with("_shelf") || name.ends_with("command_block") || name == "minecraft:spawner" { continue }
+            let skipped = false
+            for other in ["structure_block", "jigsaw", "vault", "crafter", "test_block", "test_instance_block"] { skipped = skipped || name[10..name.len()] == other }
+            if skipped { continue }
+            let own = minecraft.block_entity.empty(kind, minecraft.pos.at(1, 2, 3))
+            minecraft.parity.line(mut b, "empty_block_entity", minecraft.world_parity.tag_hash(.Compound(move own)))
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    for world in 0..3u64 {
+        let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, WORLDS[world], minecraft.parity.DENSITY_SEEDS[0])?)?
+        let s = minecraft.spawn.Spawner.new(root, mut l)?
+        for i in 0..s.chances.len() { s.chances[i] = s.chances[i] * 6.0 }
+        if world == 0 {
+            let rails = l.traits.tag(l.terrain.generator.states, "prevent_mob_spawning_inside")?
+            dump_facts(mut b, l.terrain.generator.states, l.traits.sets[rails])
+            dump_empty(mut b, l.terrain.generator.states)
+        }
+        let names: Vec<(str, u32)> = []
+        for i in 0..l.terrain.biomes.list.len() { names.push((l.terrain.biomes.list[i].name.clone(), i.to_u32())) }
+        names.sort_by { a, b => a.0.cmp(b.0) }
+        for n in 0..names.len() {
+            l.clear()
+            let dry = names[n].0 == "minecraft:desert" || names[n].0 == "minecraft:beach"
+            for x in X - 1..=X + 1 { for z in Z - 1..=Z + 1 { build(mut l, x, z, names[n].1, world == 1, dry) } }
+            l.center(X, Z)
+            let slot = l.near[4]
+            let hash: u64 = 0
+            let r = minecraft.random.RandomSource.legacy(0)
+            for round in 0..ROUNDS {
+                let _ = r.set_decoration_seed(n.to_i64() * 7919 + round, X * 16, Z * 16)
+                s.gather(mut l, mut r, light)
+                hash = minecraft.parity.mix(minecraft.parity.mix(hash, r.next_int().to_i64().to_u64()), minecraft.structure_mobs_parity.slot_hash(l, slot, true))
+                l.slots[slot].entities.clear()
+            }
+            minecraft.parity.line(mut b, "spawned", minecraft.parity.mix(minecraft.features_parity.text_hash(names[n].0), hash))
+            minecraft.parity.line(mut b, "spawned_random", l.random.next_long().to_u64())
+        }
+    }
+}

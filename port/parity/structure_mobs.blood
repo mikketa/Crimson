@@ -13,9 +13,10 @@ const KINDS: [str; 9] = ["drowned", "elder_guardian", "witch", "evoker", "vindic
 fn known(entity: minecraft.nbt.Compound, drawn: bool) -> minecraft.nbt.Compound {
     let id = minecraft.structure_template.text_of(entity, "id", "")
     let out = minecraft.nbt.Compound.new()
-    let zombie = drawn && (id == "minecraft:drowned" || id == "minecraft:zombie_villager")
+    let zombie = drawn && (id == "minecraft:drowned" || id == "minecraft:zombie_villager" || id == "minecraft:zombified_piglin")
     for e in entity.entries {
         if id == "minecraft:shulker" && e.name == "Rotation" || id == "minecraft:chicken" && e.name == "EggLayTime" { continue }
+        if id == "minecraft:armadillo" && e.name == "scute_time" { continue }
         let list: Vec<minecraft.nbt.Compound> = []
         if e.value is .List(items) { for i in items { if i is .Compound(c) { list.push(c.clone()) } } }
         match e.name {
@@ -57,7 +58,10 @@ fn undrawn(attribute: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
 
 pub fn slot_hash(l: minecraft.level.Level, slot: u64, drawn: bool) -> u64 {
     let hash: u64 = l.slots[slot].entities.len()
-    for entity in l.slots[slot].entities { hash = minecraft.parity.mix(hash, minecraft.world_parity.tag_hash(.Compound(known(entity, drawn)))) }
+    for entity in l.slots[slot].entities {
+        hash = minecraft.parity.mix(hash, minecraft.world_parity.tag_hash(.Compound(known(entity, drawn))))
+        hash = minecraft.parity.mix(hash, minecraft.world_parity.tag_hash(.Compound(known(minecraft.mob_save.loaded(entity.clone()), drawn))))
+    }
     hash
 }
 

@@ -1,6 +1,6 @@
 // Prints the entities of structures made by Minecraft's own classes, in the same order as parity/structure_mobs.blood: those of every structure file
 // under each turn and mirror, with and without finalizeSpawn, then those that the code of a piece creates, all on one region whose random goes on.
-// Left out, because the game draws them from sources that no seed controls: the UUID of every entity, the yaw of a shulker, the EggLayTime of a chicken,
+// Left out, because the game draws them from sources that no seed controls: the UUID of every entity, the yaw of a shulker, the EggLayTime of a chicken, the scute_time of an armadillo,
 // and for zombies that were finalized the base of spawn_reinforcements and the amount of the random_spawn_bonus of knockback_resistance.
 // Attributes are sorted by name, because the game writes them in the order of identity hashes.
 import java.lang.reflect.Method;
@@ -15,11 +15,12 @@ import net.minecraft.util.*;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.block.*;
-import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.structures.*;
 import net.minecraft.world.level.levelgen.structure.templatesystem.*;
+import net.minecraft.world.level.storage.*;
 
 class StructureMobsOracle {
     static final int X = 40, Z = -30;
@@ -33,11 +34,12 @@ class StructureMobsOracle {
         out.remove("UUID");
         if (id.equals("minecraft:shulker")) out.remove("Rotation");
         if (id.equals("minecraft:chicken")) out.remove("EggLayTime");
+        if (id.equals("minecraft:armadillo")) out.remove("scute_time");
         ListTag attributes = out.getListOrEmpty("attributes"), sorted = new ListTag();
         attributes.stream().map(CompoundTag.class::cast).sorted(Comparator.comparing(a -> a.getStringOr("id", ""))).forEach(sorted::add);
         for (Tag t : sorted) {
             CompoundTag a = (CompoundTag) t;
-            if (!drawn || !id.equals("minecraft:drowned") && !id.equals("minecraft:zombie_villager")) continue;
+            if (!drawn || !id.equals("minecraft:drowned") && !id.equals("minecraft:zombie_villager") && !id.equals("minecraft:zombified_piglin")) continue;
             if (a.getStringOr("id", "").equals("minecraft:spawn_reinforcements")) a.remove("base");
             if (!a.getStringOr("id", "").equals("minecraft:knockback_resistance")) continue;
             for (Tag m : a.getListOrEmpty("modifiers")) ((CompoundTag) m).remove("amount");
@@ -55,8 +57,17 @@ class StructureMobsOracle {
         long hash = c.getEntities().size();
         for (CompoundTag entity : c.getEntities()) {
             hash = StructureBlocksOracle.mix(hash, WorldOracle.hash(known(entity, drawn)));
+            hash = StructureBlocksOracle.mix(hash, WorldOracle.hash(known(loaded(WholeOracle.field(c, ChunkAccess.class, "levelHeightAccessor"), entity), drawn)));
         }
         return hash;
+    }
+
+    static CompoundTag loaded(ServerLevel level, CompoundTag entity) {
+        ProblemReporter quiet = ProblemReporter.DISCARDING;
+        Entity e = EntityType.loadEntityRecursive(TagValueInput.create(quiet, level.registryAccess(), entity), level, EntitySpawnReason.LOAD, EntityProcessor.NOP);
+        TagValueOutput output = TagValueOutput.createWithContext(quiet, level.registryAccess());
+        WorldOracle.check(e != null && e.save(output), "an entity isn't saved again");
+        return output.buildResult();
     }
 
     static long flush(long hash, boolean drawn) {

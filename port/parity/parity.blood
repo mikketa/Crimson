@@ -1,5 +1,5 @@
 // Prints the bits of many results, in the same order as tools/Oracle.java, for tools/parity.sh to compare.
-// Arguments after the folder keep only the parts they name: numbers, ground, features, more_features or structures.
+// Arguments after the folder keep only the parts they name: numbers, ground, features, more_features, structures or spawn.
 namespace minecraft.parity
 
 const SEEDS: [i64; 8] = [0, 1, -1, 42, -4172144997902289642, 8675309, std.i64.MIN, std.i64.MAX]
@@ -245,6 +245,10 @@ pub fn run(args: Vec<str>)
         minecraft.neighbors_parity.dump(mut b, root)?
         minecraft.trees_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/trees.txt")?)?
         minecraft.structure_blocks_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/structure_blocks.txt")?)?
+    }
+    if wanted(parts, "spawn") {
+        minecraft.spawn_parity.dump(mut b, root)?
+        minecraft.edges_parity.dump(mut b, root)?
     }
     std.sys.Stdio.write_out(b)?
 }

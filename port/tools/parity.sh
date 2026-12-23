@@ -54,7 +54,7 @@ whole() {
 }
 
 decorated() {
-    compare decorated features more_features
+    compare decorated features more_features spawn
     whole 25
 }
 
