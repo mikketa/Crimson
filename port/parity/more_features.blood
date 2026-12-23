@@ -121,7 +121,6 @@ pub fn dump(mut b: std.bytes.Bytes, root: str, requests: str)
     for seed in minecraft.parity.DENSITY_SEEDS {
         for dimension in ["overworld", "nether", "end"] {
             let d = minecraft.decoration.Decorator.load(root, "minecraft:$dimension", seed)?
-            d.level.terrain.structures.enabled = false
             if first {
                 dump_states(mut b, d.level)
                 dump_orders(mut b)

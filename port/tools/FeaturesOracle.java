@@ -176,7 +176,7 @@ class FeaturesOracle {
             data.setInitialized(true);
             data.setSpawn(LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(20000000, 100, 20000000), 0.0F, 0.0F));
             return new WorldLoader.DataLoadOutput<>(
-                new LevelDataAndDimensions.WorldDataAndGenSettings(data, new WorldGenSettings(new WorldOptions(seed, false, false), dimensions)),
+                new LevelDataAndDimensions.WorldDataAndGenSettings(data, new WorldGenSettings(new WorldOptions(seed, true, false), dimensions)),
                 complete.dimensionsRegistryAccess());
         }, WorldStem::new, Util.backgroundExecutor(), executor)).get();
     }

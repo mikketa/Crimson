@@ -47,7 +47,9 @@ fn dump_positions(mut b: std.bytes.Bytes, mut d: minecraft.decoration.Decorator,
     let random = minecraft.random.RandomSource.worldgen(d.seed)
     let seed = random.set_decoration_seed(d.seed, origin.x, origin.z)
     let found: Map<str, u64> = Map.new()
+    let near = minecraft.decoration.reached(mut d.level, x, z)
     for step in 0..d.order.steps.len() {
+        d.structures.place(mut d.level, d.recipes, mut random, seed, step, near)
         for index in d.present(step) {
             let feature = d.order.steps[step][index]
             if !d.recipes.placed[feature].located { continue }
@@ -126,7 +128,6 @@ pub fn dump(mut b: std.bytes.Bytes, root: str, requests: str)
 {
     for seed in minecraft.parity.DENSITY_SEEDS {
         let d = minecraft.decoration.Decorator.load(root, "minecraft:overworld", seed)?
-        d.level.terrain.structures.enabled = false
         let names: Vec<str> = []
         for step in d.order.steps {
             for feature in step { names.push(d.recipes.placed[feature].name.clone()) }

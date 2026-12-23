@@ -72,7 +72,7 @@ pub fn Decorator.present(d: Decorator, step: u64) -> Vec<u64> {
     present
 }
 
-fn reached(mut l: minecraft.level.Level, x: i32, z: i32) -> Vec<minecraft.structure.Reference> {
+pub fn reached(mut l: minecraft.level.Level, x: i32, z: i32) -> Vec<minecraft.structure.Reference> {
     if !l.terrain.structures.enabled { return [] }
     let ground = minecraft.structure.Ground { generator: l.terrain.generator, biomes: l.terrain.biomes }
     l.terrain.structures.references(ground, x, z, true)
