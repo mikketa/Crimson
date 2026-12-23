@@ -58,7 +58,7 @@ pub fn Camera.tick(mut c: Camera, p: minecraft.player.Player) {
     c.zoom = minecraft.mth.clamp(c.zoom + (wanted_zoom(p) - c.zoom) * 0.5, 0.1, 1.5)
 }
 
-fn between(partial: f32, from: f64, to: f64) -> f64 { from + partial.to_f64() * (to - from) }
+pub fn between(partial: f32, from: f64, to: f64) -> f64 { from + partial.to_f64() * (to - from) }
 
 fn wide(v: minecraft.matrix.Vector) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
 

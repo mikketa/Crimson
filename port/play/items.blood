@@ -150,6 +150,8 @@ pub fn Items.block(t: Items, item: u32) -> Option<minecraft.block.State> { t.pla
 
 pub fn Stack.is_empty(s: Stack) -> bool { s.item == 0 || s.count <= 0 }
 
+pub fn Items.durability(t: Items, held: Stack) -> i32 { if t.tools.lookup(held.item) is .Some(tool) { tool.durability } else { 0 } }
+
 pub fn Items.is_tool(t: Items, held: Stack) -> bool { t.tools.lookup(held.item).is_some() }
 
 pub fn Items.speed(t: Items, held: Stack, state: minecraft.block.State) -> f32 {

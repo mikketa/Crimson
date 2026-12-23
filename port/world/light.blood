@@ -6,6 +6,8 @@
 // A chunk is exact once its eight neighbors are lit too. Light stops at chunks that aren't loaded.
 // Only sections within one section of a block are stored, in slots of 4096 levels. Slot 0 stands for all others: its level is never raised.
 // Heights and sections count from the bottom of the section below the world. Sides are numbered down, up, north, south, west, east.
+// Between `watch(true)` and `watch(false)`, every level written is remembered: `take_touched` then gives the sections, numbered like chunks,
+// that must be drawn again because their light or that of a block beside them was written.
 // Queue entries hold a slot, a cell, then the game's own bits: level, sides, FROM_EMPTY and FROM_EMISSION.
 namespace minecraft.light
 
@@ -27,7 +29,7 @@ struct Queue { items: Vec<u64>, head: u64, count: u64 }
 
 pub struct Layer { levels: Vec<u8>, made: bool }
 
-struct Levels { cells: Vec<u8>, made: Vec<bool>, queued: Map<u64, Layer>, rising: Queue }
+struct Levels { cells: Vec<u8>, made: Vec<bool>, queued: Map<u64, Layer>, rising: Queue, watched: bool = false, touched: Vec<u64> = [] }
 
 @derive(Copy)
 struct Check { column: u32, x: i32, y: i32, z: i32 }
@@ -132,6 +134,7 @@ fn Levels.is_empty(l: Levels, slot: u32) -> bool { !l.made[slot.to_u64()] && l.c
 fn Levels.set(mut l: Levels, node: u64, level: u8) {
     l.cells[node] = level
     l.made[node >> 12] = true
+    if l.watched { l.touched.push(node) }
 }
 
 pub fn Light.new(states: minecraft.block.States, min_y: i32, height: i32, has_sky: bool) -> Light {
@@ -146,6 +149,38 @@ pub fn Light.new(states: minecraft.block.States, min_y: i32, height: i32, has_sk
         counts: [], owners: [0], near: [0, 0, 0, 0, 0, 0], classes: move classes, free_slots: [], block: Levels.new()
         sky: Levels.new(), falling: Queue.new(), lowest: std.i32.MAX, removed: [], idle: [], retained: Set.new(), checks: [], checked: Set.new()
     }
+}
+
+pub fn Light.watch(mut l: Light, on: bool) {
+    l.block.watched = on
+    l.sky.watched = on
+}
+
+pub fn Light.take_touched(mut l: Light) -> Vec<minecraft.pos.Pos> {
+    let around: Map<u64, u32> = Map.new()
+    for nodes in [std.mem.replace(mut l.block.touched, []), std.mem.replace(mut l.sky.touched, [])] {
+        for node in nodes {
+            let bits: u32 = 1 << 13
+            for (shift, step) in [(0u64, 1u32), (4, 3), (8, 9)] {
+                let place = node >> shift & 15
+                if place == 0 { bits |= bits >> step } else if place == 15 { bits |= bits << step }
+            }
+            around.insert(node >> 12, (around.lookup(node >> 12) ?? 0) | bits)
+        }
+    }
+    let seen: Set<u64> = Set.new()
+    let out: Vec<minecraft.pos.Pos> = []
+    for slot in around.keys() {
+        let bits = around.lookup(slot) ?? 0
+        let owner = l.owners[slot].to_u64()
+        let column = owner / l.height
+        for i in 0..27i32 {
+            if bits >> i.to_u32() & 1 == 0 { continue }
+            let at = minecraft.pos.at(l.xs[column] + i % 3 - 1, (l.min_y >> 4) + (owner % l.height).to_i32() + i / 9 - 1, l.zs[column] + i / 3 % 3 - 1)
+            if seen.insert(section_key(at.x, at.z, (at.y & 255).to_u64())) { out.push(at) }
+        }
+    }
+    out
 }
 
 fn Light.column(l: Light, x: i32, z: i32) -> Option<u64> { .Some(l.ids.lookup(chunk_key(x, z))?.to_u64()) }
@@ -875,4 +910,23 @@ fn Light.queue_section(mut l: Light, x: i32, z: i32, section: minecraft.nbt.Comp
             let _ = l.retained.insert(chunk_key(x, z))
         }
     }
+}
+
+test "a watched change gives the sections that its light reaches" {
+    let states = minecraft.block.States.new()
+    let l = Light.new(states, 0, 32, false)
+    for i in 0..9i32 { l.load(minecraft.chunk.Chunk.new(i % 3 - 1, i / 3 - 1, 0, 32)) }
+    for i in 0..9i32 { l.spread(i % 3 - 1, i / 3 - 1) }
+    l.run()
+    assert l.take_touched().is_empty()
+    l.watch(true)
+    l.set_block(14, 8, 13, states.intern("torch"))
+    l.run()
+    l.watch(false)
+    let found = l.take_touched()
+    assert found.any { p => p == minecraft.pos.at(0, 0, 0) }
+    assert l.block_light(14, 8, 0) == 1 && l.block_light(1, 8, 13) == 1 && l.block_light(0, 8, 13) == 0
+    assert found.any { p => p == minecraft.pos.at(0, 0, -1) }
+    assert !(found.any { p => p.x == -1 }) && !(found.any { p => p.y == 2 })
+    assert l.take_touched().is_empty()
 }

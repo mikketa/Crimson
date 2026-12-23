@@ -1,6 +1,6 @@
 // Port of net.minecraft.world.ticks.LevelTicks: the ticks that blocks or fluids asked for, in the exact order in which the game runs them.
 // A position keeps the first tick asked for each block or fluid. In a chunk, ticks come by time, then rank, then order of request.
-// Between chunks only rank and order count, even when one tick is late.
+// Between chunks only rank and order count, even when one tick is late. `leave` takes the ticks of a chunk away with it.
 namespace minecraft.ticks
 
 const MOST: u64 = 65536
@@ -55,6 +55,17 @@ pub fn Ticks.ask(mut t: Ticks, due: Due) -> bool {
     true
 }
 
+pub fn Ticks.leave(mut t: Ticks, x: i32, z: i32) -> Vec<Due> {
+    for i in 0..t.rows.len() {
+        if t.rows[i].x != x || t.rows[i].z != z { continue }
+        let items = std.mem.replace(mut t.rows[i].items, [])
+        for due in items { let _ = t.waiting.remove(place(due.at, due.kind)) }
+        let _ = try t.rows.swap_remove(i)
+        return items
+    }
+    []
+}
+
 pub fn Ticks.collect(mut t: Ticks, now: i64) {
     t.running.clear()
     t.next = 0
@@ -100,4 +111,14 @@ test "ticks run by time, rank and order, and only once by place" {
     assert t.is_waiting(p, 7) == false && t.runs_now(p, 7)
     assert t.take() is .Some(second) && second.order == 0
     assert t.take().is_none() && !t.is_waiting(p, 7)
+}
+
+test "a chunk leaves with its ticks and can bring them back" {
+    let t = Ticks.new()
+    let p = minecraft.pos.at(-1, 2, 3)
+    assert t.ask(Due { at: p, kind: 7, when: 5, rank: 0, order: 0 })
+    assert t.ask(Due { at: p.offset(1, 0, 0), kind: 7, when: 5, rank: 0, order: 1 })
+    let taken = t.leave(-1, 0)
+    assert taken.len() == 1 && taken[0].order == 0 && !t.is_waiting(p, 7) && t.is_waiting(p.offset(1, 0, 0), 7)
+    assert t.leave(-1, 0).is_empty() && t.ask(taken[0])
 }
