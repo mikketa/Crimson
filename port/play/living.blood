@@ -81,6 +81,7 @@ pub struct World {
     random_speed: i32
     ticking: Vec<(i32, i32)>
     bodies: Bodies
+    herds: Herds
     moves: minecraft.movement.Rules
     touches: Vec<Touch>
     resistances: Vec<f32>
@@ -117,12 +118,13 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let touches = touches_of(l.terrain.generator.states)
     let resistances = resistances_of(l.terrain.generator.states, items.hardness.hardness)
     let moves = minecraft.movement.Rules.new(root, minecraft.block.States.new())?
+    let herds = Herds.new(root, l.terrain.generator.states, mut items, seed)?
     l.random = minecraft.random.RandomSource.legacy(seed)
     World {
         level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
         asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
-        forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new()
+        forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new(), herds: move herds
         moves: move moves, touches: move touches, resistances: move resistances, meal: move meal, crafts: move crafts, changed: [], events: [], gaps: []
     }
 }
@@ -298,6 +300,7 @@ pub fn World.set(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.Stat
     if !w.level.inside(p.y) { return false }
     let old = w.put(p, state, flags) ?? return false
     if w.get(p) != state { return true }
+    if w.bodies.awake && flags & CLIENTS != 0 { w.reroute(p, old, state) }
     if flags & NEIGHBORS != 0 { w.update_around(p, w.block_of(old)) }
     if flags & KNOWN_SHAPE == 0 && limit > 0 {
         let rest = flags & 0xFFFF_FFDE

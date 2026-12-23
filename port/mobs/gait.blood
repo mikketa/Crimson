@@ -1,0 +1,283 @@
+// How creatures move: walking, climbing, jumping, swimming, stepping up, falling, and pushing each other aside.
+// Port of LivingEntity.travel and of Entity.move for creatures. Steps that are only heard still draw from the creature's random source.
+// Not ported: elytra, riding, enchantments, sculk that listens to steps, Weaving. The player is pushed by nobody here.
+namespace minecraft.living
+
+const CREATURE_STEP: f32 = 0.6
+const SWIM: f32 = 0.02
+
+pub fn World.stride(mut w: World, mut e: Entity) {
+    let wanted = e.velocity
+    if e.stuck.length_squared() > MARGIN {
+        wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z)
+        e.stuck = minecraft.phys.ZERO
+        e.velocity = minecraft.phys.ZERO
+    }
+    let moved = w.stepped(e, wanted)
+    let length = moved.length_squared()
+    if length > MARGIN || wanted.length_squared() - length < MARGIN {
+        if e.fall_distance != 0.0 && length >= 1.0 && minecraft.movement.softens(w, w.moves, e.at, moved) { e.fall_distance = 0.0 }
+        let to = e.at.add(moved)
+        e.trips.push(Trip { from: e.at, to: to, wanted: .Some(wanted) })
+        e.at = to
+    }
+    let wall_x = !minecraft.movement.close(wanted.x, moved.x)
+    let wall_z = !minecraft.movement.close(wanted.z, moved.z)
+    e.against_wall = wall_x || wall_z
+    e.stopped = wanted.y != moved.y
+    e.landed = e.stopped && wanted.y < 0.0
+    e.on_ground = e.landed
+    w.find_support(mut e, moved)
+    let p = w.foothold(e, 0.2)
+    let under = w.get(p)
+    if e.water <= 0.0 { w.wet_body(mut e) }
+    if e.water <= 0.0 && moved.y < 0.0 { e.fall_distance = e.fall_distance - moved.y.to_f32().to_f64() }
+    if e.on_ground {
+        if e.fall_distance > 0.0 { w.thud(mut e, under, p) }
+        e.fall_distance = 0.0
+    }
+    if wanted.y.abs() > 0.0 && e.stopped || e.against_wall { w.bounce(mut e, under, wall_x, wall_z, moved) }
+    w.tread(mut e, moved, p, under)
+    let here = w.moves.at(w.get(w.spot(e)))
+    let factor = here.speed
+    if here.flags & minecraft.movement.WATERY == 0 && here.speed == 1.0 { factor = w.moves.at(w.footing(e, 0.500001)).speed }
+    e.velocity = e.velocity.times(factor.to_f64(), 1.0, factor.to_f64())
+}
+
+fn World.stepped(w: World, e: Entity, wanted: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    let box = e.box()
+    let moved = wanted
+    if wanted.length_squared() != 0.0 {
+        moved = minecraft.collision.restrict(w.shapes, minecraft.collision.touched(w, w.shapes, e.viewer(), box.expand(wanted)), box, wanted)
+    }
+    let lands = wanted.y != moved.y && wanted.y < 0.0
+    if !(lands || e.on_ground) || wanted.x == moved.x && wanted.z == moved.z { return moved }
+    let start = if lands { box.offset(0.0, moved.y, 0.0) } else { box }
+    let reach = start.expand(minecraft.phys.Vec3 { x: wanted.x, y: CREATURE_STEP.to_f64(), z: wanted.z })
+    if !lands { reach = reach.expand(minecraft.phys.Vec3 { x: 0.0, y: (-1.0e-5f32).to_f64(), z: 0.0 }) }
+    let near = minecraft.collision.touched(w, w.shapes, e.viewer(), reach)
+    for h in minecraft.player.heights(w.shapes, near, start.y0, moved.y.to_f32()) {
+        let up = minecraft.collision.restrict(w.shapes, near, start, minecraft.phys.Vec3 { x: wanted.x, y: h.to_f64(), z: wanted.z })
+        if up.flat_squared() > moved.flat_squared() { return up.minus(minecraft.phys.Vec3 { x: 0.0, y: box.y0 - start.y0, z: 0.0 }) }
+    }
+    moved
+}
+
+fn World.thud(mut w: World, mut e: Entity, under: minecraft.block.State, p: minecraft.pos.Pos) {
+    let name = w.short_name(under)
+    let far = e.fall_distance
+    let share = 1.0f32
+    let cause = Cause.Fall
+    match name {
+        "powder_snow" => return,
+        "farmland" => {
+            let (width, height) = e.size()
+            if w.level.random.next_float().to_f64() < far - 0.5 && width * width * height > 0.512 {
+                w.keep(e)
+                w.turn_to_dirt(under, p)
+                w.reload(mut e)
+                w.hear(mut e)
+            }
+        },
+        "turtle_egg" => {
+            w.keep(e)
+            w.squash_egg(under, p, 3)
+            w.hear(mut e)
+        },
+        "hay_block" | "honey_block" => { share = 0.2 },
+        "slime_block" => { share = 0.0 },
+        "pointed_dripstone" | "sulfur_spike" => if w.is(under, "vertical_direction", "up") && w.is(under, "thickness", "tip") {
+            far = far + 2.5
+            share = 2.0
+            cause = .Stalagmite
+        },
+        _ => if name == "shelf_mushroom" || (name.ends_with("_bed") && name != "straw_bed") { far = far * 0.5 },
+    }
+    if e.is(.Chicken) { return }
+    let harm = minecraft.mth.floor((far + 1.0e-6 - e.safe_fall()) * share.to_f64() * 1.0)
+    if harm > 0 { let _ = w.strike(mut e, Blow { cause: cause, amount: harm.to_f32() }) }
+}
+
+fn World.reload(w: World, mut e: Entity) {
+    let i = w.bodies.places.lookup(e.id) ?? return
+    e.at = w.bodies.all[i].at
+    e.before = w.bodies.all[i].before
+    e.velocity = w.bodies.all[i].velocity
+}
+
+fn World.squash_egg(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, bound: i32) {
+    if w.roll(bound) != 0 { return }
+    let _ = w.chance()
+    let eggs = w.number(state, "eggs")
+    if eggs <= 1 { let _ = w.destroy(p, false) } else { let _ = w.set(p, w.with(state, "eggs", "${eggs - 1}"), 2) }
+}
+
+fn World.is_rung(w: World, state: minecraft.block.State) -> bool {
+    w.moves.has(state, minecraft.movement.CLIMBABLE) || w.moves.at(state).effect is .PowderSnow
+}
+
+fn World.is_heard(w: World, mut e: Entity, state: minecraft.block.State, aloud: bool) -> bool {
+    if state.is_air() || !(e.on_ground || w.is_rung(state)) { return false }
+    if aloud && e.ticks >= e.life.chimed + 20 {
+        let name = w.short_name(state)
+        if name == "amethyst_block" || name == "budding_amethyst" {
+            let _ = e.random.next_float()
+            e.life.chimed = e.ticks
+        }
+    }
+    true
+}
+
+fn World.tread(w: World, mut e: Entity, moved: minecraft.phys.Vec3, p: minecraft.pos.Pos, under: minecraft.block.State) {
+    let all = (moved.length_squared().sqrt() * 0.6f32.to_f64()).to_f32()
+    let flat = (moved.flat_squared().sqrt() * 0.6f32.to_f64()).to_f32()
+    let q = w.foothold(e, 1.0e-5)
+    let on = w.get(q)
+    e.life.walked = e.life.walked + if w.is_rung(on) { all } else { flat }
+    e.life.flown = e.life.flown + all
+    if e.life.walked > e.life.next_step && !on.is_air() {
+        let heard = w.is_heard(mut e, under, true)
+        if q != p { heard = w.is_heard(mut e, on, false) || heard }
+        if heard || e.water > 0.0 { e.life.next_step = (e.life.walked.to_i32() + 1).to_f32() }
+        if !heard && e.water > 0.0 { e.squeak() }
+    } else if on.is_air() && e.is(.Chicken) && e.life.flown > e.life.next_flap {
+        e.life.next_flap = e.life.flown + e.life.flap_speed / 2.0
+    }
+}
+
+pub fn World.clings(w: World, e: Entity) -> bool {
+    let p = w.spot(e)
+    let state = w.get(p)
+    if w.moves.has(state, minecraft.movement.CLIMBABLE) { return true }
+    if !w.moves.has(state, minecraft.movement.OPEN_TRAPDOOR) { return false }
+    let below = w.get(p.below())
+    w.moves.has(below, minecraft.movement.LADDER) && w.facing(below) == w.facing(state)
+}
+
+fn Entity.lift(mut e: Entity, y: f64) { e.velocity = e.velocity.add(minecraft.phys.Vec3 { x: 0.0, y: y, z: 0.0 }) }
+
+fn Entity.accelerate(mut e: Entity, speed: f32) {
+    let input = minecraft.phys.Vec3 { x: e.life.push_x.to_f64(), y: 0.0, z: e.life.push_z.to_f64() }
+    let length = input.length_squared()
+    if length < 1.0e-7 {
+        e.velocity = e.velocity.add(minecraft.phys.ZERO)
+        return
+    }
+    let m = (if length > 1.0 { input.normalize() } else { input }).scale(speed.to_f64())
+    let turn = (e.yaw * TURN).to_f64()
+    let sin = minecraft.mth.sin(turn).to_f64()
+    let cos = minecraft.mth.cos(turn).to_f64()
+    e.velocity = e.velocity.add(minecraft.phys.Vec3 { x: m.x * cos - m.z * sin, y: m.y, z: m.z * cos + m.x * sin })
+}
+
+fn World.leap(w: World, mut e: Entity) {
+    let here = w.moves.at(w.get(w.spot(e))).jump
+    if here == 1.0 { here = w.moves.at(w.footing(e, 0.500001)).jump }
+    let boost = if e.power_of(.JumpBoost) is .Some(power) { 0.1f32 * (power.to_f32() + 1.0) } else { 0.0f32 }
+    let power = 0.42f32 * 1.0 * here + boost
+    if power <= 1.0e-5 { return }
+    e.velocity.y = power.to_f64().max(e.velocity.y)
+}
+
+fn Entity.shallows(e: Entity) -> f64 { if e.eyes().to_f64() < 0.4 { 0.0 } else { 0.4 } }
+
+fn World.jump(w: World, mut e: Entity) {
+    if !e.life.jumping {
+        e.life.jump_delay = 0
+        return
+    }
+    let depth = if e.in_lava() { e.lava } else { e.water }
+    let wet = e.water > 0.0 && depth > 0.0
+    let shallow = e.shallows()
+    if wet && (!e.on_ground || depth > shallow) || e.in_lava() && !(e.on_ground && e.lava <= shallow) {
+        e.lift(0.04f32.to_f64())
+    } else if (e.on_ground || wet && depth <= shallow) && e.life.jump_delay == 0 {
+        w.leap(mut e)
+        e.life.jump_delay = 10
+    }
+}
+
+fn Entity.sink(e: Entity, gravity: f64, falling: bool, v: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    let slow = falling && (v.y - 0.005).abs() >= 0.003 && (v.y - gravity / 16.0).abs() < 0.003
+    minecraft.phys.Vec3 { y: if slow { -0.003 } else { v.y - gravity / 16.0 }, ..v }
+}
+
+fn World.climb_out(w: World, mut e: Entity, old_y: f64) {
+    let v = e.velocity
+    if !e.against_wall { return }
+    let box = e.box().offset(v.x, v.y + CREATURE_STEP.to_f64() - e.at.y + old_y, v.z)
+    if !w.has_room(e, box) { return }
+    let a = minecraft.phys.Vec3 { x: box.x0, y: box.y0, z: box.z0 }.block()
+    let b = minecraft.phys.Vec3 { x: box.x1, y: box.y1, z: box.z1 }.block()
+    for z in a.z..=b.z {
+        for y in a.y..=b.y {
+            for x in a.x..=b.x { if !(w.fluid(minecraft.pos.at(x, y, z)).kind is .Empty) { return } }
+        }
+    }
+    e.velocity.y = 0.3f32.to_f64()
+}
+
+fn World.swim(mut w: World, mut e: Entity) {
+    let falling = e.velocity.y <= 0.0
+    let old_y = e.at.y
+    let gravity = e.gravity()
+    let in_water = e.water > 0.0
+    let slow = 0.8f32.to_f64()
+    e.accelerate(SWIM)
+    w.stride(mut e)
+    if in_water {
+        if e.against_wall && w.clings(e) { e.velocity.y = 0.2 }
+        e.velocity = e.sink(gravity, falling, e.velocity.times(slow, slow, slow))
+    } else {
+        e.velocity = if e.lava <= e.shallows() { e.sink(gravity, falling, e.velocity.times(0.5, slow, 0.5)) } else { e.velocity.scale(0.5) }
+        e.lift(-gravity / 4.0)
+    }
+    w.climb_out(mut e, old_y)
+}
+
+fn held_in(v: f64, limit: f64) -> f64 { if v < -limit { -limit } else { v.min(limit) } }
+
+fn World.walk(mut w: World, mut e: Entity) {
+    let grip = if e.on_ground { minecraft.player.slowed(w.moves.at(w.footing(e, 0.500001)).friction) } else { 1.0f32 }
+    let speed = if e.on_ground { e.life.speed } else { SWIM }
+    if e.on_ground && grip.to_f64() > 0.6 { speed = speed * (0.21600002f32 / (grip * grip * grip)) }
+    e.accelerate(speed)
+    if w.clings(e) {
+        e.fall_distance = 0.0
+        let limit = 0.15f32.to_f64()
+        let v = e.velocity
+        e.velocity = minecraft.phys.Vec3 { x: held_in(v.x, limit), y: v.y.max(-limit), z: held_in(v.z, limit) }
+    }
+    w.stride(mut e)
+    let v = e.velocity
+    if (e.against_wall || e.life.jumping) && w.clings(e) { v.y = 0.2 }
+    let y = if e.power_of(.Levitation) is .Some(power) { v.y + (0.05 * (power + 1).to_f64() - v.y) * 0.2 } else { v.y - e.gravity() }
+    let drag = (grip * minecraft.player.slowed(0.91)).to_f64()
+    e.velocity = minecraft.phys.Vec3 { x: v.x * drag, y: y * minecraft.player.slowed(0.98).to_f64(), z: v.z * drag }
+}
+
+fn World.travel(mut w: World, mut e: Entity) { if e.water > 0.0 || e.in_lava() { w.swim(mut e) } else { w.walk(mut e) } }
+
+fn World.is_pushable(w: World, e: Entity) -> bool {
+    let p = w.spot(e)
+    e.mob().is_some() && e.is_alive() && w.ticking.contains((p.x >> 4, p.z >> 4)) && !w.clings(e)
+}
+
+fn World.push_others(mut w: World, mut e: Entity) {
+    w.keep(e)
+    let near: Vec<u64> = []
+    for i in w.bodies_in(e.box()) { if w.bodies.all[i].id != e.id && w.is_pushable(w.bodies.all[i]) { near.push(i) } }
+    if near.len() > 23 && e.random.next_int_bounded(4) == 0 { let _ = w.strike(mut e, Blow { cause: .Cramming, amount: 6.0 }) }
+    for i in near {
+        let x = e.at.x - w.bodies.all[i].at.x
+        let z = e.at.z - w.bodies.all[i].at.z
+        let most = x.abs().max(z.abs())
+        if !(most >= 0.01f32.to_f64()) { continue }
+        let root = most.sqrt()
+        let power = (1.0 / root).min(1.0)
+        let near_by = 0.05f32.to_f64()
+        let push = minecraft.phys.Vec3 { x: x / root * power * near_by, y: 0.0, z: z / root * power * near_by }
+        if w.is_pushable(w.bodies.all[i]) { w.bodies.all[i].velocity = w.bodies.all[i].velocity.add(minecraft.phys.Vec3 { x: -push.x, y: 0.0, z: -push.z }) }
+        if w.is_pushable(e) { e.velocity = e.velocity.add(push) }
+    }
+}

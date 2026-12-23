@@ -1,0 +1,399 @@
+// What every creature shares: its health, the harm it takes, its effects, its death and what it leaves behind.
+// Port of the parts of LivingEntity, Mob and MobEffectInstance that don't depend on how it moves or thinks.
+// The game walks through effects in the order of a hash that changes at each launch, here they follow the order of the game's registry.
+// Not ported: equipment, enchantments, totems, sleeping, armor that wears out, effects other than those of `Spell`, scores.
+namespace minecraft.living
+
+const PLAYER: i32 = -2
+const NOBODY: i32 = -1
+const BREATH: i32 = 300
+const BABY_AGE: i32 = -24000
+
+@derive(Copy, Eq)
+pub enum Breed { Cow, Pig, Sheep, Chicken }
+
+@derive(Copy)
+pub struct Mob { breed: Breed, baby: bool = false }
+
+@derive(Copy, Eq)
+pub enum Cause {
+    InFire, Campfire, OnFire, Lava, HotFloor, InWall, Cramming, Drown, Fall, Stalagmite, Cactus, BerryBush, Freeze, Blast, Magic, Wither, Void
+    Generic, Creature, Player
+}
+
+@derive(Copy)
+pub struct Blow { cause: Cause, amount: f32, by: i32 = -1, from: Option<minecraft.phys.Vec3> = .None }
+
+@derive(Copy, Eq)
+pub enum Spell {
+    Speed, Slowness, JumpBoost, Regeneration, Resistance, FireResistance, WaterBreathing, Poison, Wither, Absorption, Levitation, SlowFalling
+    Healing, Harming
+}
+
+@derive(Copy)
+struct Layer { power: i32, left: i32 }
+
+struct Effect { spell: Spell, layers: Vec<Layer> }
+
+pub struct Life {
+    health: f32 = 0.0
+    absorption: f32 = 0.0
+    armor: f32 = 0.0
+    toughness: f32 = 0.0
+    air: i32 = 300
+    hurt_time: i32 = 0
+    shield: i32 = 0
+    last_hurt: f32 = 0.0
+    dead: bool = false
+    death_time: i32 = 0
+    by_player: i32 = 0
+    attacker: i32 = -1
+    attacked_at: i32 = 0
+    cause: Option<Cause> = .None
+    caused_at: i64 = 0
+    idle: i32 = 0
+    voice: i32 = 0
+    effects: Vec<Effect> = []
+    head_yaw: f32 = 0.0
+    body_yaw: f32 = 0.0
+    push_x: f32 = 0.0
+    push_z: f32 = 0.0
+    speed: f32 = 0.0
+    jumping: bool = false
+    jump_delay: i32 = 0
+    walked: f32 = 0.0
+    flown: f32 = 0.0
+    next_step: f32 = 1.0
+    chimed: i32 = 0
+    in_snow: bool = false
+    was_in_snow: bool = false
+    chill: f64 = 0.0
+    age: i32 = 0
+    forced_age: i32 = 0
+    age_timer: i32 = 0
+    love: i32 = 0
+    looks: u64 = 0
+    sheared: bool = false
+    grazing: i32 = 0
+    flap: f32 = 0.0
+    flap_speed: f32 = 0.0
+    flapping: f32 = 1.0
+    next_flap: f32 = 1.0
+    egg_time: i32 = 0
+    drive: Drive = Drive {}
+    gaze: Glance = Glance {}
+    poise: Poise = Poise {}
+    route: Route = Route {}
+    goals: Vec<Goal> = []
+    locks: [i32; 4] = [-1, -1, -1, -1]
+}
+
+pub fn Entity.mob(e: Entity) -> Option<Mob> { if e.kind is .Mob(mob) { .Some(mob) } else { .None } }
+
+pub fn Entity.is_baby(e: Entity) -> bool { if e.kind is .Mob(mob) { mob.baby } else { false } }
+
+fn Entity.is(e: Entity, breed: Breed) -> bool { if e.kind is .Mob(mob) { mob.breed == breed } else { false } }
+
+pub fn Entity.is_alive(e: Entity) -> bool { !e.gone && e.life.health > 0.0 }
+
+fn Entity.is_dying(e: Entity) -> bool { e.life.health <= 0.0 || e.life.dead }
+
+fn Entity.burns(e: Entity) -> bool { e.fire > 0 }
+
+fn Mob.size(m: Mob) -> (f32, f32) {
+    match m.breed {
+        .Cow => if m.baby { (0.45, 0.7) } else { (0.9, 1.4) },
+        .Pig => if m.baby { (0.45, 0.45) } else { (0.9, 0.9) },
+        .Sheep => if m.baby { (0.45, 0.65) } else { (0.9, 1.3) },
+        .Chicken => if m.baby { (0.3, 0.4) } else { (0.4, 0.7) },
+    }
+}
+
+fn Mob.eyes(m: Mob) -> f32 {
+    match m.breed {
+        .Cow => if m.baby { 0.69 } else { 1.3 },
+        .Pig => if m.baby { 0.40625 } else { 0.9f32 * 0.85 },
+        .Sheep => if m.baby { 0.65625 } else { 1.235 },
+        .Chicken => if m.baby { 0.28125 } else { 0.644 },
+    }
+}
+
+pub fn Breed.health(b: Breed) -> f32 {
+    match b {
+        .Cow | .Pig => 10.0,
+        .Sheep => 8.0,
+        .Chicken => 4.0,
+    }
+}
+
+fn Breed.pace(b: Breed) -> f64 {
+    match b {
+        .Cow => 0.2f32.to_f64(),
+        .Sheep => 0.23f32.to_f64(),
+        .Pig | .Chicken => 0.25,
+    }
+}
+
+fn Entity.max_health(e: Entity) -> f32 { if e.kind is .Mob(mob) { mob.breed.health() } else { 0.0 } }
+
+fn Entity.agility(e: Entity) -> f64 {
+    let .Mob(mob) = e.kind else { return 0.0 }
+    let v = mob.breed.pace() + e.life.chill
+    if e.power_of(.Speed) is .Some(power) { v = v * (1.0 + 0.2f32.to_f64() * (power + 1).to_f64()) }
+    if e.power_of(.Slowness) is .Some(power) { v = v * (1.0 + (-0.15f32).to_f64() * (power + 1).to_f64()) }
+    if v < 0.0 { 0.0 } else { v.min(1024.0) }
+}
+
+fn Entity.safe_fall(e: Entity) -> f64 { if e.power_of(.JumpBoost) is .Some(power) { 3.0 + (power + 1).to_f64() } else { 3.0 } }
+
+fn Cause.is_hot(c: Cause) -> bool { c == .InFire || c == .Campfire || c == .OnFire || c == .Lava || c == .HotFloor }
+
+fn Cause.is_fall(c: Cause) -> bool { c == .Fall || c == .Stalagmite }
+
+fn Cause.pierces(c: Cause) -> bool {
+    match c {
+        .OnFire | .InWall | .Cramming | .Drown | .Fall | .Stalagmite | .Freeze | .Magic | .Wither | .Void | .Generic => true,
+        _ => false,
+    }
+}
+
+fn Cause.shoves(c: Cause) -> bool { c == .Creature || c == .Player }
+
+fn Cause.frightens(c: Cause) -> bool {
+    match c {
+        .Campfire | .InWall | .Cramming | .Drown | .Fall | .Stalagmite | .BerryBush | .Void | .Generic => false,
+        _ => true,
+    }
+}
+
+fn Entity.fear(e: Entity, now: i64) -> bool {
+    if now - e.life.caused_at > 40 { return false }
+    if e.life.cause is .Some(cause) { cause.frightens() } else { false }
+}
+
+pub fn World.creature(mut w: World, breed: Breed, at: minecraft.phys.Vec3) -> Entity {
+    let e = w.body(.Mob(Mob { breed: breed }), at)
+    e.yaw = e.random.next_float() * 6.2831855
+    e.life.head_yaw = e.yaw
+    e.life.health = breed.health()
+    e.life.goals = goals_of(breed)
+    if breed == .Chicken { e.life.egg_time = e.random.next_int_bounded(6000) + 6000 }
+    e
+}
+
+fn Entity.squeak(mut e: Entity) { for _ in 0..2u64 { let _ = e.random.next_float() } }
+
+fn Entity.set_health(mut e: Entity, v: f32) { e.life.health = minecraft.mth.clamp(v, 0.0, e.max_health()) }
+
+fn Entity.heal(mut e: Entity, v: f32) { if e.life.health > 0.0 { e.set_health(e.life.health + v) } }
+
+fn softened(amount: f32, armor: f32, toughness: f32) -> f32 {
+    let real = minecraft.mth.clamp(armor - amount / (2.0 + toughness / 4.0), armor * 0.2, 20.0)
+    amount * (1.0 - real / 25.0)
+}
+
+fn World.wound(w: World, mut e: Entity, cause: Cause, amount: f32) {
+    e.life.love = 0
+    let harm = if cause.pierces() { amount } else { softened(amount, e.life.armor, e.life.toughness) }
+    if e.power_of(.Resistance) is .Some(power) && cause != .Void {
+        let v = harm * (25 - (power + 1) * 5).to_f32()
+        harm = minecraft.mth.max(v / 25.0, 0.0)
+    }
+    if harm <= 0.0 { harm = 0.0 }
+    let left = minecraft.mth.max(harm - e.life.absorption, 0.0)
+    e.life.absorption = minecraft.mth.max(e.life.absorption - (harm - left), 0.0)
+    if left != 0.0 { e.set_health(e.life.health - left) }
+}
+
+pub fn World.strike(mut w: World, mut e: Entity, blow: Blow) -> bool {
+    if e.gone || e.is_dying() { return false }
+    if blow.cause.is_fall() && e.is(.Chicken) { return false }
+    if blow.cause.is_hot() && e.power_of(.FireResistance).is_some() { return false }
+    e.life.idle = 0
+    let amount = if blow.amount < 0.0 { 0.0f32 } else { blow.amount }
+    let whole = true
+    if e.life.shield > 10 {
+        if amount <= e.life.last_hurt { return false }
+        w.wound(mut e, blow.cause, amount - e.life.last_hurt)
+        e.life.last_hurt = amount
+        whole = false
+    } else {
+        e.life.last_hurt = amount
+        e.life.shield = 20
+        w.wound(mut e, blow.cause, amount)
+        e.life.hurt_time = 10
+    }
+    if blow.by != NOBODY {
+        e.life.attacker = blow.by
+        e.life.attacked_at = e.ticks
+        if blow.by == PLAYER { e.life.by_player = 100 }
+    }
+    if whole && blow.cause.shoves() {
+        let x = 0.0f64
+        let z = 0.0f64
+        if blow.from is .Some(from) {
+            x = from.x - e.at.x
+            z = from.z - e.at.z
+        }
+        e.shove(0.4f32.to_f64(), x, z)
+    }
+    if e.is_dying() {
+        if whole { e.squeak() }
+        w.die(mut e)
+    } else if whole {
+        e.life.voice = -120
+        e.squeak()
+    }
+    e.life.cause = .Some(blow.cause)
+    e.life.caused_at = w.time
+    true
+}
+
+pub fn Entity.shove(mut e: Entity, power: f64, dx: f64, dz: f64) {
+    let x = dx
+    let z = dz
+    while x * x + z * z < 1.0e-5f32.to_f64() {
+        x = (e.random.next_double() - e.random.next_double()) * 0.01
+        z = (e.random.next_double() - e.random.next_double()) * 0.01
+    }
+    let way = minecraft.phys.Vec3 { x: x, y: 0.0, z: z }.normalize().scale(power)
+    let v = e.velocity
+    e.velocity = minecraft.phys.Vec3 { x: v.x / 2.0 - way.x, y: if e.on_ground { (v.y / 2.0 + power).min(0.4) } else { v.y }, z: v.z / 2.0 - way.z }
+}
+
+fn World.die(mut w: World, mut e: Entity) {
+    if e.gone || e.life.dead { return }
+    e.life.dead = true
+    if e.is_baby() { return }
+    for stack in w.spoils(e, e.spoils_table()) { w.leave(stack, minecraft.phys.Vec3 { y: e.at.y + 0.0, ..e.at }) }
+    if e.life.by_player <= 0 { return }
+    let left = 1 + e.random.next_int_bounded(3)
+    while left > 0 {
+        for orb in ORBS {
+            if left >= orb {
+                left -= orb
+                w.award(e.at, orb)
+                break
+            }
+        }
+    }
+}
+
+fn Layer.is_shorter(a: Layer, b: Layer) -> bool { a.left != -1 && (a.left < b.left || b.left == -1) }
+
+fn Effect.take(mut f: Effect, layer: Layer) {
+    let i: u64 = 0
+    while i < f.layers.len() {
+        let own = f.layers[i]
+        if layer.power > own.power {
+            if !layer.is_shorter(own) {
+                f.layers[i] = layer
+                return
+            }
+            let next: Vec<Layer> = []
+            for j in 0..f.layers.len() {
+                if j == i { next.push(layer) }
+                next.push(f.layers[j])
+            }
+            f.layers = move next
+            return
+        }
+        if !own.is_shorter(layer) { return }
+        if layer.power == own.power {
+            f.layers[i].left = layer.left
+            return
+        }
+        i += 1
+    }
+    f.layers.push(layer)
+}
+
+fn Entity.power_of(e: Entity, spell: Spell) -> Option<i32> {
+    for f in e.life.effects { if f.spell == spell { return .Some(f.layers[0].power) } }
+    .None
+}
+
+fn spell_rank(spell: Spell) -> i32 {
+    match spell {
+        .Speed => 0,
+        .Slowness => 1,
+        .Healing => 2,
+        .Harming => 3,
+        .JumpBoost => 4,
+        .Regeneration => 5,
+        .Resistance => 6,
+        .FireResistance => 7,
+        .WaterBreathing => 8,
+        .Poison => 9,
+        .Wither => 10,
+        .Absorption => 11,
+        .Levitation => 12,
+        .SlowFalling => 13,
+    }
+}
+
+pub fn Entity.enchant(mut e: Entity, spell: Spell, power: i32, ticks: i32) {
+    let layer = Layer { power: power, left: ticks }
+    let known = false
+    for i in 0..e.life.effects.len() {
+        if e.life.effects[i].spell != spell { continue }
+        e.life.effects[i].take(layer)
+        known = true
+    }
+    if !known {
+        let next: Vec<Effect> = []
+        let placed = false
+        for f in e.life.effects {
+            if !placed && spell_rank(f.spell) > spell_rank(spell) {
+                next.push(Effect { spell: spell, layers: [layer] })
+                placed = true
+            }
+            next.push(f.clone())
+        }
+        if !placed { next.push(Effect { spell: spell, layers: [layer] }) }
+        e.life.effects = move next
+    }
+    if spell == .Absorption { e.life.absorption = minecraft.mth.min(minecraft.mth.max(e.life.absorption, (4 * (1 + power)).to_f32()), e.max_absorption()) }
+}
+
+fn is_due(count: i32, wait: i32, power: i32) -> bool {
+    let every = wait >> power
+    every <= 0 || count % every == 0
+}
+
+fn World.take_hold(mut w: World, mut e: Entity, spell: Spell, power: i32, count: i32) -> bool {
+    match spell {
+        .Regeneration => if is_due(count, 50, power) && e.life.health < e.max_health() { e.heal(1.0) },
+        .Poison => if is_due(count, 25, power) && e.life.health > 1.0 { let _ = w.strike(mut e, Blow { cause: .Magic, amount: 1.0 }) },
+        .Wither => if is_due(count, 40, power) { let _ = w.strike(mut e, Blow { cause: .Wither, amount: 1.0 }) },
+        .Healing => if count >= 1 { e.heal(std.num.max(4 << power, 0).to_f32()) },
+        .Harming => if count >= 1 { let _ = w.strike(mut e, Blow { cause: .Magic, amount: (6 << power).to_f32() }) },
+        .Absorption => return e.life.absorption > 0.0,
+        _ => (),
+    }
+    true
+}
+
+fn World.tick_effects(mut w: World, mut e: Entity) {
+    if e.life.effects.is_empty() { return }
+    let kept: Vec<Effect> = []
+    for f in e.life.effects.clone() {
+        let own = f.clone()
+        let first = own.layers[0]
+        if first.left == 0 { continue }
+        if !w.take_hold(mut e, own.spell, first.power, if first.left == -1 { e.ticks } else { first.left }) { continue }
+        for i in 0..own.layers.len() { if own.layers[i].left > 0 { own.layers[i].left -= 1 } }
+        if own.layers[0].left == 0 {
+            if own.layers.len() < 2 { continue }
+            let next: Vec<Layer> = []
+            for i in 1..own.layers.len() { next.push(own.layers[i]) }
+            own.layers = move next
+            if own.layers[0].left == 0 { continue }
+        }
+        kept.push(move own)
+    }
+    e.life.effects = move kept
+    e.life.absorption = minecraft.mth.min(e.life.absorption, e.max_absorption())
+}
+
+fn Entity.max_absorption(e: Entity) -> f32 { if e.power_of(.Absorption) is .Some(power) { (4 * (1 + power)).to_f32() } else { 0.0 } }

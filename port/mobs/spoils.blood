@@ -1,0 +1,134 @@
+// What creatures leave: the loot tables of their death, of shears and of eggs, read from the player's own copy, each with its random sequence.
+// It covers what the ported animals use, and fails at load on anything else. Looting and burning blades aren't ported: nothing is enchanted yet.
+namespace minecraft.living
+
+@derive(Copy)
+struct Spoil { item: u32 = 0, cooked: u32 = 0, table: i32 = -1, looks: i32 = -1, woolly: bool = false, least: i32 = 1, most: i32 = 1 }
+
+struct Heap { least: i32, most: i32, spoils: Vec<Spoil> }
+
+struct Spoils { random: minecraft.random.RandomSource, heaps: Vec<Heap> }
+
+fn extent(c: std.json.Cursor) -> (i32, i32) fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    if c.kind()? != std.json.Kind.Object {
+        let n = c.as_f64()?.to_i32()
+        return (n, n)
+    }
+    if c.field("type")?.as_str()? != "minecraft:uniform" { fail minecraft.density_json.Unsupported { what: "a count in a creature's loot" } }
+    (c.field("min")?.as_f64()?.to_i32(), c.field("max")?.as_f64()?.to_i32())
+}
+
+fn Herds.load_spoils(mut h: Herds, root: str, mut items: minecraft.items.Items, name: str, seed: i64) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if h.spoils_of.lookup(name) is .Some(known) { return known }
+    let text = std.sys.Fs.read_text("$root/minecraft/loot_table/$name.json")?
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let heaps: Vec<Heap> = []
+    let pools = c.field("pools")?
+    while pools.next_elem()? is .Some(pool) {
+        let (least, most) = extent(pool.field("rolls")?)?
+        let spoils: Vec<Spoil> = []
+        let entries = pool.field("entries")?
+        let count: i32 = 0
+        while entries.next_elem()? is .Some(entry) {
+            count += 1
+            if entry.field("type")?.as_str()? == "minecraft:alternatives" {
+                let children = entry.field("children")?
+                while children.next_elem()? is .Some(child) { spoils.push(h.load_spoil(root, mut items, child, seed)?) }
+            } else { spoils.push(h.load_spoil(root, mut items, entry, seed)?) }
+        }
+        if count != 1 { fail minecraft.density_json.Unsupported { what: "$count choices in a creature's loot" } }
+        heaps.push(Heap { least: least, most: most, spoils: move spoils })
+    }
+    h.spoils.push(Spoils { random: minecraft.loot.sequence(seed, c.field("random_sequence")?.as_str()?), heaps: move heaps })
+    let _ = h.spoils_of.insert(name.clone(), h.spoils.len() - 1)
+    h.spoils.len() - 1
+}
+
+fn Herds.load_spoil(mut h: Herds, root: str, mut items: minecraft.items.Items, c: std.json.Cursor, seed: i64) -> Spoil
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let s = Spoil {}
+    if c.get_field("condition")? is .Some(when) {
+        let wanted = when.field("predicate")?
+        let parts = wanted.field("minecraft:components")?
+        if parts.get_field("minecraft:sheep/color")? is .Some(color) {
+            s.looks = place_in(COLORS.to_vec(), color.as_str()?)?
+            s.woolly = true
+        } else {
+            s.looks = place_in(["minecraft:temperate", "minecraft:warm", "minecraft:cold"], parts.field("minecraft:chicken/variant")?.as_str()?)?
+        }
+    }
+    let kind = c.field("type")?.as_str()?
+    if kind == "minecraft:loot_table" {
+        let name = c.field("value")?.as_str()?
+        s.table = h.load_spoils(root, mut items, name[10..name.len()].clone(), seed)?.to_i32()
+        return s
+    }
+    if kind != "minecraft:item" { fail minecraft.density_json.Unsupported { what: "$kind in a creature's loot" } }
+    let name = c.field("name")?.as_str()?
+    s.item = items.intern(name)
+    s.cooked = s.item
+    if c.get_field("modifier")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(change) {
+            match change.field("type")?.as_str()? {
+                "minecraft:set_count" => {
+                    let (least, most) = extent(change.field("count")?)?
+                    s.least = least
+                    s.most = most
+                },
+                "minecraft:furnace_smelt" => {
+                    let text = std.sys.Fs.read_text("$root/minecraft/recipe/cooked_${name[10..name.len()]}.json")?
+                    s.cooked = items.intern(std.json.Cursor.new(std.bytes.of_str(text)).field("result")?.field("id")?.as_str()?)
+                },
+                "minecraft:enchanted_count_increase" => (),
+                other => fail minecraft.density_json.Unsupported { what: "$other in a creature's loot" },
+            }
+        }
+    }
+    s
+}
+
+fn place_in(names: Vec<str>, name: str) -> i32 fails { std.NotFound } {
+    for i in 0..names.len() { if names[i] == name { return i.to_i32() } }
+    fail std.NotFound {}
+}
+
+fn Entity.spoils_table(e: Entity) -> str { if e.kind is .Mob(mob) { "entities/${FARM[mob.breed.index()]}" } else { "" } }
+
+@derive(Copy)
+struct Haul { item: u32, count: i32 }
+
+fn World.leave(mut w: World, haul: Haul, at: minecraft.phys.Vec3) { w.throw_item(minecraft.items.Stack { item: haul.item, count: haul.count }, at) }
+
+fn World.spoils(mut w: World, e: Entity, name: str) -> Vec<Haul> {
+    let found: Vec<Haul> = []
+    let i = w.herds.spoils_of.lookup(name) ?? return found
+    let random = w.herds.spoils[i].random.clone()
+    w.herds.gather(e, i, mut random, mut found)
+    w.herds.spoils[i].random = move random
+    found
+}
+
+fn amid(mut random: minecraft.random.RandomSource, least: i32, most: i32) -> i32 { if least >= most { least } else { random.next_int_bounded(most - least + 1) + least } }
+
+fn Herds.gather(h: Herds, e: Entity, table: u64, mut random: minecraft.random.RandomSource, mut found: Vec<Haul>) {
+    for k in 0..h.spoils[table].heaps.len() {
+        let rolls = amid(mut random, h.spoils[table].heaps[k].least, h.spoils[table].heaps[k].most)
+        for _ in 0..rolls {
+            for j in 0..h.spoils[table].heaps[k].spoils.len() {
+                let s = h.spoils[table].heaps[k].spoils[j]
+                if s.looks >= 0 && s.looks.to_u64() != e.life.looks || s.woolly && e.life.sheared { continue }
+                if s.table >= 0 { h.gather(e, s.table.to_u64(), mut random, mut found) } else {
+                    let count = amid(mut random, s.least, s.most)
+                    if count > 0 { found.push(Haul { item: if e.burns() { s.cooked } else { s.item }, count: count }) }
+                }
+                break
+            }
+        }
+    }
+}

@@ -116,6 +116,7 @@ fn Stage.bodies(mut t: Stage) {
             .Orb(orb) => mix(mix(mix(mix(kinds, signed(orb.value)), signed(orb.count)), signed(orb.age)), signed(orb.health)),
             .Heavy(heavy) => mix(spot(mix(mix(kinds, heavy.state.id.to_u64()), signed(heavy.time)), heavy.start), if heavy.vanishes { 1 } else { 0 }),
             .Charge(charge) => mix(kinds, signed(charge.fuse)),
+            .Mob(_) => kinds,
         }
         let dice = e.random.clone()
         kinds = mix(kinds, dice.next_int().to_i64().to_u64())

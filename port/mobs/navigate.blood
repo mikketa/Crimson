@@ -1,0 +1,371 @@
+// Follows a path and steers the body: the navigation of a creature on the ground and its four controls for moving, looking, jumping and turning.
+// Port of PathNavigation, GroundPathNavigation, MoveControl, LookControl, JumpControl and BodyRotationControl.
+// Not ported: navigation in water, in the air and on walls, strafing, fleeing from the sun.
+namespace minecraft.living
+
+const HEAD_LEFT: f32 = 75.0
+const HEAD_UP: f32 = 40.0
+const HEAD_SPEED: f32 = 10.0
+const STILL: f64 = 2.5000003e-7f32.to_f64()
+
+@derive(Copy, Eq)
+enum Drift { Wait, Move, Jump }
+
+@derive(Copy)
+pub struct Drive { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, pace: f64 = 0.0, drift: Drift = .Wait, jump: bool = false }
+
+@derive(Copy)
+pub struct Glance { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, left: f32 = 0.0, up: f32 = 0.0, wait: i32 = 0 }
+
+@derive(Copy)
+pub struct Poise { still: i32 = 0, head: f32 = 0.0 }
+
+pub struct Route {
+    way: Option<Way> = .None
+    pace: f64 = 0.0
+    tick: i32 = 0
+    checked: i32 = 0
+    checked_at: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    node: minecraft.pos.Pos = minecraft.pos.Pos { x: 0, y: 0, z: 0 }
+    timer: i64 = 0
+    timed: i64 = 0
+    limit: f64 = 0.0
+    late: bool = false
+    redone: i64 = 0
+    goal: Option<minecraft.pos.Pos> = .None
+    reach: i32 = 0
+}
+
+fn Entity.is_routed(e: Entity) -> bool { if e.life.route.way is .Some(way) { way.next < way.steps.len() } else { false } }
+
+fn Entity.halt(mut e: Entity) { e.life.route.way = .None }
+
+fn Entity.can_replan(e: Entity) -> bool { e.on_ground || e.water > 0.0 || e.in_lava() }
+
+fn World.land_at(w: World, p: minecraft.pos.Pos) -> minecraft.pos.Pos {
+    let at = p
+    let min = w.level.terrain.generator.world_min_y
+    if w.get(p).is_air() {
+        let q = p.below()
+        while q.y >= min && w.get(q).is_air() { q = q.below() }
+        if q.y >= min { return q.above() }
+        q = p.above()
+        while q.y <= w.top() && w.get(q).is_air() { q = q.above() }
+        at = q
+    }
+    if !w.states_solid(at) { return at }
+    at = at.above()
+    while at.y <= w.top() && w.states_solid(at) { at = at.above() }
+    at
+}
+
+fn World.states_solid(w: World, p: minecraft.pos.Pos) -> bool { w.level.terrain.generator.states.legacy_solid(w.get(p)) }
+
+pub fn World.chart(w: World, mut e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
+    if !w.is_loaded(to.with_y(w.level.terrain.generator.world_min_y)) { return .None }
+    let goal = w.land_at(to)
+    if e.at.y < w.level.terrain.generator.world_min_y.to_f64() || !e.can_replan() { return .None }
+    if e.is_routed() && e.life.route.goal is .Some(old) && old == goal { return e.life.route.way.clone() }
+    let .Some(way) = w.find_way(e, goal, reach) else { return .None }
+    e.life.route.goal = .Some(goal)
+    e.life.route.reach = reach
+    e.life.route.reset()
+    .Some(move way)
+}
+
+fn Route.reset(mut r: Route) {
+    r.node = minecraft.pos.at(0, 0, 0)
+    r.timer = 0
+    r.limit = 0.0
+}
+
+fn Way.same(a: Way, b: Way) -> bool {
+    if a.steps.len() != b.steps.len() { return false }
+    for i in 0..a.steps.len() { if a.steps[i].x != b.steps[i].x || a.steps[i].y != b.steps[i].y || a.steps[i].z != b.steps[i].z { return false } }
+    true
+}
+
+pub fn World.go_along(w: World, mut e: Entity, move way: Way, pace: f64) -> bool {
+    let known = if e.life.route.way is .Some(old) { way.same(old) } else { false }
+    if !known { e.life.route.way = .Some(move way) }
+    if !e.is_routed() { return false }
+    w.raise(mut e)
+    e.life.route.pace = pace
+    e.life.route.checked = e.life.route.tick
+    e.life.route.checked_at = w.footprint(e)
+    true
+}
+
+pub fn World.go_to(w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
+    let b = to.block()
+    match w.chart(mut e, minecraft.pos.at(b.x, b.y, b.z), 1) {
+        .Some(way) => w.go_along(mut e, move way, pace),
+        .None => {
+            e.halt()
+            false
+        },
+    }
+}
+
+pub fn World.go_toward(w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
+    let b = to.block()
+    let .Some(way) = w.chart(mut e, minecraft.pos.at(b.x, b.y, b.z), 1) else { return false }
+    w.go_along(mut e, move way, pace)
+}
+
+fn World.raise(w: World, mut e: Entity) {
+    let .Some(way) = e.life.route.way.clone() else { return }
+    for i in 0..way.steps.len() {
+        let step = way.steps[i]
+        if !w.short_name(w.get(minecraft.pos.at(step.x, step.y, step.z))).ends_with("cauldron") { continue }
+        way.steps[i].y = step.y + 1
+        if i + 1 < way.steps.len() && step.y >= way.steps[i + 1].y { way.steps[i + 1] = Step { x: way.steps[i + 1].x, y: step.y + 1, z: way.steps[i + 1].z, ground: step.ground } }
+    }
+    e.life.route.way = .Some(move way)
+}
+
+fn World.footprint(w: World, e: Entity) -> minecraft.phys.Vec3 {
+    let y = minecraft.mth.floor(e.at.y + 0.5)
+    if e.water > 0.0 {
+        let p = e.at.block()
+        y = p.y
+        let steps: i32 = 0
+        while w.is_water(w.fluid(minecraft.pos.at(p.x, y, p.z))) {
+            y += 1
+            steps += 1
+            if steps > 16 {
+                y = p.y
+                break
+            }
+        }
+    }
+    minecraft.phys.Vec3 { y: y.to_f64(), ..e.at }
+}
+
+fn Entity.stop_at(e: Entity, s: Step) -> minecraft.phys.Vec3 {
+    let half = (e.size().0 + 1.0).to_i32().to_f64() * 0.5
+    minecraft.phys.Vec3 { x: s.x.to_f64() + half, y: s.y.to_f64(), z: s.z.to_f64() + half }
+}
+
+fn World.replan(w: World, mut e: Entity) {
+    if w.time - e.life.route.redone <= 20 || !e.can_replan() {
+        e.life.route.late = true
+        return
+    }
+    let .Some(goal) = e.life.route.goal else { return }
+    e.halt()
+    e.life.route.way = w.chart(mut e, goal, e.life.route.reach)
+    e.life.route.redone = w.time
+    e.life.route.late = false
+}
+
+fn Entity.minds(e: Entity, p: minecraft.pos.Pos) -> bool {
+    if e.life.route.late { return false }
+    let .Some(way) = e.life.route.way.clone() else { return false }
+    if way.next >= way.steps.len() { return false }
+    let end = way.steps[way.steps.len() - 1]
+    let x = (end.x.to_f64() + e.at.x) / 2.0 - (p.x.to_f64() + 0.5)
+    let y = (end.y.to_f64() + e.at.y) / 2.0 - (p.y.to_f64() + 0.5)
+    let z = (end.z.to_f64() + e.at.z) / 2.0 - (p.z.to_f64() + 0.5)
+    let left = (way.steps.len() - way.next).to_f64()
+    x * x + y * y + z * z < left * left
+}
+
+fn World.is_reshaped(w: World, p: minecraft.pos.Pos, old: minecraft.block.State, new: minecraft.block.State) -> bool {
+    let at = minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }
+    let a = w.shapes.collision(old, at, minecraft.shapes.Viewer.nobody())
+    let b = w.shapes.collision(new, at, minecraft.shapes.Viewer.nobody())
+    let first = w.shapes.boxes(a)
+    let second = w.shapes.boxes(b)
+    if first.len() != second.len() { return true }
+    for i in 0..first.len() {
+        let m = first[i]
+        let n = second[i]
+        if m.x0 != n.x0 || m.y0 != n.y0 || m.z0 != n.z0 || m.x1 != n.x1 || m.y1 != n.y1 || m.z1 != n.z1 { return true }
+    }
+    false
+}
+
+pub fn World.reroute(mut w: World, p: minecraft.pos.Pos, old: minecraft.block.State, new: minecraft.block.State) {
+    if w.bodies.all.is_empty() || !w.is_reshaped(p, old, new) { return }
+    for i in 0..w.bodies.all.len() {
+        if w.bodies.all[i].mob() is .None || !w.bodies.all[i].minds(p) { continue }
+        let e = w.bodies.all[i].clone()
+        w.replan(mut e)
+        w.keep(e)
+        if e.id == w.herds.out { w.herds.turned = true }
+    }
+}
+
+fn World.hear(mut w: World, mut e: Entity) {
+    if !w.herds.turned { return }
+    w.herds.turned = false
+    let i = w.index_of(e.id) ?? return
+    e.life.route = w.bodies.all[i].life.route.clone()
+}
+
+fn World.navigate(w: World, mut e: Entity) {
+    e.life.route.tick += 1
+    if e.life.route.late { w.replan(mut e) }
+    if !e.is_routed() { return }
+    if e.can_replan() {
+        w.keep_to(mut e)
+    } else {
+        let feet = w.footprint(e)
+        if e.life.route.way is .Some(way) {
+            let to = e.stop_at(way.steps[way.next])
+            let same = minecraft.mth.floor(feet.x) == minecraft.mth.floor(to.x) && minecraft.mth.floor(feet.z) == minecraft.mth.floor(to.z)
+            if feet.y > to.y && !e.on_ground && same { e.advance() }
+        }
+    }
+    if !e.is_routed() { return }
+    let .Some(way) = e.life.route.way.clone() else { return }
+    let to = e.stop_at(way.steps[way.next])
+    let b = to.block()
+    let y = if w.get(minecraft.pos.at(b.x, b.y - 1, b.z)).is_air() { to.y } else { w.floor_level(b.x, b.y, b.z) }
+    e.life.drive.x = to.x
+    e.life.drive.y = y
+    e.life.drive.z = to.z
+    e.life.drive.pace = e.life.route.pace
+    if e.life.drive.drift != .Jump { e.life.drive.drift = .Move }
+}
+
+fn Entity.advance(mut e: Entity) {
+    let .Some(way) = e.life.route.way.clone() else { return }
+    way.next += 1
+    e.life.route.way = .Some(move way)
+}
+
+fn Step.floor(s: Step) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { x: s.x.to_f64() + 0.5, y: s.y.to_f64(), z: s.z.to_f64() + 0.5 } }
+
+fn Way.turns(way: Way, feet: minecraft.phys.Vec3) -> bool {
+    if way.next + 1 >= way.steps.len() { return false }
+    let now = way.steps[way.next].floor().minus(feet)
+    if !(way.steps[way.next].floor().minus(feet).length_squared() < 4.0) { return false }
+    let then = way.steps[way.next + 1].floor().minus(feet)
+    if !(then.length_squared() < now.length_squared()) && !(now.length_squared() < 0.5) { return false }
+    let a = then.normalize()
+    let b = now.normalize()
+    a.x * b.x + a.y * b.y + a.z * b.z < 0.0
+}
+
+fn World.keep_to(w: World, mut e: Entity) {
+    let feet = w.footprint(e)
+    let .Some(way) = e.life.route.way.clone() else { return }
+    let step = way.steps[way.next]
+    let width = e.size().0
+    let most = (if width > 0.75 { width / 2.0 } else { 0.75f32 - width / 2.0 }).to_f64()
+    let x = (e.at.x - (step.x.to_f64() + 0.5)).abs()
+    let y = (e.at.y - step.y.to_f64()).abs()
+    let z = (e.at.z - (step.z.to_f64() + 0.5)).abs()
+    let cuts_corner = step.ground != NEAR_FIRE && step.ground != NEAR_DAMAGE && step.ground != WALKABLE_DOOR
+    if x < most && z < most && y < 1.0 || cuts_corner && way.turns(feet) { e.advance() }
+    w.watch_progress(mut e, feet)
+}
+
+fn World.watch_progress(w: World, mut e: Entity, feet: minecraft.phys.Vec3) {
+    if e.life.route.tick - e.life.route.checked > 100 {
+        let speed = if e.life.speed >= 1.0 { e.life.speed } else { e.life.speed * e.life.speed }
+        let least = speed * 100.0 * 0.25
+        if feet.minus(e.life.route.checked_at).length_squared() < (least * least).to_f64() { e.halt() }
+        e.life.route.checked = e.life.route.tick
+        e.life.route.checked_at = feet
+    }
+    if !e.is_routed() { return }
+    let .Some(way) = e.life.route.way.clone() else { return }
+    let step = way.steps[way.next]
+    let p = minecraft.pos.at(step.x, step.y, step.z)
+    if p == e.life.route.node {
+        e.life.route.timer += w.time - e.life.route.timed
+    } else {
+        e.life.route.node = p
+        let far = step.floor().minus(feet).length_squared().sqrt()
+        e.life.route.limit = if e.life.speed > 0.0 { far / e.life.speed.to_f64() * 20.0 } else { 0.0 }
+    }
+    if e.life.route.limit > 0.0 && e.life.route.timer.to_f64() > e.life.route.limit * 3.0 {
+        e.life.route.reset()
+        e.halt()
+    }
+    e.life.route.timed = w.time
+}
+
+fn Entity.set_pace(mut e: Entity, v: f32) {
+    e.life.speed = v
+    e.life.push_z = v
+}
+
+fn World.steer(w: World, mut e: Entity) {
+    match e.life.drive.drift {
+        .Wait => { e.life.push_z = 0.0 },
+        .Jump => {
+            e.set_pace((e.life.drive.pace * e.agility()).to_f32())
+            if e.can_replan() { e.life.drive.drift = .Wait }
+        },
+        .Move => {
+            e.life.drive.drift = .Wait
+            let x = e.life.drive.x - e.at.x
+            let z = e.life.drive.z - e.at.z
+            let y = e.life.drive.y - e.at.y
+            if x * x + y * y + z * z < STILL {
+                e.life.push_z = 0.0
+                return
+            }
+            e.yaw = spun(e.yaw, angle(arc_tangent(z, x)) - 90.0, 90.0)
+            e.set_pace((e.life.drive.pace * e.agility()).to_f32())
+            let p = e.at.block()
+            let state = w.get(minecraft.pos.at(p.x, p.y, p.z))
+            let shape = w.shapes.collision(state, p, minecraft.shapes.Viewer.nobody())
+            let climbs = y > CREATURE_STEP.to_f64() && x * x + z * z < minecraft.mth.max(1.0, e.size().0).to_f64()
+            let inside = shape.shape != minecraft.shapes.EMPTY && e.at.y < w.shapes.top(shape) + p.y.to_f64() && !w.short_name(state).ends_with("_door")
+            if climbs || inside && !w.moves.has(state, minecraft.movement.FENCE) {
+                e.life.drive.jump = true
+                e.life.drive.drift = .Jump
+            }
+        },
+    }
+}
+
+fn Entity.look_at(mut e: Entity, at: minecraft.phys.Vec3, left: f32 = 10.0, up: f32 = 40.0) {
+    e.life.gaze = Glance { x: at.x, y: at.y, z: at.z, left: left, up: up, wait: 2 }
+}
+
+fn Entity.turn_head(mut e: Entity) {
+    e.pitch = 0.0
+    if e.life.gaze.wait > 0 {
+        e.life.gaze.wait -= 1
+        let least = 1.0e-5f32.to_f64()
+        let x = e.life.gaze.x - e.at.x
+        let y = e.life.gaze.y - (e.at.y + e.eyes().to_f64())
+        let z = e.life.gaze.z - e.at.z
+        if z.abs() > least || x.abs() > least { e.life.head_yaw = turned_to(e.life.head_yaw, angle(arc_tangent(z, x)) - 90.0, e.life.gaze.left) }
+        let flat = (x * x + z * z).sqrt()
+        if y.abs() > least || flat.abs() > least { e.set_pitch(turned_to(e.pitch, angle_down(arc_tangent(y, flat)), e.life.gaze.up)) }
+    } else {
+        e.life.head_yaw = turned_to(e.life.head_yaw, e.life.body_yaw, HEAD_SPEED)
+    }
+    if e.is_routed() { e.life.head_yaw = kept_near(e.life.head_yaw, e.life.body_yaw, HEAD_LEFT) }
+}
+
+fn angle_down(d: f64) -> f32 { (-(d * DEGREES)).to_f32() }
+
+fn Entity.set_pitch(mut e: Entity, v: f32) { e.pitch = minecraft.mth.clamp(v % 360.0, -90.0, 90.0) }
+
+fn Entity.turn_body(mut e: Entity) {
+    let x = e.at.x - e.before.x
+    let z = e.at.z - e.before.z
+    if x * x + z * z > STILL {
+        e.life.body_yaw = e.yaw
+        e.life.head_yaw = kept_near(e.life.head_yaw, e.life.body_yaw, HEAD_LEFT)
+        e.life.poise = Poise { still: 0, head: e.life.head_yaw }
+        return
+    }
+    if (e.life.head_yaw - e.life.poise.head).abs() > 15.0 {
+        e.life.poise = Poise { still: 0, head: e.life.head_yaw }
+        e.life.body_yaw = kept_near(e.life.body_yaw, e.life.head_yaw, HEAD_LEFT)
+        return
+    }
+    e.life.poise.still += 1
+    if e.life.poise.still <= 10 { return }
+    let part = minecraft.mth.clamp((e.life.poise.still - 10).to_f32() / 10.0, 0.0, 1.0)
+    e.life.body_yaw = kept_near(e.life.body_yaw, e.life.head_yaw, HEAD_LEFT * (1.0 - part))
+}

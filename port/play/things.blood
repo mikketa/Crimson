@@ -300,6 +300,10 @@ fn World.award(mut w: World, at: minecraft.phys.Vec3, value: i32) {
         if w.bodies.all[i].kind is .Orb(orb) { w.bodies.all[i].kind = .Orb(Orb { count: orb.count + 1, age: 0, ..orb }) }
         return
     }
+    w.leave_orb(value, at)
+}
+
+fn World.leave_orb(mut w: World, value: i32, at: minecraft.phys.Vec3) {
     let e = w.body(.Orb(Orb { value: value }), at)
     e.yaw = e.random.next_float() * 360.0
     let x = (e.random.next_double() * 0.2 - 0.1) * 2.0

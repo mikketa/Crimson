@@ -1,0 +1,533 @@
+// Finds a way on foot: what each block means to a walker, which steps it accepts, and the search for the shortest path.
+// Port of WalkNodeEvaluator, PathFinder, BinaryHeap and of the blocks' `isPathfindable` on land. Kinds of ground keep the game's order.
+// Not ported: swimming and flying evaluators, walkers that open doors, avoid water or walk on fluids, several targets at once.
+namespace minecraft.living
+
+const BLOCKED: i32 = 0
+const OPEN: i32 = 1
+const WALKABLE: i32 = 2
+const WALKABLE_DOOR: i32 = 3
+const TRAPDOOR: i32 = 4
+const POWDER_SNOW: i32 = 5
+const ON_POWDER_SNOW: i32 = 6
+const FENCE: i32 = 7
+const LAVA: i32 = 8
+const WATER: i32 = 9
+const WATER_BORDER: i32 = 10
+const RAIL: i32 = 11
+const UNPASSABLE_RAIL: i32 = 12
+const NEAR_FIRE: i32 = 13
+const FIRE: i32 = 14
+const NEAR_DAMAGE: i32 = 15
+const DAMAGING: i32 = 16
+const DOOR_OPEN: i32 = 17
+const DOOR_CLOSED: i32 = 18
+const IRON_DOOR_CLOSED: i32 = 19
+const LEAVES: i32 = 21
+const STICKY_HONEY: i32 = 22
+const COCOA: i32 = 23
+const CAUTION: i32 = 24
+const ON_TRAPDOOR: i32 = 25
+const BIG_NEAR_DANGER: i32 = 26
+
+const TOLLS: [f32; 27] = [-1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, -1.0, 8.0, 8.0, 0.0, -1.0, 8.0, 16.0, 8.0, -1.0, 0.0, -1.0, -1.0, 4.0, -1.0, 8.0, 0.0, 0.0, 0.0, 4.0]
+
+const LONGEST: f32 = 16.0
+const MOST_NODES: i32 = 256
+const JUMP: f64 = 1.125
+const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+
+const NO_WAY: str = """
+    anvil chipped_anvil damaged_anvil *cauldron *_bed *_head *_skull bell brewing_stand *candle_cake cake *campfire cactus cocoa chorus_plant conduit
+    composter *chest *chain dragon_egg *_fence *_pane *_bars enchanting_table decorated_pot *copper_golem_statue dried_ghast farmland end_portal_frame
+    flower_pot potted_* heavy_core grindstone hopper dirt_path lectern mud *shelf_mushroom respawn_anchor *_shelf *_slab sniffer_egg stonecutter
+    *_stairs pointed_dripstone sulfur_spike *_wall *lantern sea_pickle piston sticky_piston moving_piston end_rod *lightning_rod *sculk_sensor
+    soul_sand *_wall_hanging_sign azalea flowering_azalea bamboo
+    """
+
+@derive(Copy)
+pub struct Step { x: i32, y: i32, z: i32, ground: i32 }
+
+pub struct Way { steps: Vec<Step>, next: u64 = 0, target: minecraft.pos.Pos, reached: bool }
+
+struct Node {
+    x: i32
+    y: i32
+    z: i32
+    ground: i32 = 0
+    toll: f32 = 0.0
+    g: f32 = 0.0
+    h: f32 = 0.0
+    f: f32 = 0.0
+    walked: f32 = 0.0
+    slot: i32 = -1
+    from: i32 = -1
+    closed: bool = false
+}
+
+struct Search {
+    nodes: Vec<Node>
+    known: Map<(i32, i32, i32), u64>
+    grounds: Map<(i32, i32, i32), i32>
+    heap: Vec<u64>
+    mob: Mob
+    width: f32
+    height: f32
+    on_rail: bool
+    goal: minecraft.pos.Pos
+    best: u64
+    least: f32
+}
+
+fn is_passable(states: minecraft.block.States, state: minecraft.block.State, name: str, banned: Vec<str>) -> bool {
+    if name == "powder_snow" { return true }
+    if name == "lava" { return false }
+    if name == "snow" { return (states.get(state, "layers") ?? "8") < "5" }
+    if name.ends_with("_door") || name.ends_with("trapdoor") || name.ends_with("fence_gate") { return (states.get(state, "open") ?? "") == "true" }
+    for word in banned { if minecraft.hardness.matches(word, name) { return false } }
+    !states.full_collision(state)
+}
+
+fn passables_of(states: minecraft.block.States) -> Vec<bool> {
+    let banned: Vec<str> = []
+    for word in NO_WAY.replace("\n", " ").split(" ") { if !word.trim().is_empty() { banned.push(word.trim().clone()) } }
+    let out: Vec<bool> = []
+    for i in 0..states.len() {
+        let name = states.name(states.at(i))
+        out.push(is_passable(states, states.at(i), name[10..name.len()].clone(), banned))
+    }
+    out
+}
+
+fn grounds_of(states: minecraft.block.States, mut tags: minecraft.block_tags.Tags, passable: Vec<bool>) -> Vec<i32>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let trapdoors = tags.get(states, "trapdoors")?
+    let spikes = tags.get(states, "speleothems")?
+    let fires = tags.get(states, "fire")?
+    let fences = tags.get(states, "fences")?
+    let walls = tags.get(states, "walls")?
+    let out: Vec<i32> = []
+    for i in 0..states.len() {
+        let state = states.at(i)
+        let full = states.name(state)
+        let name = full[10..full.len()].clone()
+        let fluid = states.fluid(state)
+        let is_open = (states.get(state, "open") ?? "") == "true"
+        out.push(if state.is_air() {
+            OPEN
+        } else if trapdoors.contains(state) || name == "lily_pad" || name == "big_dripleaf" {
+            TRAPDOOR
+        } else if name == "powder_snow" {
+            POWDER_SNOW
+        } else if name == "cactus" || name == "sweet_berry_bush" {
+            DAMAGING
+        } else if name == "honey_block" {
+            STICKY_HONEY
+        } else if name == "cocoa" {
+            COCOA
+        } else if name == "wither_rose" || spikes.contains(state) {
+            CAUTION
+        } else if minecraft.movement.is_lava(fluid) {
+            LAVA
+        } else if fires.contains(state) || name == "magma_block" || name == "lava_cauldron" || name.ends_with("campfire") && (states.get(state, "lit") ?? "") == "true" {
+            FIRE
+        } else if name.ends_with("_door") {
+            if is_open { DOOR_OPEN } else if name == "iron_door" { IRON_DOOR_CLOSED } else { DOOR_CLOSED }
+        } else if name == "rail" || name.ends_with("_rail") {
+            RAIL
+        } else if name.ends_with("_leaves") {
+            LEAVES
+        } else if fences.contains(state) || walls.contains(state) || name.ends_with("fence_gate") && !is_open {
+            FENCE
+        } else if !passable[i] {
+            BLOCKED
+        } else if minecraft.movement.is_water(fluid) {
+            WATER
+        } else {
+            OPEN
+        })
+    }
+    out
+}
+
+fn Mob.toll(m: Mob, ground: i32) -> f32 {
+    if ground == NEAR_FIRE { return 16.0 }
+    if ground == FIRE { return -1.0 }
+    if ground == WATER && m.breed == .Chicken { return 0.0 }
+    TOLLS[ground.to_u64()]
+}
+
+fn World.ground(w: World, x: i32, y: i32, z: i32) -> i32 { w.herds.grounds[w.get(minecraft.pos.at(x, y, z)).id.to_u64()] }
+
+fn World.ground_around(w: World, x: i32, y: i32, z: i32) -> i32 {
+    for dx in -1..=1i32 {
+        for dy in -1..=1i32 {
+            for dz in -1..=1i32 {
+                if dx == 0 && dz == 0 { continue }
+                let near = w.ground(x + dx, y + dy, z + dz)
+                if near == DAMAGING { return NEAR_DAMAGE }
+                if near == FIRE || near == LAVA { return NEAR_FIRE }
+                if near == WATER { return WATER_BORDER }
+                if near == CAUTION { return CAUTION }
+            }
+        }
+    }
+    WALKABLE
+}
+
+pub fn World.ground_of(w: World, x: i32, y: i32, z: i32) -> i32 {
+    let own = w.ground(x, y, z)
+    if own != OPEN || y < w.level.terrain.generator.world_min_y + 1 { return own }
+    let under = w.ground(x, y - 1, z)
+    if under == OPEN || under == WATER || under == LAVA || under == WALKABLE { return OPEN }
+    if under == FIRE || under == DAMAGING || under == STICKY_HONEY || under == CAUTION { return under }
+    if under == POWDER_SNOW { return ON_POWDER_SNOW }
+    if under == TRAPDOOR { return ON_TRAPDOOR }
+    w.ground_around(x, y, z)
+}
+
+fn World.ground_for(w: World, mut s: Search, x: i32, y: i32, z: i32) -> i32 {
+    if s.grounds.lookup((x, y, z)) is .Some(known) { return known }
+    let found = w.widest(s, x, y, z)
+    let _ = s.grounds.insert((x, y, z), found)
+    found
+}
+
+fn World.widest(w: World, s: Search, x: i32, y: i32, z: i32) -> i32 {
+    let wide = (s.width + 1.0).to_i32()
+    let seen: u32 = 0
+    for dx in 0..wide {
+        for dy in 0..(s.height + 1.0).to_i32() {
+            for dz in 0..wide {
+                let one = w.ground_of(x + dx, y + dy, z + dz)
+                if one == RAIL && !s.on_rail { one = UNPASSABLE_RAIL }
+                seen = seen | (1u32 << one.to_u32())
+            }
+        }
+    }
+    if seen & (seen - 1) == 0 { return seen.trailing_zeros().to_i32() }
+    if seen & (1u32 << FENCE.to_u32()) != 0 { return FENCE }
+    if seen & (1u32 << UNPASSABLE_RAIL.to_u32()) != 0 { return UNPASSABLE_RAIL }
+    let worst = BLOCKED
+    let most = s.mob.toll(BLOCKED)
+    for one in 0..27i32 {
+        if seen & (1u32 << one.to_u32()) == 0 { continue }
+        let toll = s.mob.toll(one)
+        if toll < 0.0 { return one }
+        if toll >= most {
+            most = toll
+            worst = one
+        }
+    }
+    let own = w.ground_of(x, y, z)
+    if wide > 1 {
+        return if s.mob.toll(own) < most && s.mob.toll(BIG_NEAR_DANGER) < most { BIG_NEAR_DANGER } else { worst }
+    }
+    if own == OPEN && worst != OPEN && most == 0.0 { OPEN } else { worst }
+}
+
+pub fn World.floor_level(w: World, x: i32, y: i32, z: i32) -> f64 {
+    let p = minecraft.phys.Pos { x: x, y: y - 1, z: z }
+    let shape = w.shapes.collision(w.get(minecraft.pos.at(x, y - 1, z)), p, minecraft.shapes.Viewer.nobody())
+    p.y.to_f64() + if shape.shape == minecraft.shapes.EMPTY { 0.0 } else { w.shapes.top(shape) }
+}
+
+fn World.stand_level(w: World, x: i32, y: i32, z: i32) -> f64 {
+    if w.is_water(w.fluid(minecraft.pos.at(x, y, z))) { y.to_f64() + 0.5 } else { w.floor_level(x, y, z) }
+}
+
+fn Search.node(mut s: Search, x: i32, y: i32, z: i32) -> u64 {
+    if s.known.lookup((x, y, z)) is .Some(known) { return known }
+    s.nodes.push(Node { x: x, y: y, z: z })
+    let _ = s.known.insert((x, y, z), s.nodes.len() - 1)
+    s.nodes.len() - 1
+}
+
+fn Search.pay(mut s: Search, x: i32, y: i32, z: i32, ground: i32, toll: f32) -> u64 {
+    let n = s.node(x, y, z)
+    s.nodes[n].ground = ground
+    s.nodes[n].toll = minecraft.mth.max(s.nodes[n].toll, toll)
+    n
+}
+
+fn Search.wall(mut s: Search, x: i32, y: i32, z: i32) -> u64 {
+    let n = s.node(x, y, z)
+    s.nodes[n].ground = BLOCKED
+    s.nodes[n].toll = -1.0
+    n
+}
+
+fn is_partial(ground: i32) -> bool { ground == FENCE || ground == DOOR_CLOSED || ground == IRON_DOOR_CLOSED }
+
+fn World.is_hit(w: World, e: Entity, box: minecraft.phys.Aabb) -> bool { !minecraft.collision.is_free(w, w.shapes, e.viewer(), box) }
+
+fn World.reaches_straight(w: World, e: Entity, to: Node) -> bool {
+    let box = e.box()
+    let wide = box.x1 - box.x0
+    let tall = box.y1 - box.y0
+    let deep = box.z1 - box.z0
+    let way = minecraft.phys.Vec3 { x: to.x.to_f64() - e.at.x + wide / 2.0, y: to.y.to_f64() - e.at.y + tall / 2.0, z: to.z.to_f64() - e.at.z + deep / 2.0 }
+    let steps = (way.length_squared().sqrt() / ((wide + tall + deep) / 3.0)).ceil().to_i32()
+    way = way.scale((1.0f32 / steps.to_f32()).to_f64())
+    for _ in 0..steps {
+        box = box.offset(way.x, way.y, way.z)
+        if w.is_hit(e, box) { return false }
+    }
+    true
+}
+
+fn World.accept(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
+    if w.stand_level(x, y, z) - height > JUMP { return .None }
+    let ground = w.ground_for(mut s, x, y, z)
+    let toll = s.mob.toll(ground)
+    let best: Option<u64> = if toll >= 0.0 { .Some(s.pay(x, y, z, ground, toll)) } else { .None }
+    if is_partial(current) {
+        if best is .Some(n) && s.nodes[n].toll >= 0.0 && !w.reaches_straight(e, s.nodes[n]) { best = .None }
+    }
+    if ground == WALKABLE { return best }
+    let worthless = if best is .Some(n) { s.nodes[n].toll < 0.0 } else { true }
+    if worthless && jump > 0 && ground != FENCE && ground != UNPASSABLE_RAIL && ground != TRAPDOOR && ground != POWDER_SNOW {
+        return w.jump_on(mut s, e, x, y, z, jump, height, dir, current)
+    }
+    if ground == OPEN { return .Some(w.drop_to(mut s, x, y, z)) }
+    if is_partial(ground) && best is .None {
+        let n = s.node(x, y, z)
+        s.nodes[n].closed = true
+        s.nodes[n].ground = ground
+        s.nodes[n].toll = TOLLS[ground.to_u64()]
+        return .Some(n)
+    }
+    best
+}
+
+fn World.jump_on(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
+    let .Some(above) = w.accept(mut s, e, x, y + 1, z, jump - 1, height, dir, current) else { return .None }
+    let node = s.nodes[above]
+    if s.width >= 1.0 || (node.ground != OPEN && node.ground != WALKABLE) { return .Some(above) }
+    let cx = (x - dir.0).to_f64() + 0.5
+    let cz = (z - dir.1).to_f64() + 0.5
+    let half = s.width.to_f64() / 2.0
+    let low = w.stand_level(minecraft.mth.floor(cx), y + 1, minecraft.mth.floor(cz)) + 0.001
+    let high = s.height.to_f64() + w.stand_level(node.x, node.y, node.z) - 0.002
+    let box = minecraft.phys.Aabb { x0: cx - half, y0: low.min(high), z0: cz - half, x1: cx + half, y1: low.max(high), z1: cz + half }
+    if w.is_hit(e, box) { .None } else { .Some(above) }
+}
+
+fn World.drop_to(w: World, mut s: Search, x: i32, y: i32, z: i32) -> u64 {
+    let at = y - 1
+    while at >= w.level.terrain.generator.world_min_y {
+        if y - at > 3 { return s.wall(x, at, z) }
+        let ground = w.ground_for(mut s, x, at, z)
+        if ground != OPEN {
+            let toll = s.mob.toll(ground)
+            return if toll >= 0.0 { s.pay(x, at, z, ground, toll) } else { s.wall(x, at, z) }
+        }
+        at -= 1
+    }
+    s.wall(x, y, z)
+}
+
+fn Search.is_corner_open(s: Search, here: Node, a: Option<u64>, b: Option<u64>) -> bool {
+    let .Some(i) = a else { return false }
+    let .Some(j) = b else { return false }
+    let ew = s.nodes[i]
+    let ns = s.nodes[j]
+    if ns.y > here.y || ew.y > here.y || ew.ground == WALKABLE_DOOR || ns.ground == WALKABLE_DOOR { return false }
+    if s.width > 1.0 && (ew.toll > 0.0 || ns.toll > 0.0) { return false }
+    let slips = ns.ground == FENCE && ew.ground == FENCE && s.width.to_f64() < 0.5
+    (ns.y < here.y || ns.toll >= 0.0 || slips) && (ew.y < here.y || ew.toll >= 0.0 || slips)
+}
+
+fn World.steps_from(w: World, mut s: Search, e: Entity, i: u64) -> Vec<u64> {
+    let here = s.nodes[i]
+    let above = w.ground_for(mut s, here.x, here.y + 1, here.z)
+    let current = w.ground_for(mut s, here.x, here.y, here.z)
+    let jump = if s.mob.toll(above) >= 0.0 && current != STICKY_HONEY { 1 } else { 0 }
+    let height = w.stand_level(here.x, here.y, here.z)
+    let out: Vec<u64> = []
+    let sides: Vec<Option<u64>> = []
+    for dir in AROUND {
+        let found = w.accept(mut s, e, here.x + dir.0, here.y, here.z + dir.1, jump, height, dir, current)
+        if found is .Some(n) && !s.nodes[n].closed && (s.nodes[n].toll >= 0.0 || s.nodes[i].toll < 0.0) { out.push(n) }
+        sides.push(found)
+    }
+    for k in 0..4u64 {
+        let dir = AROUND[k]
+        let next = AROUND[(k + 1) % 4]
+        if !s.is_corner_open(here, sides[k], sides[(k + 1) % 4]) { continue }
+        let found = w.accept(mut s, e, here.x + dir.0 + next.0, here.y, here.z + dir.1 + next.1, jump, height, dir, current)
+        if found is .Some(n) && !s.nodes[n].closed && s.nodes[n].ground != WALKABLE_DOOR && s.nodes[n].toll >= 0.0 { out.push(n) }
+    }
+    out
+}
+
+fn Search.place(mut s: Search, slot: u64, n: u64) {
+    s.heap[slot] = n
+    s.nodes[n].slot = slot.to_i32()
+}
+
+fn Search.rise(mut s: Search, from: u64) {
+    let slot = from
+    let n = s.heap[slot]
+    while slot > 0 {
+        let up = (slot - 1) >> 1
+        let parent = s.heap[up]
+        if !(s.nodes[n].f < s.nodes[parent].f) { break }
+        s.place(slot, parent)
+        slot = up
+    }
+    s.place(slot, n)
+}
+
+fn Search.sink(mut s: Search, from: u64) {
+    let slot = from
+    let n = s.heap[slot]
+    let cost = s.nodes[n].f
+    while 1 + (slot << 1) < s.heap.len() {
+        let left = 1 + (slot << 1)
+        let left_cost = s.nodes[s.heap[left]].f
+        let right_cost = if left + 1 < s.heap.len() { s.nodes[s.heap[left + 1]].f } else { std.f32.INFINITY }
+        let next = if left_cost < right_cost { left } else { left + 1 }
+        if !(minecraft.mth.min(left_cost, right_cost) < cost) { break }
+        s.place(slot, s.heap[next])
+        slot = next
+    }
+    s.place(slot, n)
+}
+
+fn Search.insert(mut s: Search, n: u64) {
+    s.heap.push(n)
+    s.rise(s.heap.len() - 1)
+}
+
+fn Search.pop(mut s: Search) -> u64 {
+    let first = s.heap[0]
+    let last = s.heap.pop() ?? first
+    if !s.heap.is_empty() {
+        s.heap[0] = last
+        s.sink(0)
+    }
+    s.nodes[first].slot = -1
+    first
+}
+
+fn Search.guess(mut s: Search, n: u64) -> f32 {
+    let far = apart(s.nodes[n], s.goal.x, s.goal.y, s.goal.z)
+    if far < s.least {
+        s.least = far
+        s.best = n
+    }
+    minecraft.mth.min(far, std.f32.MAX)
+}
+
+fn apart(a: Node, x: i32, y: i32, z: i32) -> f32 {
+    let dx = (x - a.x).to_f32()
+    let dy = (y - a.y).to_f32()
+    let dz = (z - a.z).to_f32()
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn World.can_start(w: World, mut s: Search, x: i32, y: i32, z: i32) -> bool {
+    let ground = w.ground_for(mut s, x, y, z)
+    ground != OPEN && s.mob.toll(ground) >= 0.0
+}
+
+fn World.start_level(w: World, e: Entity) -> i32 {
+    let x = minecraft.mth.floor(e.at.x)
+    let z = minecraft.mth.floor(e.at.z)
+    let y = minecraft.mth.floor(e.at.y)
+    if e.water > 0.0 {
+        while w.is_water(w.fluid(minecraft.pos.at(x, y, z))) { y += 1 }
+        return y - 1
+    }
+    if e.on_ground { return minecraft.mth.floor(e.at.y + 0.5) }
+    let at = minecraft.mth.floor(e.at.y + 1.0)
+    while at > w.level.terrain.generator.world_min_y {
+        y = at
+        at -= 1
+        let state = w.get(minecraft.pos.at(x, at, z))
+        if !state.is_air() && !w.herds.passable[state.id.to_u64()] { break }
+    }
+    y
+}
+
+fn World.first_node(w: World, mut s: Search, e: Entity) -> u64 {
+    let y = w.start_level(e)
+    let p = e.at.block()
+    let x = p.x
+    let z = p.z
+    if !w.can_start(mut s, x, y, z) {
+        let box = e.box()
+        for corner in [(box.x0, box.z0), (box.x0, box.z1), (box.x1, box.z0), (box.x1, box.z1)] {
+            let cx = minecraft.mth.floor(corner.0)
+            let cz = minecraft.mth.floor(corner.1)
+            if w.can_start(mut s, cx, y, cz) {
+                x = cx
+                z = cz
+                break
+            }
+        }
+    }
+    let n = s.node(x, y, z)
+    s.nodes[n].ground = w.ground_for(mut s, x, y, z)
+    s.nodes[n].toll = s.mob.toll(s.nodes[n].ground)
+    n
+}
+
+pub fn World.find_way(w: World, e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
+    let .Mob(mob) = e.kind else { return .None }
+    let (width, height) = e.size()
+    let p = e.at.block()
+    let s = Search {
+        nodes: [], known: Map.new(), grounds: Map.new(), heap: [], mob: mob, width: width, height: height
+        on_rail: w.ground_of(p.x, p.y, p.z) == RAIL || w.ground_of(p.x, p.y - 1, p.z) == RAIL, goal: to, best: 0, least: std.f32.MAX
+    }
+    let start = w.first_node(mut s, e)
+    s.nodes[start].h = s.guess(start)
+    s.nodes[start].f = s.nodes[start].h
+    s.insert(start)
+    let origin = s.nodes[start]
+    let count: i32 = 0
+    let reached = false
+    while !s.heap.is_empty() {
+        count += 1
+        if count >= MOST_NODES { break }
+        let i = s.pop()
+        s.nodes[i].closed = true
+        let here = s.nodes[i]
+        if (to.x - here.x).abs() + (to.y - here.y).abs() + (to.z - here.z).abs() <= reach {
+            reached = true
+            break
+        }
+        if apart(here, origin.x, origin.y, origin.z) >= LONGEST { continue }
+        for n in w.steps_from(mut s, e, i) {
+            let far = apart(s.nodes[i], s.nodes[n].x, s.nodes[n].y, s.nodes[n].z)
+            s.nodes[n].walked = s.nodes[i].walked + far
+            let g = s.nodes[i].g + far + s.nodes[n].toll
+            if !(s.nodes[n].walked < LONGEST && (s.nodes[n].slot < 0 || g < s.nodes[n].g)) { continue }
+            s.nodes[n].from = i.to_i32()
+            s.nodes[n].g = g
+            s.nodes[n].h = s.guess(n) * 1.5
+            let old = s.nodes[n].f
+            s.nodes[n].f = s.nodes[n].g + s.nodes[n].h
+            if s.nodes[n].slot < 0 {
+                s.insert(n)
+            } else if s.nodes[n].f < old {
+                s.rise(s.nodes[n].slot.to_u64())
+            } else {
+                s.sink(s.nodes[n].slot.to_u64())
+            }
+        }
+    }
+    let back: Vec<Step> = []
+    let i = s.best.to_i32()
+    while i >= 0 {
+        let n = s.nodes[i.to_u64()]
+        back.push(Step { x: n.x, y: n.y, z: n.z, ground: n.ground })
+        i = n.from
+    }
+    back.reverse()
+    .Some(Way { steps: move back, target: to, reached: reached })
+}

@@ -1,0 +1,391 @@
+// What creatures want: goals that compete for the body, chosen by rank, and those that animals share.
+// Port of GoalSelector, WrappedGoal, Sensing, Animal's random walks and FloatGoal, PanicGoal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal,
+// RandomStrollGoal, LookAtPlayerGoal and RandomLookAroundGoal. A goal keeps what the game keeps in its class: `spot`, `who` and `time`.
+// Not ported: goals of monsters, homes that hold a creature back, players in love, invisible players.
+namespace minecraft.living
+
+const MOVE: u32 = 1
+const LOOK: u32 = 2
+const LEAP: u32 = 4
+
+@derive(Copy, Eq)
+enum Aim { Float, Panic, Breed, Tempt, TemptStick, Follow, Graze, Stroll, Watch, Gaze }
+
+@derive(Copy)
+pub struct Goal {
+    aim: Aim
+    rank: i32
+    pace: f64 = 0.0
+    running: bool = false
+    spot: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    who: i32 = -1
+    time: i32 = 0
+}
+
+fn Aim.flags(a: Aim) -> u32 {
+    match a {
+        .Float => LEAP,
+        .Panic | .Stroll => MOVE,
+        .Breed | .Tempt | .TemptStick | .Gaze => MOVE | LOOK,
+        .Graze => MOVE | LOOK | LEAP,
+        .Watch => LOOK,
+        .Follow => 0,
+    }
+}
+
+fn goals_of(breed: Breed) -> Vec<Goal> {
+    match breed {
+        .Cow => [
+            Goal { aim: .Float, rank: 0 }, Goal { aim: .Panic, rank: 1, pace: 2.0 }, Goal { aim: .Breed, rank: 2, pace: 1.0 }
+            Goal { aim: .Tempt, rank: 3, pace: 1.25 }, Goal { aim: .Follow, rank: 4, pace: 1.25 }, Goal { aim: .Stroll, rank: 5, pace: 1.0 }
+            Goal { aim: .Watch, rank: 6 }, Goal { aim: .Gaze, rank: 7 }
+        ],
+        .Pig => [
+            Goal { aim: .Float, rank: 0 }, Goal { aim: .Panic, rank: 1, pace: 1.25 }, Goal { aim: .Breed, rank: 3, pace: 1.0 }
+            Goal { aim: .TemptStick, rank: 4, pace: 1.2 }, Goal { aim: .Tempt, rank: 4, pace: 1.2 }, Goal { aim: .Follow, rank: 5, pace: 1.1 }
+            Goal { aim: .Stroll, rank: 6, pace: 1.0 }, Goal { aim: .Watch, rank: 7 }, Goal { aim: .Gaze, rank: 8 }
+        ],
+        .Sheep => [
+            Goal { aim: .Float, rank: 0 }, Goal { aim: .Panic, rank: 1, pace: 1.25 }, Goal { aim: .Breed, rank: 2, pace: 1.0 }
+            Goal { aim: .Tempt, rank: 3, pace: 1.1 }, Goal { aim: .Follow, rank: 4, pace: 1.1 }, Goal { aim: .Graze, rank: 5 }
+            Goal { aim: .Stroll, rank: 6, pace: 1.0 }, Goal { aim: .Watch, rank: 7 }, Goal { aim: .Gaze, rank: 8 }
+        ],
+        .Chicken => [
+            Goal { aim: .Float, rank: 0 }, Goal { aim: .Panic, rank: 1, pace: 1.4 }, Goal { aim: .Breed, rank: 2, pace: 1.0 }
+            Goal { aim: .Tempt, rank: 3, pace: 1.0 }, Goal { aim: .Follow, rank: 4, pace: 1.1 }, Goal { aim: .Stroll, rank: 5, pace: 1.0 }
+            Goal { aim: .Watch, rank: 6 }, Goal { aim: .Gaze, rank: 7 }
+        ],
+    }
+}
+
+fn World.think(mut w: World, mut e: Entity) {
+    e.life.idle += 1
+    if (e.ticks + e.id) % 2 != 0 && e.ticks > 1 { w.pursue(mut e, false) } else {
+        w.decide(mut e)
+        w.pursue(mut e, true)
+    }
+    w.navigate(mut e)
+    if e.is(.Sheep) { for goal in e.life.goals { if goal.aim == .Graze { e.life.grazing = goal.time } } }
+    if e.life.age != 0 { e.life.love = 0 }
+    w.steer(mut e)
+    e.turn_head()
+    e.life.jumping = e.life.drive.jump
+    e.life.drive.jump = false
+}
+
+fn World.pursue(mut w: World, mut e: Entity, all: bool) {
+    for i in 0..e.life.goals.len() {
+        let aim = e.life.goals[i].aim
+        if e.life.goals[i].running && (all || aim == .Float || aim == .Gaze) { w.tick_goal(mut e, i) }
+    }
+}
+
+fn World.decide(mut w: World, mut e: Entity) {
+    for i in 0..e.life.goals.len() { if e.life.goals[i].running && !w.goes_on(mut e, i) { e.stop_goal(i) } }
+    for f in 0..4u64 {
+        let i = e.life.locks[f]
+        if i >= 0 && !e.life.goals[i.to_u64()].running { e.life.locks[f] = -1 }
+    }
+    for i in 0..e.life.goals.len() {
+        let goal = e.life.goals[i]
+        let flags = goal.aim.flags()
+        if goal.running || !e.can_take(goal.rank, flags) || !w.wants(mut e, i) { continue }
+        for f in 0..4u64 {
+            if flags & (1u32 << f.to_u32()) == 0 { continue }
+            if e.life.locks[f] >= 0 { e.stop_goal(e.life.locks[f].to_u64()) }
+            e.life.locks[f] = i.to_i32()
+        }
+        e.life.goals[i].running = true
+        w.start_goal(mut e, i)
+    }
+}
+
+fn Entity.can_take(e: Entity, rank: i32, flags: u32) -> bool {
+    for f in 0..4u64 {
+        if flags & (1u32 << f.to_u32()) != 0 && e.life.locks[f] >= 0 && e.life.goals[e.life.locks[f].to_u64()].rank <= rank { return false }
+    }
+    true
+}
+
+fn Entity.is_panicking(e: Entity) -> bool {
+    for goal in e.life.goals { if goal.aim == .Panic && goal.running { return true } }
+    false
+}
+
+fn World.index_of(w: World, id: i32) -> Option<u64> {
+    if id < 0 { return .None }
+    let i = w.bodies.places.lookup(id) ?? return .None
+    if w.bodies.all[i].gone { .None } else { .Some(i) }
+}
+
+fn squared(a: minecraft.phys.Vec3, b: minecraft.phys.Vec3) -> f64 { a.minus(b).length_squared() }
+
+fn Someone.eye(s: Someone) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { y: s.at.y + s.eyes.to_f64(), ..s.at } }
+
+fn Entity.eye(e: Entity) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { y: e.at.y + e.eyes().to_f64(), ..e.at } }
+
+fn World.sees_player(w: World, e: Entity, range: f64, straight: bool) -> bool {
+    let .Some(near) = w.bodies.near else { return false }
+    if near.dead { return false }
+    let far = (range * if near.sneaks { 0.8 } else { 1.0 }).max(2.0)
+    if squared(e.at, near.at) > far * far { return false }
+    if !straight { return true }
+    let from = e.eye()
+    let to = near.eye()
+    if squared(to, from).sqrt() > 128.0 { return false }
+    minecraft.collision.clip(w, w.level.terrain.generator.states, w.shapes, e.viewer(), from, to, .Collider, .Ignored).missed
+}
+
+fn World.lures(w: World, e: Entity, aim: Aim) -> bool {
+    let .Some(near) = w.bodies.near else { return false }
+    for item in near.hands {
+        if item == minecraft.items.NONE.item { continue }
+        if if aim == .TemptStick { w.items.name(item) == "carrot_on_a_stick" } else { w.is_food(e, item) } { return true }
+    }
+    false
+}
+
+fn World.is_afloat(e: Entity) -> bool { e.water > e.shallows() || e.in_lava() }
+
+fn World.wants(mut w: World, mut e: Entity, i: u64) -> bool {
+    match e.life.goals[i].aim {
+        .Float => World.is_afloat(e),
+        .Panic => w.wants_to_flee(mut e, i),
+        .Breed => {
+            if e.life.love <= 0 { return false }
+            e.life.goals[i].who = w.partner_of(e)
+            e.life.goals[i].who >= 0
+        },
+        .Tempt | .TemptStick => {
+            if e.life.goals[i].time > 0 {
+                e.life.goals[i].time -= 1
+                return false
+            }
+            w.lures(e, e.life.goals[i].aim) && w.sees_player(e, 10.0, false)
+        },
+        .Follow => {
+            if e.life.age >= 0 { return false }
+            let best = NOBODY
+            let least = std.f64.MAX
+            for j in w.bodies_in(e.box().inflate(8.0, 4.0, 8.0)) {
+                if !w.is_kin(e, j) || w.bodies.all[j].life.age < 0 { continue }
+                let far = squared(e.at, w.bodies.all[j].at)
+                if !(far > least) {
+                    least = far
+                    best = w.bodies.all[j].id
+                }
+            }
+            if best == NOBODY || least < 9.0 { return false }
+            e.life.goals[i].who = best
+            true
+        },
+        .Graze => {
+            if e.random.next_int_bounded(if e.is_baby() { 25 } else { 500 }) != 0 { return false }
+            let p = w.spot(e)
+            w.herds.edible.contains(w.get(p)) || w.short_name(w.get(p.below())) == "grass_block"
+        },
+        .Stroll => {
+            if e.life.idle >= 100 || e.random.next_int_bounded(60) != 0 { return false }
+            let wet = e.water > 0.0
+            let spot: Option<minecraft.phys.Vec3> = .None
+            if wet { spot = w.dry_spot(mut e, 15, 7) } else if e.random.next_float() >= 0.001 {
+                spot = w.dry_spot(mut e, 10, 7)
+            } else {
+                spot = w.any_spot(mut e, 10, 7)
+            }
+            if wet && spot is .None { spot = w.any_spot(mut e, 10, 7) }
+            e.life.goals[i].spot = spot ?? return false
+            true
+        },
+        .Watch => e.random.next_float() < 0.02 && w.sees_player(e, 6.0, true),
+        .Gaze => e.random.next_float() < 0.02,
+    }
+}
+
+fn World.goes_on(mut w: World, mut e: Entity, i: u64) -> bool {
+    let goal = e.life.goals[i]
+    match goal.aim {
+        .Float | .Tempt | .TemptStick => w.wants(mut e, i),
+        .Panic | .Stroll => e.is_routed(),
+        .Breed => {
+            let j = w.index_of(goal.who) ?? return false
+            w.bodies.all[j].is_alive() && w.bodies.all[j].life.love > 0 && goal.time < 60 && !w.bodies.all[j].is_panicking()
+        },
+        .Follow => {
+            if e.life.age >= 0 { return false }
+            let j = w.index_of(goal.who) ?? return false
+            if !w.bodies.all[j].is_alive() { return false }
+            let far = squared(e.at, w.bodies.all[j].at)
+            !(far < 9.0) && !(far > 256.0)
+        },
+        .Graze => goal.time > 0,
+        .Watch => {
+            let .Some(near) = w.bodies.near else { return false }
+            !near.dead && !(squared(e.at, near.at) > 36.0) && goal.time > 0
+        },
+        .Gaze => goal.time >= 0,
+    }
+}
+
+fn World.start_goal(w: World, mut e: Entity, i: u64) {
+    let goal = e.life.goals[i]
+    match goal.aim {
+        .Panic | .Stroll => { let _ = w.go_to(mut e, goal.spot, goal.pace) },
+        .Follow => { e.life.goals[i].time = 0 },
+        .Graze => {
+            e.life.goals[i].time = 20
+            e.halt()
+        },
+        .Watch => { e.life.goals[i].time = (40 + e.random.next_int_bounded(40) + 1) / 2 },
+        .Gaze => {
+            let turn = 6.283185307179586 * e.random.next_double()
+            e.life.goals[i].spot = minecraft.phys.Vec3 { x: minecraft.libm.cos(turn), y: 0.0, z: minecraft.libm.sin(turn) }
+            e.life.goals[i].time = 20 + e.random.next_int_bounded(20)
+        },
+        _ => (),
+    }
+}
+
+fn Entity.stop_goal(mut e: Entity, i: u64) {
+    if !e.life.goals[i].running { return }
+    e.life.goals[i].running = false
+    match e.life.goals[i].aim {
+        .Breed => {
+            e.life.goals[i].who = NOBODY
+            e.life.goals[i].time = 0
+        },
+        .Tempt | .TemptStick => {
+            e.halt()
+            e.life.goals[i].time = 50
+        },
+        .Follow => { e.life.goals[i].who = NOBODY },
+        .Graze => { e.life.goals[i].time = 0 },
+        .Stroll => e.halt(),
+        _ => (),
+    }
+}
+
+fn World.tick_goal(mut w: World, mut e: Entity, i: u64) {
+    let goal = e.life.goals[i]
+    match goal.aim {
+        .Float => if e.random.next_float() < 0.8 { e.life.drive.jump = true },
+        .Panic | .Stroll => (),
+        .Breed => {
+            let j = w.index_of(goal.who) ?? return
+            let at = w.bodies.all[j].at
+            e.look_at(w.bodies.all[j].eye())
+            let _ = w.go_toward(mut e, at, goal.pace)
+            e.life.goals[i].time += 1
+            if goal.time + 1 >= 30 && squared(e.at, at) < 9.0 { w.breed(mut e, j) }
+        },
+        .Tempt | .TemptStick => {
+            let .Some(near) = w.bodies.near else { return }
+            e.look_at(near.eye(), 95.0)
+            if squared(e.at, near.at) < 2.5 * 2.5 { e.halt() } else { let _ = w.go_toward(mut e, near.at, goal.pace) }
+        },
+        .Follow => {
+            e.life.goals[i].time -= 1
+            if goal.time - 1 > 0 { return }
+            e.life.goals[i].time = 5
+            let j = w.index_of(goal.who) ?? return
+            let _ = w.go_toward(mut e, w.bodies.all[j].at, goal.pace)
+        },
+        .Graze => {
+            e.life.goals[i].time = std.num.max(0, goal.time - 1)
+            if e.life.goals[i].time == 2 { w.graze(mut e) }
+        },
+        .Watch => {
+            let .Some(near) = w.bodies.near else { return }
+            if near.dead { return }
+            e.look_at(near.eye())
+            e.life.goals[i].time -= 1
+        },
+        .Gaze => {
+            e.life.goals[i].time -= 1
+            e.look_at(e.eye().add(goal.spot))
+        },
+    }
+}
+
+fn World.wants_to_flee(w: World, mut e: Entity, i: u64) -> bool {
+    if !e.fear(w.time) { return false }
+    if e.burns() {
+        if w.water_near(e) is .Some(p) {
+            e.life.goals[i].spot = minecraft.phys.Vec3 { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64() }
+            return true
+        }
+    }
+    e.life.goals[i].spot = w.any_spot(mut e, 5, 4) ?? return false
+    true
+}
+
+fn World.water_near(w: World, e: Entity) -> Option<minecraft.pos.Pos> {
+    let p = w.spot(e)
+    let shape = w.shapes.collision(w.get(p), e.at.block(), minecraft.shapes.Viewer.nobody())
+    if shape.shape != minecraft.shapes.EMPTY { return .None }
+    for depth in 0..=11i32 {
+        let wide = std.num.min(5, depth)
+        for x in -wide..=wide {
+            let tall = std.num.min(1, depth - x.abs())
+            for y in -tall..=tall {
+                let z = depth - x.abs() - y.abs()
+                if z > 5 { continue }
+                for q in [p.offset(x, y, z), p.offset(x, y, -z)] { if w.is_water(w.fluid(q)) { return .Some(q) } }
+            }
+        }
+    }
+    .None
+}
+
+fn World.worth(w: World, p: minecraft.pos.Pos) -> f32 {
+    if w.short_name(w.get(p.below())) == "grass_block" { return 10.0 }
+    let v = w.light_here(p).to_f32() / 15.0
+    v / (4.0 - 3.0 * v) - 0.5
+}
+
+fn World.guess(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.pos.Pos> {
+    let x = e.random.next_int_bounded(2 * wide + 1) - wide
+    let y = e.random.next_int_bounded(2 * tall + 1) - tall
+    let z = e.random.next_int_bounded(2 * wide + 1) - wide
+    let b = minecraft.phys.Vec3 { x: x.to_f64() + e.at.x, y: y.to_f64() + e.at.y, z: z.to_f64() + e.at.z }.block()
+    let p = minecraft.pos.at(b.x, b.y, b.z)
+    if !w.level.inside(p.y) || !w.level.terrain.generator.states.solid_render(w.get(p.below())) { .None } else { .Some(p) }
+}
+
+fn World.is_free_of_toll(w: World, e: Entity, p: minecraft.pos.Pos) -> bool {
+    let .Mob(mob) = e.kind else { return false }
+    mob.toll(w.ground_of(p.x, p.y, p.z)) == 0.0
+}
+
+fn center_of(best: Option<minecraft.pos.Pos>) -> Option<minecraft.phys.Vec3> {
+    let .Some(p) = best else { return .None }
+    .Some(minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64(), z: p.z.to_f64() + 0.5 })
+}
+
+fn World.any_spot(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
+    let best: Option<minecraft.pos.Pos> = .None
+    let most = -std.f32.INFINITY
+    for _ in 0..10u64 {
+        let .Some(p) = w.guess(mut e, wide, tall) else { continue }
+        if !w.is_free_of_toll(e, p) || !(w.worth(p) > most) { continue }
+        most = w.worth(p)
+        best = .Some(p)
+    }
+    center_of(best)
+}
+
+fn World.dry_spot(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
+    let best: Option<minecraft.pos.Pos> = .None
+    let most = -std.f32.INFINITY
+    for _ in 0..10u64 {
+        let .Some(p) = w.guess(mut e, wide, tall) else { continue }
+        if w.states_solid(p) {
+            p = p.above()
+            while p.y <= w.top() && w.states_solid(p) { p = p.above() }
+        }
+        if w.is_water(w.fluid(p)) || !w.is_free_of_toll(e, p) || !(w.worth(p) > most) { continue }
+        most = w.worth(p)
+        best = .Some(p)
+    }
+    center_of(best)
+}

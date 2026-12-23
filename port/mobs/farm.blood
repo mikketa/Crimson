@@ -1,0 +1,174 @@
+// The animals of a farm: what they eat, how they breed and grow, sheep that graze and are shorn, chickens that flap and lay.
+// Port of Animal, Cow, Pig, Sheep, Chicken and DyeColor.getMixedColor. `Life.looks` is the color of a sheep, or the variant of the others.
+// Not ported: milk, saddles and riding, chicken jockeys, scores and advancements, the player who caused love.
+namespace minecraft.living
+
+const COLORS: [str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+]
+const MIXES: [str; 9] = [
+    "cyan_dye", "gray_dye", "light_blue_dye_from_blue_white_dye", "light_gray_dye_from_gray_white_dye", "lime_dye", "magenta_dye_from_purple_and_pink",
+    "orange_dye_from_red_yellow", "pink_dye_from_red_white_dye", "purple_dye",
+]
+const FARM: [str; 4] = ["cow", "pig", "sheep", "chicken"]
+
+fn Breed.index(b: Breed) -> u64 {
+    match b {
+        .Cow => 0,
+        .Pig => 1,
+        .Sheep => 2,
+        .Chicken => 3,
+    }
+}
+
+pub struct Herds {
+    passable: Vec<bool>
+    grounds: Vec<i32>
+    edible: minecraft.block_tags.BlockSet
+    foods: Vec<Vec<u32>>
+    mixes: Map<(u64, u64), u64>
+    spoils: Vec<Spoils>
+    spoils_of: Map<str, u64>
+    turned: bool = false
+    out: i32 = -1
+}
+
+pub fn Herds.new(root: str, states: minecraft.block.States, mut items: minecraft.items.Items, seed: i64) -> Herds
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let tags = minecraft.block_tags.Tags.new(root)
+    let passable = passables_of(states)
+    let grounds = grounds_of(states, mut tags, passable)?
+    let h = Herds {
+        passable: move passable, grounds: move grounds, edible: tags.get(states, "edible_for_sheep")?
+        foods: [], mixes: Map.new(), spoils: [], spoils_of: Map.new()
+    }
+    for name in FARM {
+        let text = std.sys.Fs.read_text("$root/minecraft/tags/item/${name}_food.json")?
+        let values = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+        let foods: Vec<u32> = []
+        while values.next_elem()? is .Some(v) { foods.push(items.intern(v.as_str()?)) }
+        h.foods.push(move foods)
+        h.load_spoils(root, mut items, "entities/$name", seed)?
+    }
+    for name in MIXES {
+        let text = std.sys.Fs.read_text("$root/minecraft/recipe/$name.json")?
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let list = c.field("ingredients")?
+        let pair: Vec<u64> = []
+        while list.next_elem()? is .Some(v) { pair.push(dye_index(v.as_str()?)?) }
+        let made = dye_index(c.field("result")?.field("id")?.as_str()?)?
+        if pair.len() != 2 { fail minecraft.density_json.Unsupported { what: "a mix of ${pair.len()} dyes" } }
+        let _ = h.mixes.insert((pair[0], pair[1]), made)
+        let _ = h.mixes.insert((pair[1], pair[0]), made)
+    }
+    h.load_spoils(root, mut items, "gameplay/chicken_lay", seed)?
+    h.load_spoils(root, mut items, "shearing/sheep", seed)?
+    h
+}
+
+fn dye_index(id: str) -> u64 fails { std.NotFound } {
+    for i in 0..COLORS.len() { if id == "minecraft:${COLORS[i]}_dye" { return i } }
+    fail std.NotFound {}
+}
+
+fn World.is_food(w: World, e: Entity, item: u32) -> bool { if e.kind is .Mob(mob) { w.herds.foods[mob.breed.index()].contains(item) } else { false } }
+
+fn World.is_kin(w: World, e: Entity, i: u64) -> bool {
+    if e.kind is .Mob(own) && w.bodies.all[i].kind is .Mob(other) { own.breed == other.breed } else { false }
+}
+
+fn World.partner_of(w: World, e: Entity) -> i32 {
+    let best = NOBODY
+    let least = std.f64.MAX
+    for i in w.bodies_in(e.box().inflate(8.0, 8.0, 8.0)) {
+        if w.bodies.all[i].id == e.id || !w.is_kin(e, i) || !w.bodies.all[i].is_alive() { continue }
+        let far = squared(e.at, w.bodies.all[i].at)
+        if far > 64.0 || w.bodies.all[i].life.love <= 0 || w.bodies.all[i].is_panicking() || !(far < least) { continue }
+        least = far
+        best = w.bodies.all[i].id
+    }
+    best
+}
+
+fn World.breed(mut w: World, mut e: Entity, partner: u64) {
+    let .Mob(mob) = e.kind else { return }
+    let child = w.creature(mob.breed, e.at)
+    let other = w.bodies.all[partner].life.looks
+    child.life.looks = if mob.breed != .Sheep { if e.random.next_boolean() { e.life.looks } else { other } } else {
+        match w.herds.mixes.lookup((e.life.looks, other)) {
+            .Some(mixed) => mixed,
+            .None => if w.level.random.next_boolean() { e.life.looks } else { other },
+        }
+    }
+    w.set_age(mut child, BABY_AGE)
+    child.yaw = 0.0
+    child.pitch = 0.0
+    w.set_age(mut e, 6000)
+    e.life.love = 0
+    w.bodies.all[partner].life.age = 6000
+    w.bodies.all[partner].life.love = 0
+    w.leave_orb(e.random.next_int_bounded(7) + 1, e.at)
+    w.spawn(move child)
+}
+
+fn World.graze(mut w: World, mut e: Entity) {
+    let p = w.spot(e)
+    w.keep(e)
+    if w.herds.edible.contains(w.get(p)) {
+        let _ = w.destroy(p, false)
+    } else if w.short_name(w.get(p.below())) == "grass_block" {
+        let _ = w.set(p.below(), w.named("dirt"), 2)
+    } else { return }
+    w.hear(mut e)
+    e.life.sheared = false
+    if e.is_baby() { w.age_up(mut e, 60, false) }
+}
+
+pub fn World.feed(mut w: World, id: i32, item: u32) -> bool {
+    let i = w.index_of(id) ?? return false
+    let e = w.bodies.all[i].clone()
+    if !w.is_food(e, item) { return false }
+    if e.life.age == 0 && e.life.love <= 0 { e.life.love = 600 } else if e.is_baby() {
+        w.age_up(mut e, ((-e.life.age / 20).to_f32() * 0.1).to_i32(), true)
+    } else { return false }
+    if e.is(.Pig) { e.squeak() }
+    w.keep(e)
+    true
+}
+
+pub fn World.shear(mut w: World, id: i32) -> bool {
+    let i = w.index_of(id) ?? return false
+    let e = w.bodies.all[i].clone()
+    if !e.is(.Sheep) || e.life.sheared || e.is_baby() { return false }
+    for stack in w.spoils(e, "shearing/sheep") {
+        for _ in 0..stack.count {
+            w.leave(Haul { count: 1, ..stack }, minecraft.phys.Vec3 { y: e.at.y + 1.0, ..e.at })
+            let last = w.bodies.all.len() - 1
+            let x = ((e.random.next_float() - e.random.next_float()) * 0.1).to_f64()
+            let y = (e.random.next_float() * 0.05).to_f64()
+            let z = ((e.random.next_float() - e.random.next_float()) * 0.1).to_f64()
+            w.bodies.all[last].velocity = w.bodies.all[last].velocity.add(minecraft.phys.Vec3 { x: x, y: y, z: z })
+        }
+    }
+    e.life.sheared = true
+    w.keep(e)
+    true
+}
+
+fn World.flutter(mut w: World, mut e: Entity) {
+    e.life.flap_speed = e.life.flap_speed + (if e.on_ground { -1.0f32 } else { 4.0 }) * 0.3
+    e.life.flap_speed = minecraft.mth.clamp(e.life.flap_speed, 0.0, 1.0)
+    if !e.on_ground && e.life.flapping < 1.0 { e.life.flapping = 1.0 }
+    e.life.flapping = e.life.flapping * 0.9
+    if !e.on_ground && e.velocity.y < 0.0 { e.velocity.y = e.velocity.y * 0.6 }
+    e.life.flap = e.life.flap + e.life.flapping * 2.0
+    if !e.is_alive() || e.is_baby() { return }
+    e.life.egg_time -= 1
+    if e.life.egg_time > 0 { return }
+    let eggs = w.spoils(e, "gameplay/chicken_lay")
+    for egg in eggs { w.leave(egg, minecraft.phys.Vec3 { y: e.at.y + 0.0, ..e.at }) }
+    if !eggs.is_empty() { e.squeak() }
+    e.life.egg_time = e.random.next_int_bounded(6000) + 6000
+}

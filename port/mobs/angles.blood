@@ -1,0 +1,77 @@
+// Angles as the game turns them: Mth.atan2 with its table of 257 arcs, wrapping in degrees, and turning by a limited step.
+// The arcs come from Math.asin, which Java computes with FdLibm: `arc_sine` is that function for numbers from 0 to 1.
+namespace minecraft.living
+
+const DEGREES: f64 = 57.2957763671875
+const QUARTER: f64 = 0.7853981633974483
+const HALF_LOW: f64 = 6.123233995736766e-17
+
+fn arc_ratio(t: f64) -> f64 {
+    let p = t * (0.16666666666666666 + t * (-0.3255658186224009 + t * (0.20121253213486293 + t * (-0.04005553450067941 + t * (0.0007915349942898145 + t * 0.00003479331075960212)))))
+    p / (1.0 + t * (-2.403394911734414 + t * (2.0209457602335057 + t * (-0.6882839716054533 + t * 0.07703815055590194))))
+}
+
+fn arc_sine(x: f64) -> f64 {
+    if x >= 1.0 { return x * 1.5707963267948966 + x * HALF_LOW }
+    if x < 0.5 { return x + x * arc_ratio(x * x) }
+    let t = (1.0 - x) * 0.5
+    let s = t.sqrt()
+    let ratio = arc_ratio(t)
+    if x.to_bits() >> 32 >= 0x3FEF3333 { return 1.5707963267948966 - (2.0 * (s + s * ratio) - HALF_LOW) }
+    let w = std.f64.from_bits(s.to_bits() & 0xFFFFFFFF00000000)
+    let c = (t - w * w) / (s + w)
+    let p = 2.0 * s * ratio - (HALF_LOW - 2.0 * c)
+    QUARTER - (p - (QUARTER - 2.0 * w))
+}
+
+fn angle(d: f64) -> f32 { (d * DEGREES).to_f32() }
+
+pub fn wrapped(v: f32) -> f32 {
+    let d = v % 360.0
+    if d >= 180.0 { d = d - 360.0 }
+    if d < -180.0 { d = d + 360.0 }
+    d
+}
+
+fn turned_to(from: f32, to: f32, most: f32) -> f32 { from + minecraft.mth.clamp(wrapped(to - from), -most, most) }
+
+fn kept_near(base: f32, target: f32, most: f32) -> f32 { target - minecraft.mth.clamp(wrapped(target - base), -most, most) }
+
+fn spun(a: f32, b: f32, most: f32) -> f32 {
+    let diff = wrapped(b - a)
+    if diff > most { diff = most }
+    if diff < -most { diff = -most }
+    let out = a + diff
+    if out < 0.0 { out + 360.0 } else if out > 360.0 { out - 360.0 } else { out }
+}
+
+pub fn arc_tangent(y0: f64, x0: f64) -> f64 {
+    let d2 = x0 * x0 + y0 * y0
+    if d2.is_nan() { return std.f64.NAN }
+    let y = y0
+    let x = x0
+    let under = y < 0.0
+    if under { y = -y }
+    let behind = x < 0.0
+    if behind { x = -x }
+    let steep = y > x
+    if steep {
+        let v = x
+        x = y
+        y = v
+    }
+    let r = minecraft.mth.fast_inv_sqrt(d2)
+    x = x * r
+    y = y * r
+    let bias = std.f64.from_bits(4805340802404319232)
+    let high = bias + y
+    let index = high.to_bits() & 0xffffffff
+    let phi = arc_sine(index.to_f64() / 256.0)
+    let cos = minecraft.libm.cos(phi)
+    let sin = high - bias
+    let sd = y * cos - x * sin
+    let theta = phi + (6.0 + sd * sd) * sd * 0.16666666666666666
+    if steep { theta = 1.5707963267948966 - theta }
+    if behind { theta = 3.141592653589793 - theta }
+    if under { -theta } else { theta }
+}

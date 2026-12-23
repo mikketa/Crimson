@@ -1,6 +1,7 @@
 // Entities that aren't alive as Entity.save writes them, and what they are once read back. Port of the save parts of Entity, ItemEntity,
 // FallingBlockEntity, ExperienceOrb and PrimedTnt. The UUID and who threw or lit it are left out, since nothing here knows them.
 // A negative zero is written as zero. A falling block forgets where it started, and every motion above 10 blocks per tick stops, as in the game.
+// For a creature only this shared part is written, and it isn't read back yet.
 namespace minecraft.living
 
 fn number_in(c: minecraft.nbt.Compound, name: str, other: i32) -> i32 { if c.whole(name) is .Some(v) { v.to_i32() } else { other } }
@@ -53,6 +54,7 @@ pub fn World.body_tag(w: World, e: Entity) -> minecraft.nbt.Compound {
         .Heavy(_) => "falling_block",
         .Orb(_) => "experience_orb",
         .Charge(_) => "tnt",
+        .Mob(mob) => FARM[mob.breed.index()],
     }
     let c = minecraft.mob_save.single("id", minecraft.nbt.Tag.text("minecraft:$name"))
     c.put("Pos", minecraft.mob_save.doubles(e.at.x + 0.0, e.at.y + 0.0, e.at.z + 0.0))
@@ -92,6 +94,7 @@ pub fn World.body_tag(w: World, e: Entity) -> minecraft.nbt.Compound {
             c.put("block_state", w.level.terrain.generator.states.tag(w.named("tnt")))
             if charge.power != 4.0 { c.put("explosion_power", .Float(charge.power)) }
         },
+        .Mob(_) => (),
     }
     c
 }

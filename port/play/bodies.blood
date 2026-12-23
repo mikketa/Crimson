@@ -26,7 +26,7 @@ pub struct Orb { value: i32, count: i32 = 1, age: i32 = 0, health: i32 = 5, foll
 pub struct Charge { fuse: i32 = 80, power: f32 = 4.0, by_player: bool = false }
 
 @derive(Copy)
-pub enum Kind { Item(Item), Heavy(Heavy), Orb(Orb), Charge(Charge) }
+pub enum Kind { Item(Item), Heavy(Heavy), Orb(Orb), Charge(Charge), Mob(Mob) }
 
 @derive(Copy)
 struct Trip { from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, wanted: Option<minecraft.phys.Vec3> = .None }
@@ -58,6 +58,7 @@ pub struct Entity {
     ticks: i32 = 0
     fresh: bool = true
     gone: bool = false
+    life: Life = Life {}
     random: minecraft.random.RandomSource
 }
 
@@ -65,7 +66,7 @@ pub struct Entity {
 struct Section { x: i32, y: i32, z: i32 }
 
 @derive(Copy)
-pub struct Someone { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, eyes: f32, yaw: f32 = 0.0, pitch: f32 = 0.0 }
+pub struct Someone { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, eyes: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, hands: [u32; 2] = [0, 0], sneaks: bool = false, dead: bool = false }
 
 pub struct Bodies {
     awake: bool = false
@@ -77,7 +78,7 @@ pub struct Bodies {
 }
 
 @derive(Copy)
-enum Touch { None, Web, Snow, Honey, Bubbles, Fire { harm: f32 }, Cactus, Basin { snowy: bool }, Lava, Plate, Leaf, Spawn, Gap }
+enum Touch { None, Web, Snow, Honey, Bubbles, Fire { harm: f32 }, Campfire { harm: f32 }, Bush, Rose, Cactus, Basin { snowy: bool }, Lava, Plate, Leaf, Spawn, Gap }
 
 @derive(Copy)
 enum Deed { Freeze, Thaw, Ignite, Burn(f32), Kindle, Scald, PutOut, Drain { at: minecraft.pos.Pos, state: minecraft.block.State }, Melt(minecraft.pos.Pos) }
@@ -103,6 +104,10 @@ fn touches_of(s: minecraft.block.States) -> Vec<Touch> {
             "bubble_column" => .Bubbles,
             "fire" => .Fire { harm: 1.0 },
             "soul_fire" => .Fire { harm: 2.0 },
+            "campfire" => .Campfire { harm: 1.0 },
+            "soul_campfire" => .Campfire { harm: 2.0 },
+            "sweet_berry_bush" => .Bush,
+            "wither_rose" => .Rose,
             "cactus" => .Cactus,
             "water_cauldron" => .Basin { snowy: false },
             "powder_snow_cauldron" => .Basin { snowy: true },
@@ -121,6 +126,7 @@ pub fn Entity.size(e: Entity) -> (f32, f32) {
         .Item(_) => (0.25, 0.25),
         .Heavy(_) | .Charge(_) => (0.98, 0.98),
         .Orb(_) => (0.5, 0.5),
+        .Mob(mob) => mob.size(),
     }
 }
 
@@ -128,11 +134,18 @@ fn Entity.eyes(e: Entity) -> f32 {
     match e.kind {
         .Item(_) => 0.2125,
         .Charge(_) => 0.15,
+        .Mob(mob) => mob.eyes(),
         _ => e.size().1 * 0.85,
     }
 }
 
-fn Entity.gravity(e: Entity) -> f64 { if e.kind is .Orb(_) { 0.03 } else { 0.04 } }
+fn Entity.gravity(e: Entity) -> f64 {
+    match e.kind {
+        .Orb(_) => 0.03,
+        .Mob(_) => if e.velocity.y <= 0.0 && e.power_of(.SlowFalling).is_some() { 0.01 } else { 0.08 },
+        _ => 0.04,
+    }
+}
 
 fn Entity.box_at(e: Entity, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
     let (width, height) = e.size()
@@ -239,7 +252,7 @@ pub fn World.bodies_in(w: World, box: minecraft.phys.Aabb) -> Vec<u64> {
 
 pub fn World.is_obstructed(w: World, shape: minecraft.shapes.Placed) -> bool {
     for i in 0..w.bodies.all.len() {
-        if w.bodies.all[i].gone || !(w.bodies.all[i].kind is .Heavy(_) | .Charge(_)) { continue }
+        if w.bodies.all[i].gone || !(w.bodies.all[i].kind is .Heavy(_) | .Charge(_) | .Mob(_)) { continue }
         if w.shapes.meets(shape, w.bodies.all[i].box()) { return true }
     }
     false
@@ -260,6 +273,11 @@ pub fn World.tick_bodies(mut w: World) {
             .Heavy(heavy) => w.tick_heavy(mut e, heavy),
             .Orb(orb) => w.tick_orb(mut e, orb),
             .Charge(charge) => w.tick_charge(mut e, charge),
+            .Mob(_) => {
+                w.herds.out = e.id
+                w.tick_mob(mut e)
+                w.herds.out = -1
+            },
         }
         w.keep(e)
     }
@@ -459,7 +477,7 @@ fn World.bounce(w: World, mut e: Entity, under: minecraft.block.State, wall_x: b
     if e.stopped {
         let on = w.moves.at(under)
         let back = 0.0f64
-        if e.landed && !(-v.y <= e.gravity()) && on.flags & minecraft.movement.NO_BOUNCE == 0 { back = (on.bounce * 0.8).to_f64() }
+        if e.landed && !(-v.y <= e.gravity()) && on.flags & minecraft.movement.NO_BOUNCE == 0 { back = (if e.kind is .Mob(_) { on.bounce } else { on.bounce * 0.8 }).to_f64() }
         let lift = 0.0f64
         let drag = 1.0f64
         if back > 0.0 {
@@ -481,6 +499,8 @@ fn World.brush_blocks(mut w: World, mut e: Entity) {
     w.brush_again(mut e)
 }
 
+fn Entity.is_over(e: Entity) -> bool { e.gone || e.kind is .Mob(_) && e.life.health <= 0.0 }
+
 fn World.brush_again(mut w: World, mut e: Entity) {
     if e.gone || e.ghost { return }
     w.keep(e)
@@ -493,7 +513,7 @@ fn World.brush_again(mut w: World, mut e: Entity) {
     w.brush(mut e, mut deeds)
     deeds.flush()
     for deed in deeds.done {
-        if e.gone { break }
+        if e.is_over() { break }
         w.run_deed(mut e, deed)
     }
     let p = w.spot(e)
@@ -511,6 +531,8 @@ fn World.step_on(mut w: World, mut e: Entity) {
             let speed = e.velocity.y.abs()
             if speed < 0.1 { e.velocity = e.velocity.times(0.4 + speed * 0.2, 1.0, 0.4 + speed * 0.2) }
         },
+        "magma_block" => if e.kind is .Mob(_) { let _ = w.strike(mut e, Blow { cause: .HotFloor, amount: 1.0 }) },
+        "turtle_egg" => if e.kind is .Mob(_) { w.squash_egg(state, p, 100) },
         "redstone_ore" | "deepslate_redstone_ore" => w.kindle(state, p),
         "sculk_sensor" | "calibrated_sculk_sensor" => w.missing(state),
         _ => (),
@@ -546,7 +568,7 @@ fn World.brush_along(
     let far = to.minus(from).length_squared() > 0.9999900000002526 * 0.9999900000002526
     let last: i32 = 0
     for step in minecraft.phys.swept(from, to, box) {
-        if e.gone || step.iteration >= limit { break }
+        if e.is_over() || step.iteration >= limit { break }
         last = step.iteration
         let p = minecraft.pos.at(step.pos.x, step.pos.y, step.pos.z)
         let state = w.get(p)
@@ -634,7 +656,10 @@ fn Entity.catch_fire(mut e: Entity, ticks: i32) {
 fn World.run_deed(mut w: World, mut e: Entity, deed: Deed) {
     let proof = w.fireproof(e)
     match deed {
-        .Freeze => { e.frozen = std.num.min(FROZEN, e.frozen + 1) },
+        .Freeze => {
+            e.life.in_snow = true
+            e.frozen = std.num.min(FROZEN, e.frozen + 1)
+        },
         .Thaw => { e.frozen = 0 },
         .Ignite => if !proof {
             if e.fire < 0 { e.fire += 1 }
@@ -670,8 +695,9 @@ fn World.touch(mut w: World, mut e: Entity, mut deeds: Deeds, touch: Touch, stat
         .None => (),
         .Web => e.hold(0.25, 0.05f32.to_f64()),
         .Snow => {
-            e.hold(0.9f32.to_f64(), 1.5)
-            if (e.velocity.x != 0.0 || e.velocity.z != 0.0) && w.level.random.next_boolean() {
+            let held = !(e.kind is .Mob(_)) || w.block_of(w.get(w.spot(e))) == w.block_of(state)
+            if held { e.hold(0.9f32.to_f64(), 1.5) }
+            if held && (e.velocity.x != 0.0 || e.velocity.z != 0.0) && w.level.random.next_boolean() {
                 for _ in 0..2u64 { let _ = w.level.random.next_float() }
             }
             deeds.first.push(.Melt(p))
@@ -685,6 +711,15 @@ fn World.touch(mut w: World, mut e: Entity, mut deeds: Deeds, touch: Touch, stat
             deeds.ignite = true
             deeds.burns.push(.Burn(harm))
         },
+        .Campfire { harm } => if e.kind is .Mob(_) && w.on(state, "lit") { let _ = w.strike(mut e, Blow { cause: .Campfire, amount: harm }) },
+        .Bush => if e.kind is .Mob(_) {
+            e.hold(0.8f32.to_f64(), 0.75)
+            let by = e.before.minus(e.at)
+            let least = 0.003f32.to_f64()
+            if w.is(state, "age", "0") || !(by.flat_squared() > 0.0) || by.x.abs() < least && by.z.abs() < least { return }
+            let _ = w.strike(mut e, Blow { cause: .BerryBush, amount: 1.0 })
+        },
+        .Rose => if e.kind is .Mob(_) && w.weather.difficulty != 0 { e.enchant(.Wither, 0, 40) },
         .Cactus => { let _ = w.hurt(mut e, .Other, 1.0) },
         .Basin { .. } => {
             deeds.first.push(.Drain { at: p, state: state })
@@ -723,17 +758,17 @@ fn World.slide(mut w: World, mut e: Entity, p: minecraft.pos.Pos) {
     let slow = if falling < -0.13 { -0.05 / falling } else { 1.0 }
     e.velocity = minecraft.phys.Vec3 { x: e.velocity.x * slow, y: (-0.05 - 0.08) * drag, z: e.velocity.z * slow }
     e.fall_distance = 0.0
-    if e.kind is .Charge(_) { for _ in 0..2u64 { let _ = w.roll(5) } }
+    if e.kind is .Charge(_) | .Mob(_) { for _ in 0..2u64 { let _ = w.roll(5) } }
 }
 
 fn World.plate_signal(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> i32 {
     let name = w.short_name(state)
-    if name == "stone_pressure_plate" || name == "polished_blackstone_pressure_plate" { return 0 }
     let x = p.x.to_f64()
     let z = p.z.to_f64()
-    let count = w.bodies_in(minecraft.phys.Aabb {
+    let count: i32 = 0
+    for i in w.bodies_in(minecraft.phys.Aabb {
         x0: x + 0.0625, y0: p.y.to_f64(), z0: z + 0.0625, x1: x + 0.9375, y1: p.y.to_f64() + 0.25, z1: z + 0.9375
-    }).len().to_i32()
+    }) { if !(name == "stone_pressure_plate" || name == "polished_blackstone_pressure_plate") || w.bodies.all[i].mob().is_some() { count += 1 } }
     let most: i32 = match name {
         "light_weighted_pressure_plate" => 15,
         "heavy_weighted_pressure_plate" => 150,
@@ -810,6 +845,14 @@ fn World.squeeze_out(w: World, mut e: Entity) {
 pub fn World.hurt(mut w: World, mut e: Entity, harm: Harm, amount: f32) -> bool {
     if e.gone || harm == .Fire && w.fireproof(e) { return false }
     match e.kind {
+        .Mob(_) => {
+            let cause: Cause = match harm {
+                .Fire => .InFire,
+                .Blast => .Blast,
+                .Other => .Cactus,
+            }
+            w.strike(mut e, Blow { cause: cause, amount: amount })
+        },
         .Item(item) => {
             if harm == .Blast && w.items.name(item.stack.item) == "nether_star" { return false }
             let health = (item.health.to_f32() - amount).to_i32()

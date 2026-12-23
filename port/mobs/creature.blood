@@ -1,0 +1,228 @@
+// The tick of a creature, in the order of the game's server: Entity, LivingEntity, Mob, AgeableMob, Animal, then its own kind.
+// It breathes, burns, freezes, thinks, moves, pushes and grows. Port of their `tick`, `baseTick` and `aiStep`, and of Mob.checkDespawn for animals.
+// Not ported: riders, leashes, equipment, name tags, the golden dandelion that stops age, monsters.
+namespace minecraft.living
+
+pub fn World.tick_mob(mut w: World, mut e: Entity) {
+    if w.bodies.near is .Some(near) && near.at.minus(e.at).length_squared() < 1024.0 { e.life.idle = 0 }
+    w.live(mut e)
+    if e.is_alive() {
+        e.life.voice += 1
+        if e.random.next_int_bounded(1000) < e.life.voice - 1 {
+            e.life.voice = -120
+            e.squeak()
+        }
+    }
+    if !e.gone { w.act_out(mut e) }
+    e.turn_body()
+}
+
+fn World.live(mut w: World, mut e: Entity) {
+    e.life.was_in_snow = e.life.in_snow
+    e.life.in_snow = false
+    w.wet_body(mut e)
+    if e.fire > 0 {
+        if e.fire % 20 == 0 && !e.in_lava() { let _ = w.strike(mut e, Blow { cause: .OnFire, amount: 1.0 }) }
+        e.fire -= 1
+    }
+    if e.in_lava() { e.fall_distance = e.fall_distance * 0.5 }
+    if e.at.y < (w.level.terrain.generator.world_min_y - 64).to_f64() { let _ = w.strike(mut e, Blow { cause: .Void, amount: 4.0 }) }
+    e.fresh = false
+    if e.is_alive() {
+        if w.is_walled(e) { let _ = w.strike(mut e, Blow { cause: .InWall, amount: 1.0 }) }
+        w.breathe(mut e)
+    }
+    if e.life.hurt_time > 0 { e.life.hurt_time -= 1 }
+    if e.life.shield > 0 { e.life.shield -= 1 }
+    if e.is_dying() {
+        e.life.death_time += 1
+        if e.life.death_time >= 20 { e.gone = true }
+    }
+    if e.life.by_player > 0 { e.life.by_player -= 1 }
+    if e.life.attacker != NOBODY && (e.ticks - e.life.attacked_at > 100 || !w.lives(e, e.life.attacker)) {
+        e.life.attacker = NOBODY
+        e.life.attacked_at = e.ticks
+    }
+    w.tick_effects(mut e)
+}
+
+fn World.lives(w: World, e: Entity, id: i32) -> bool {
+    if id == PLAYER { return true }
+    if id == e.id { return e.is_alive() }
+    for other in w.bodies.all { if other.id == id { return other.is_alive() } }
+    false
+}
+
+fn World.breathe(mut w: World, mut e: Entity) {
+    let eye = minecraft.phys.Vec3 { y: e.at.y + e.eyes().to_f64(), ..e.at }.block()
+    let under = e.eyes_wet && w.short_name(w.get(minecraft.pos.at(eye.x, eye.y, eye.z))) != "bubble_column"
+    if !under || e.power_of(.WaterBreathing).is_some() {
+        e.life.air = std.num.min(e.life.air + 4, BREATH)
+        return
+    }
+    e.life.air -= 1
+    if e.life.air > -20 { return }
+    e.life.air = 0
+    let _ = w.strike(mut e, Blow { cause: .Drown, amount: 2.0 })
+}
+
+fn World.is_walled(w: World, e: Entity) -> bool {
+    let half = (e.size().0 * 0.8).to_f64() / 2.0
+    let y = e.at.y + e.eyes().to_f64()
+    let box = minecraft.phys.Aabb { x0: e.at.x - half, y0: y - 1.0e-6 / 2.0, z0: e.at.z - half, x1: e.at.x + half, y1: y + 1.0e-6 / 2.0, z1: e.at.z + half }
+    let a = minecraft.phys.Vec3 { x: box.x0, y: box.y0, z: box.z0 }.block()
+    let b = minecraft.phys.Vec3 { x: box.x1, y: box.y1, z: box.z1 }.block()
+    for z in a.z..=b.z {
+        for y in a.y..=b.y {
+            for x in a.x..=b.x {
+                let state = w.get(minecraft.pos.at(x, y, z))
+                if state.is_air() || !w.moves.has(state, minecraft.movement.SUFFOCATES) { continue }
+                if w.shapes.meets(w.shapes.collision(state, minecraft.phys.Pos { x: x, y: y, z: z }, minecraft.shapes.Viewer.nobody()), box) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn World.act_out(mut w: World, mut e: Entity) {
+    if e.life.jump_delay > 0 { e.life.jump_delay -= 1 }
+    if e.velocity.x.abs() < 0.003 { e.velocity.x = 0.0 }
+    if e.velocity.z.abs() < 0.003 { e.velocity.z = 0.0 }
+    if e.velocity.y.abs() < 0.003 { e.velocity.y = 0.0 }
+    e.life.push_x = e.life.push_x * 0.98
+    e.life.push_z = e.life.push_z * 0.98
+    if e.is_dying() {
+        e.life.jumping = false
+        e.life.push_x = 0.0
+        e.life.push_z = 0.0
+    } else { w.think(mut e) }
+    w.jump(mut e)
+    if e.power_of(.SlowFalling).is_some() || e.power_of(.Levitation).is_some() { e.fall_distance = 0.0 }
+    w.travel(mut e)
+    w.brush_blocks(mut e)
+    w.hear(mut e)
+    if !e.life.in_snow { e.frozen = std.num.max(0, e.frozen - 2) }
+    e.life.chill = 0.0
+    if e.frozen > 0 && !w.footing(e, 0.2).is_air() {
+        e.life.chill = (-0.05f32 * (std.num.min(e.frozen, FROZEN).to_f32() / FROZEN.to_f32())).to_f64()
+    }
+    if e.ticks % 40 == 0 && e.frozen >= FROZEN { let _ = w.strike(mut e, Blow { cause: .Freeze, amount: 1.0 }) }
+    w.push_others(mut e)
+    w.grow_up(mut e)
+    if e.life.age != 0 { e.life.love = 0 }
+    if e.life.love > 0 {
+        e.life.love -= 1
+        if e.life.love % 10 == 0 {
+            for _ in 0..3u64 { let _ = e.random.next_gaussian() }
+            for _ in 0..3u64 { let _ = e.random.next_double() }
+        }
+    }
+    if e.is(.Chicken) { w.flutter(mut e) }
+}
+
+fn World.grow_up(w: World, mut e: Entity) {
+    if e.life.age_timer > 0 {
+        if e.life.age_timer % 4 == 0 { for _ in 0..3u64 { let _ = e.random.next_double() } }
+        e.life.age_timer -= 1
+    }
+    if !e.is_alive() { return }
+    if e.life.age < 0 { w.set_age(mut e, e.life.age + 1) } else if e.life.age > 0 { w.set_age(mut e, e.life.age - 1) }
+}
+
+pub fn World.set_age(w: World, mut e: Entity, age: i32) {
+    let .Mob(mob) = e.kind else { return }
+    e.life.age = age
+    if mob.baby == (age < 0) { return }
+    let old = mob.size()
+    let grown = Mob { baby: age < 0, ..mob }
+    e.kind = .Mob(grown)
+    if age >= 0 && !e.fresh { w.make_room(mut e, old, grown.size()) }
+}
+
+pub fn World.age_up(w: World, mut e: Entity, seconds: i32, forced: bool) {
+    let next = std.num.min(e.life.age + seconds * 20, 0)
+    let gained = next - e.life.age
+    w.set_age(mut e, next)
+    if forced {
+        e.life.forced_age += gained
+        if e.life.age_timer == 0 { e.life.age_timer = 40 }
+    }
+    if e.life.age == 0 { w.set_age(mut e, e.life.forced_age) }
+}
+
+fn World.make_room(w: World, mut e: Entity, old: (f32, f32), new: (f32, f32)) {
+    let center = minecraft.phys.Vec3 { y: e.at.y + old.1.to_f64() / 2.0, ..e.at }
+    let wide = minecraft.mth.max(0.0, new.0 - old.0).to_f64() + 1.0e-6
+    let tall = minecraft.mth.max(0.0, new.1 - old.1).to_f64() + 1.0e-6
+    if w.free_spot(e, center, wide, tall, new.0.to_f64(), new.1.to_f64()) is .Some(at) {
+        e.at = minecraft.phys.Vec3 { y: at.y + (-new.1).to_f64() / 2.0, ..at }
+        return
+    }
+    if !(new.0 > old.0 && new.1 > old.1) { return }
+    if w.free_spot(e, center, wide, 1.0e-6, new.0.to_f64(), old.1.to_f64()) is .Some(at) {
+        e.at = minecraft.phys.Vec3 { y: at.y + ((-old.1).to_f64() / 2.0 + 1.0e-6), ..at }
+    }
+}
+
+fn cuts(low: f64, high: f64, walls: Vec<(f64, f64)>) -> Vec<f64> {
+    let out = [low, high].to_vec()
+    for wall in walls {
+        for v in [wall.0, wall.1] { if v > low && v < high { out.push(v) } }
+    }
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 && out[j - 1] > out[j] {
+            let v = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = v
+            j -= 1
+        }
+    }
+    let kept: Vec<f64> = []
+    for v in out { if kept.is_empty() || v - kept[kept.len() - 1] > 1.0e-7 { kept.push(v) } }
+    kept
+}
+
+fn within(v: f64, low: f64, high: f64) -> f64 { if v < low { low } else { v.min(high) } }
+
+fn World.free_spot(w: World, e: Entity, center: minecraft.phys.Vec3, wide: f64, tall: f64, x_size: f64, y_size: f64) -> Option<minecraft.phys.Vec3> {
+    let allowed = minecraft.phys.Aabb {
+        x0: center.x - wide / 2.0, y0: center.y - tall / 2.0, z0: center.z - wide / 2.0
+        x1: center.x + wide / 2.0, y1: center.y + tall / 2.0, z1: center.z + wide / 2.0
+    }
+    let walls: Vec<minecraft.phys.Aabb> = []
+    let xs: Vec<(f64, f64)> = []
+    let ys: Vec<(f64, f64)> = []
+    let zs: Vec<(f64, f64)> = []
+    for shape in minecraft.collision.touched(w, w.shapes, e.viewer(), allowed.inflate(x_size, y_size, x_size)) {
+        for b in w.shapes.boxes(shape) {
+            let wall = b.inflate(x_size / 2.0, y_size / 2.0, x_size / 2.0)
+            walls.push(wall)
+            xs.push((wall.x0, wall.x1))
+            ys.push((wall.y0, wall.y1))
+            zs.push((wall.z0, wall.z1))
+        }
+    }
+    let x = cuts(allowed.x0, allowed.x1, xs)
+    let y = cuts(allowed.y0, allowed.y1, ys)
+    let z = cuts(allowed.z0, allowed.z1, zs)
+    let best: Option<minecraft.phys.Vec3> = .None
+    let least = std.f64.MAX
+    for j in 0..y.len() - 1 {
+        for i in 0..x.len() - 1 {
+            for k in 0..z.len() - 1 {
+                let middle = minecraft.phys.Vec3 { x: (x[i] + x[i + 1]) / 2.0, y: (y[j] + y[j + 1]) / 2.0, z: (z[k] + z[k + 1]) / 2.0 }
+                let taken = false
+                for wall in walls { taken = taken || wall.contains(middle) }
+                if taken { continue }
+                let near = minecraft.phys.Vec3 { x: within(center.x, x[i], x[i + 1]), y: within(center.y, y[j], y[j + 1]), z: within(center.z, z[k], z[k + 1]) }
+                let far = near.minus(center).length_squared()
+                if best is .None || far < least {
+                    best = .Some(near)
+                    least = far
+                }
+            }
+        }
+    }
+    best
+}
