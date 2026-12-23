@@ -134,6 +134,7 @@ fn walk(mut b: std.bytes.Bytes, mut stage: Stage, seed: i64)
             colors = mix(colors, probe.value(minecraft.environment.SKY_LIGHT_FACTOR, 1.0)[0])
             colors = all(colors, minecraft.clouds.shown_color(probe.value(minecraft.environment.CLOUD_COLOR, partial)))
             colors = mix(colors, probe.value(minecraft.environment.CLOUD_HEIGHT, partial)[0])
+            colors = minecraft.parity.mix(colors, probe.environment.sky_darkness(clock).to_i64().to_u64())
             sky = note_sky(sky, minecraft.sky.draws(skybox, c.view, mut probe, p, partial))
             if skybox is .Overworld { sky = mix(sky, probe.value(minecraft.environment.MOON_PHASE, partial)[0]) }
         }

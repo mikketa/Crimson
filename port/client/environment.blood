@@ -1,5 +1,5 @@
 // What the sky, the fog and the light look like at a place and a time: port of EnvironmentAttributeSystem, EnvironmentAttributeProbe,
-// SpatialAttributeInterpolator, GaussianSampler and KeyframeTrackSampler, for the attributes that terrain, sky and clouds use.
+// SpatialAttributeInterpolator, GaussianSampler and KeyframeTrackSampler, for the attributes that terrain, sky, clouds and shadows use.
 // Values come from the dimension, then the biomes around the camera, then the timelines of the dimension, all read from the player's data.
 // `Probe.tick` goes with the tick of the camera and takes the weights of the biomes around it, from `weigh`. Then set `ticks` to the time of the clock.
 // As in the game, `value` only computes a value when a frame asks for it, and blends it with the one of the tick before if it was asked for too.
@@ -28,13 +28,14 @@ pub const AMBIENT_LIGHT: u64 = 17
 pub const CLOUD_COLOR: u64 = 18
 pub const CLOUD_HEIGHT: u64 = 19
 pub const CLOUD_FOG_END: u64 = 20
-pub const COUNT: u64 = 21
+pub const SKY_LIGHT_LEVEL: u64 = 21
+pub const COUNT: u64 = 22
 
-const NAMES: [str; 21] = [
+const NAMES: [str; 22] = [
     "fog_color", "fog_start_distance", "fog_end_distance", "sky_fog_end_distance", "water_fog_color", "water_fog_start_distance"
     "water_fog_end_distance", "sky_color", "sunrise_sunset_color", "sun_angle", "moon_angle", "star_angle", "moon_phase", "star_brightness"
     "block_light_tint", "sky_light_color", "sky_light_factor", "ambient_light_color", "cloud_color"
-    "cloud_height", "cloud_fog_end_distance",
+    "cloud_height", "cloud_fog_end_distance", "sky_light_level",
 ]
 pub const PHASES: [str; 8] = [
     "full_moon", "waning_gibbous", "third_quarter", "waning_crescent", "new_moon", "waxing_crescent", "first_quarter", "waxing_gibbous",
@@ -58,7 +59,9 @@ struct Track { attribute: u64, modifier: Modifier, period: i64, steps: bool, cur
 @derive(Copy)
 pub struct Weight { biome: u64, weight: f64 }
 
-pub struct Environment { skybox: Skybox, base: [[f32; 4]; 21], biomes: Vec<Vec<Change>>, tracks: Vec<Track> }
+pub struct Environment { skybox: Skybox, ambient: f32, base: [[f32; 4]; 22], biomes: Vec<Vec<Change>>, tracks: Vec<Track> }
+
+fn folder(attribute: u64) -> str { if attribute == SKY_LIGHT_LEVEL { "gameplay" } else { "visual" } }
 
 fn kind_of(attribute: u64) -> Kind {
     match attribute {
@@ -74,8 +77,8 @@ fn color(argb: u32) -> [f32; 4] {
     [(argb >> 16 & 255).to_f32() / 255.0, (argb >> 8 & 255).to_f32() / 255.0, (argb & 255).to_f32() / 255.0, (argb >> 24).to_f32() / 255.0]
 }
 
-fn defaults() -> [[f32; 4]; 21] {
-    let out: [[f32; 4]; 21] = [[0.0; 4]; 21]
+fn defaults() -> [[f32; 4]; 22] {
+    let out: [[f32; 4]; 22] = [[0.0; 4]; 22]
     out[FOG_END][0] = 1024.0
     out[SKY_FOG_END][0] = 512.0
     out[WATER_FOG_COLOR] = color(0xFF05_0533)
@@ -86,12 +89,13 @@ fn defaults() -> [[f32; 4]; 21] {
     out[SKY_LIGHT_FACTOR][0] = 1.0
     out[CLOUD_HEIGHT][0] = 192.33
     out[CLOUD_FOG_END][0] = 2048.0
+    out[SKY_LIGHT_LEVEL][0] = 15.0
     out
 }
 
 fn attribute_named(key: str) -> Option<u64> {
     for i in 0..COUNT {
-        if key == "minecraft:visual/${NAMES[i]}" { return .Some(i) }
+        if key == "minecraft:${folder(i)}/${NAMES[i]}" { return .Some(i) }
     }
     .None
 }
@@ -130,7 +134,7 @@ fn changes(c: std.json.Cursor) -> Vec<Change> fails { std.json.Bad, std.Malforme
     let out: Vec<Change> = []
     let .Some(attributes) = c.get_field("attributes")? else { return out }
     for i in 0..COUNT {
-        let .Some(entry) = attributes.get_field("minecraft:visual/${NAMES[i]}")? else { continue }
+        let .Some(entry) = attributes.get_field("minecraft:${folder(i)}/${NAMES[i]}")? else { continue }
         if entry.kind()? == std.json.Kind.Object {
             out.push(Change { attribute: i, modifier: modifier(entry.str_or("modifier", "override")?)?, value: read_value(entry.field("argument")?, i)? })
         } else {
@@ -261,7 +265,7 @@ pub fn Environment.load(root: str, dimension: str, biomes: Vec<str>) -> Environm
     let text = std.sys.Fs.read_text(path_of(root, "dimension_type", dimension)?)?
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
-    let e = Environment { skybox: .Overworld, base: defaults(), biomes: [], tracks: [] }
+    let e = Environment { skybox: .Overworld, ambient: number(c.field("ambient_light")?)?, base: defaults(), biomes: [], tracks: [] }
     let sky = c.str_or("skybox", "overworld")?
     if sky == "none" { e.skybox = .Nothing } else if sky == "end" { e.skybox = .End }
     for change in changes(c)? { e.base[change.attribute] = change.modifier.apply(change.attribute, e.base[change.attribute], change.value) }
@@ -284,11 +288,13 @@ pub fn Environment.load(root: str, dimension: str, biomes: Vec<str>) -> Environm
         let period = timeline.i64_or("period_ticks", 0)?
         let .Some(tracks) = timeline.get_field("tracks")? else { continue }
         for i in 0..COUNT {
-            if tracks.get_field("minecraft:visual/${NAMES[i]}")? is .Some(track) { e.tracks.push(read_track(track, i, period)?) }
+            if tracks.get_field("minecraft:${folder(i)}/${NAMES[i]}")? is .Some(track) { e.tracks.push(read_track(track, i, period)?) }
         }
     }
     e
 }
+
+pub fn Environment.sky_darkness(e: Environment, ticks: i64) -> i32 { (15.0 - e.at(SKY_LIGHT_LEVEL, [], ticks)[0]).to_i32() }
 
 fn slid(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
 
@@ -342,16 +348,17 @@ pub fn Environment.at(e: Environment, attribute: u64, weights: Vec<Weight>, tick
     }
     match attribute {
         2 | 3 | 6 | 20 => [minecraft.mth.max(value[0], 0.0), 0.0, 0.0, 0.0],
+        21 => [minecraft.mth.clamp(value[0], 0.0, 15.0), 0.0, 0.0, 0.0],
         13 | 16 => [minecraft.mth.clamp(value[0], 0.0, 1.0), 0.0, 0.0, 0.0],
         _ => value,
     }
 }
 
-pub struct Probe { environment: Environment, ticks: i64, weights: Vec<Weight>, last: [[f32; 4]; 21], now: [[f32; 4]; 21], known: [bool; 21], kept: [bool; 21] }
+pub struct Probe { environment: Environment, ticks: i64, weights: Vec<Weight>, last: [[f32; 4]; 22], now: [[f32; 4]; 22], known: [bool; 22], kept: [bool; 22] }
 
 pub fn Probe.new(move environment: Environment) -> Probe {
     Probe {
-        environment: move environment, ticks: 0, weights: [], last: [[0.0; 4]; 21], now: [[0.0; 4]; 21], known: [false; 21], kept: [false; 21]
+        environment: move environment, ticks: 0, weights: [], last: [[0.0; 4]; 22], now: [[0.0; 4]; 22], known: [false; 22], kept: [false; 22]
     }
 }
 
@@ -359,7 +366,7 @@ pub fn Probe.tick(mut p: Probe, move weights: Vec<Weight>) {
     p.weights = move weights
     p.last = p.now
     p.kept = p.known
-    p.known = [false; 21]
+    p.known = [false; 22]
 }
 
 pub fn Probe.value(mut p: Probe, attribute: u64, partial: f32) -> [f32; 4] {

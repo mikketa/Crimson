@@ -106,6 +106,10 @@ fn Stage.receive(mut s: Stage, news: std.sync.Channel<window.builder.News>, pass
                 s.received += 1
                 s.scene.put(pass, at, .None, minecraft.props.Props { spots: [], vertices: [] }, now)
             },
+            .Ok(.Peopled { crowd }) => {
+                s.received += 1
+                s.scene.people(pass, move crowd)
+            },
             .Ok(.Rested { jobs }) => { s.expected = .Some(jobs) },
             .Err(_) => break,
         }
@@ -217,6 +221,7 @@ fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, se
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
         at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
         lines: if details { s.details() } else { [] }, slot: slot, nether: !has_sky(s.launch.dimension)
+        chunks: s.settings.chunks, darkness: s.probe.environment.sky_darkness(s.clock), ambient: s.probe.environment.ambient
     }
     s.scene.draw(commands, pass, f)
 }
@@ -304,7 +309,7 @@ fn is_christmas() -> bool needs { window.sdl.Sdl } {
 
 fn has_sky(id: str) -> bool { id != "minecraft:the_nether" }
 
-fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
+fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, coats: minecraft.png.Image, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
     needs { window.sdl.Sdl, std.sys.Fs }
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
@@ -315,7 +320,7 @@ fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.
     let at = l.at ?? minecraft.phys.ZERO
     let block = at.block()
     let center = window.builder.Center { x: block.x >> 4, z: block.z >> 4 }
-    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, l.chunks, d.min_y, d.height)?
+    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, coats, l.chunks, d.min_y, d.height)?
     scene.follow(minecraft.sections.place(center.x, block.y >> 4, center.z))
     let environment = minecraft.environment.Environment.load(l.data, d.id, names)?
     let clock = l.time
@@ -350,7 +355,11 @@ pub fn run(move l: window.launch.Launch)
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
     let d = minecraft.dimension.Dimension.read(l.data, l.preset, l.dimension)?
-    let explorer = minecraft.explorer.Explorer.new(minecraft.decoration.Decorator.open(l.data, d, l.seed)?, l.bare)
+    let decorator = minecraft.decoration.Decorator.open(l.data, d, l.seed)?
+    let crew = window.builder.Crew { spawner: minecraft.spawn.Spawner.new(l.data, mut decorator.level)?, wardrobe: minecraft.mobs.Wardrobe.new() }
+    crew.wardrobe.read_hats(l.assets)
+    let coats = crew.wardrobe.sheet(l.assets)?
+    let explorer = minecraft.explorer.Explorer.new(move decorator, l.bare)
     let names: Vec<str> = []
     for biome in explorer.decorator.level.terrain.biomes.list { names.push(biome.name.clone()) }
     let mesher = minecraft.mesh.Mesher.load(l.assets, l.data, minecraft.block.States.new(), names)?
@@ -366,7 +375,7 @@ pub fn run(move l: window.launch.Launch)
     let height = l.height.to_u64()
     let near_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
     let far_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
-    let s = Stage.new(move l, g, mesher, sheet, move names, d)?
+    let s = Stage.new(move l, g, mesher, sheet, coats, move names, d)?
     let explorers: std.sync.Channel<minecraft.explorer.Explorer> = std.sync.Channel.new(1)
     let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(2)
     let supply = window.builder.Supply { wanted: std.sync.Channel.unbounded(), columns: std.sync.Channel.unbounded() }
@@ -379,7 +388,7 @@ pub fn run(move l: window.launch.Launch)
         let _ = terrains.send(move near_ground)
         let _ = terrains.send(move far_ground)
         let _ = centers.send(s.center)
-        let making = fork { window.builder.build(explorers, supply, centers, news, jobs, seed, radius, sky) }
+        let making = fork { window.builder.build(explorers, supply, centers, news, jobs, seed, radius, sky, crew) }
         let near = fork { window.builder.generate(terrains, supply) }
         let away = fork { window.builder.generate(terrains, supply) }
         let first = fork { window.builder.mesh(mesher, shop, jobs, news) }

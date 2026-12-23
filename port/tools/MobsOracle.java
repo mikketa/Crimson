@@ -155,10 +155,16 @@ public class MobsOracle {
         return new MultiPackResourceManager(PackType.CLIENT_RESOURCES, List.of(new PathPackResources(info, FileSystems.newFileSystem(jar).getPath("/"))));
     }
 
+    static void seat(Entity vehicle) {
+        for (Entity rider : vehicle.getPassengers()) {
+            vehicle.positionRider(rider);
+            seat(rider);
+        }
+    }
+
     static void draw(Map<EntityType<?>, EntityRenderer<?, ?>> renderers, Entity e, Vec3 from) throws Exception {
         if (e instanceof Guardian) for (String name : new String[]{"clientSideTailAnimation", "clientSideTailAnimationO"}) field(Guardian.class, name).setFloat(e, 0.0F);
         if (e instanceof EndCrystal crystal) crystal.time = 0;
-        e.setId(1);
         e.xo = e.xOld = e.getX();
         e.yo = e.yOld = e.getY();
         e.zo = e.zOld = e.getZ();
@@ -174,9 +180,14 @@ public class MobsOracle {
         dimension = dimensions[drawn & 1];
         EntityRenderState state = renderer.createRenderState(e, 0.0F);
         state.distanceToCameraSq = drawn * 37 % 300;
+        double away = drawn * 53 % 300;
+        Entity.setViewScale(net.minecraft.util.Mth.clamp((2 + drawn % 23) / 8.0, 1.0, 2.5));
+        net.minecraft.world.phys.AABB box = e.getBoundingBox();
+        long edges = 0;
+        for (double v : new double[]{box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ}) edges = edges * 31 + Double.doubleToRawLongBits(v);
         drawn++;
         shadow.invoke(renderer, state, Minecraft.getInstance(), e.level());
-        OUT.append(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath() + " " + bits(e.getEyeHeight()) + bits(e.getBbWidth()) + bits(e.getBbHeight()) + bits(state.shadowRadius) + "\n");
+        OUT.append(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath() + " " + bits(e.getEyeHeight()) + bits(e.getBbWidth()) + bits(e.getBbHeight()) + bits(state.shadowRadius) + Long.toUnsignedString(edges) + " " + e.shouldRenderAtSqrDistance(away * away) + "\n");
         PoseStack poses = new PoseStack();
         Vec3 offset = renderer.getRenderOffset(state);
         poses.translate(state.x - from.x + offset.x(), state.y - from.y + offset.y(), state.z - from.z + offset.z());
@@ -224,6 +235,8 @@ public class MobsOracle {
                 @SuppressWarnings("unchecked") var provider = (EntityRendererProvider<?>) ((Map<EntityType<?>, ?>) field(EntityRenderers.class, "PROVIDERS").get(null)).get(all.getType());
                 renderers.put(all.getType(), provider.create(context));
             }
+            for (Entity all : e.getSelfAndPassengers().toList()) all.setId(1);
+            seat(e);
             draw(renderers, e, new Vec3(BlockPos.containing(e.position())));
         }
         if (TALK) System.err.println("TOLD " + TOLD.getReport());

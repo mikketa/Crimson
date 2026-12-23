@@ -20,7 +20,7 @@ pub struct Broken { what: str }
 pub enum Blend { Opaque, Translucent, Glowing, Inverted }
 
 @derive(Copy)
-pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32, tables: u32 = 0, onto_texture: bool = false }
+pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32, tables: u32 = 0, onto_texture: bool = false, mob: bool = false, both_sides: bool = false, writes: bool = true }
 
 @derive(Copy)
 pub struct Gpu { device: u64, window: u64, screen: bool, format: u32 }
@@ -66,7 +66,7 @@ fn words(values: [u32]) -> u64 needs { window.sdl.Sdl } {
 fn Gpu.shader(g: Gpu, path: str, fragment: bool, look: Look) -> u64 needs { window.sdl.Sdl, std.sys.Fs } fails { Broken, std.sys.IoError } {
     let code = std.sys.Fs.read(path)?
     let held = window.sdl.Sdl.copy_bytes(window.sdl.Sdl.allocate(code.len()), code, code.len())
-    let samplers = if fragment { look.samplers } else if look.terrain { 1 } else { 0 }
+    let samplers = if fragment { look.samplers } else if look.terrain || look.mob { 1 } else { 0 }
     let values = if fragment { look.fragment_values } else { look.vertex_values }
     let info = [code.len(), held, c"main".as_ptr(), two(SPIRV, if fragment { 1 } else { 0 }), two(samplers, 0), two(if fragment { 0 } else { look.tables }, values), 0]
     let shader = window.sdl.Sdl.shader(g.device, info)
@@ -90,16 +90,18 @@ pub fn Gpu.pipeline(g: Gpu, folder: str, vertex: str, fragment: str, look: Look)
 {
     let first = g.shader("${folder}/${vertex}.vert.spv", false, look)?
     let second = g.shader("${folder}/${fragment}.frag.spv", true, look)?
-    let buffers = words([0, if look.terrain { 28 } else { 24 }, 0, 0])
-    let fields = if look.terrain {
+    let buffers = words([0, if look.mob { 32 } else if look.terrain { 28 } else { 24 }, 0, 0])
+    let fields = if look.mob {
+        words([0, 0, 11, 0, 1, 0, 20, 12, 2, 0, 10, 16, 3, 0, 21, 24, 4, 0, 20, 28])
+    } else if look.terrain {
         words([0, 0, 11, 0, 1, 0, 20, 12, 2, 0, 10, 16, 3, 0, 21, 24])
     } else {
         words([0, 0, 11, 0, 1, 0, 10, 12, 2, 0, 20, 20])
     }
     let colors = words(blending(look.blend, g.format))
-    let tests: u64 = if look.depth { 0x0101_0000 } else { 0 }
+    let tests: u64 = if !look.depth { 0 } else if look.writes { 0x0101_0000 } else { 0x0001_0000 }
     let info = [
-        first, second, buffers, 1, fields, if look.terrain { 4 } else { 3 }, 0, two(if look.onto_texture { 0 } else { 2 }, 0), 0, two(0, 0x0100), 0, two(0, if look.depth { 7 } else { 0 })
+        first, second, buffers, 1, fields, if look.mob { 5 } else if look.terrain { 4 } else { 3 }, 0, two(if look.onto_texture || look.both_sides { 0 } else { 2 }, 0), 0, two(0, 0x0100), 0, two(0, if look.depth { 7 } else { 0 })
         0, 0, 0, 0, tests, colors, two(1, DEPTHS), if look.onto_texture { 0 } else { 1 }, 0,
     ]
     let pipeline = window.sdl.Sdl.pipeline(g.device, info)

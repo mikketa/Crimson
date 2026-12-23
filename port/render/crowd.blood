@@ -1,0 +1,83 @@
+// The entities of a chunk, dressed once and kept until the chunk is forgotten: port of the visibility rules of Entity, ArmorStand and EntityRenderer.
+// Vertices are those of minecraft.parts, counted from the corner of the chunk at height 0, with the bytes of a color in the order that graphics cards read.
+// A shadow fades with the distance, so only the light of the places where it can fall is kept. `Guest.shadow` draws it for one frame.
+// Riders sit on their mount, wherever generation left them.
+namespace minecraft.crowd
+
+const SHADE: f64 = 256.0
+const SCALED: f64 = 64.0
+
+@derive(Copy)
+pub struct Piece { pass: minecraft.mobs.Pass, order: i32, first: u32, quads: u32, spot: [f32; 3] }
+
+@derive(Copy)
+struct Cell { x: i32, y: i32, z: i32, block: i32, sky: i32 }
+
+pub struct Guest { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, stand: bool, radius: f32, pieces: Vec<Piece>, cells: Vec<Cell> }
+
+pub struct Crowd { x: i32, z: i32, guests: Vec<Guest>, vertices: Vec<u32> }
+
+pub fn Crowd.new(x: i32, z: i32) -> Crowd { Crowd { x: x, z: z, guests: [], vertices: [] } }
+
+fn swapped(argb: u32) -> u32 { argb & 0xFF00_FF00 | (argb & 255) << 16 | argb >> 16 & 255 }
+
+pub fn box_of(size: minecraft.mobs.Size, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+    let half = (size.width / 2.0).to_f64()
+    minecraft.phys.Aabb { x0: at.x - half, y0: at.y, z0: at.z - half, x1: at.x + half, y1: at.y + size.height.to_f64(), z1: at.z + half }
+}
+
+pub fn is_near(box: minecraft.phys.Aabb, stand: bool, distance: f64, chunks: i32) -> bool {
+    let size = (box.x1 - box.x0 + (box.y1 - box.y0) + (box.z1 - box.z0)) / 3.0
+    let reach = if stand { size * 4.0 * SCALED } else { size * (SCALED * std.num.clamp(chunks.to_f64() / 8.0, 1.0, 2.5)) }
+    distance < reach * reach
+}
+
+pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, e: minecraft.nbt.Compound, riding: bool, light: (i32, i32, i32) -> u32, catches: (i32, i32, i32) -> bool) {
+    let size = w.size(e)
+    let p = minecraft.mobs.position(e)
+    let at = minecraft.phys.Vec3 { x: p[0], y: p[1], z: p[2] }
+    let look = minecraft.mobs.Look.new()
+    let pose = minecraft.poses.START.moved((p[0] - (c.x * 16).to_f64()).to_f32(), p[1].to_f32(), (p[2] - (c.z * 16).to_f64()).to_f32())
+    let eyes = minecraft.phys.Vec3 { x: p[0], y: p[1] + size.eye.to_f64(), z: p[2] }.block()
+    w.dress(mut look, e, pose, light(eyes.x, eyes.y, eyes.z), riding)
+    let base = c.vertices.len()
+    let g = Guest { at: at, box: box_of(size, at), stand: minecraft.mobs.word(e, "id", "") == "armor_stand", radius: size.shadow, pieces: [], cells: [] }
+    for i in 0..look.draws.len() {
+        let d = look.draws[i]
+        let end = if i + 1 < look.draws.len() { look.draws[i + 1].first } else { look.vertices.len() }
+        g.pieces.push(Piece { pass: d.pass, order: d.order, first: ((base + d.first) / 8).to_u32(), quads: ((end - d.first) / 32).to_u32(), spot: d.spot })
+    }
+    for i in 0..look.vertices.len() { c.vertices.push(if i % 8 == 7 { swapped(look.vertices[i]) } else { look.vertices[i] }) }
+    if size.shadow > 0.0 {
+        let reach = size.shadow.to_f64()
+        for z in minecraft.mth.floor(p[2] - reach)..=minecraft.mth.floor(p[2] + reach) {
+            for x in minecraft.mth.floor(p[0] - reach)..=minecraft.mth.floor(p[0] + reach) {
+                for y in minecraft.mth.floor(p[1] - reach)..=minecraft.mth.floor(p[1]) {
+                    if !catches(x, y - 1, z) { continue }
+                    let own = light(x, y, z)
+                    g.cells.push(Cell { x: x, y: y, z: z, block: (own >> 4 & 15).to_i32(), sky: (own >> 20 & 15).to_i32() })
+                }
+            }
+        }
+    }
+    if !g.pieces.is_empty() { c.guests.push(move g) }
+    if minecraft.structure_template.child(e, "Passengers") is .Some(t) && t is .List(riders) {
+        for r in riders { if r is .Compound(rider) { c.add(w, minecraft.mobs.seated(e, rider), true, light, catches) } }
+    }
+}
+
+pub fn Guest.is_shown(g: Guest, eye: minecraft.phys.Vec3, chunks: i32, frustum: minecraft.sections.Frustum) -> bool {
+    is_near(g.box, g.stand, g.at.minus(eye).length_squared(), chunks) && frustum.sees_box(g.box.inflate(0.5, 0.5, 0.5))
+}
+
+pub fn Guest.shadow(g: Guest, mut out: Vec<u32>, eye: minecraft.phys.Vec3, origin: minecraft.phys.Pos, darkness: i32, ambient: f32) {
+    let distance = g.at.minus(eye).length_squared()
+    if g.cells.is_empty() || distance >= SHADE { return }
+    let caster = minecraft.shadows.Caster { at: [g.at.x, g.at.y, g.at.z], radius: g.radius, distance: distance, ambient: ambient }
+    let pose = minecraft.poses.START.moved((g.at.x - origin.x.to_f64()).to_f32(), (g.at.y - origin.y.to_f64()).to_f32(), (g.at.z - origin.z.to_f64()).to_f32())
+    minecraft.shadows.draw(mut out, caster, pose) { x, y, z =>
+        let level: i32 = 0
+        for c in g.cells { if c.x == x && c.y == y && c.z == z { level = std.num.max(c.block, c.sky - darkness) } }
+        level
+    }
+}

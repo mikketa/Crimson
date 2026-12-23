@@ -159,6 +159,9 @@ const GUESTS: str = """
     zombie_nautilus variant temperate
     zombie_nautilus variant warm
     zombie_nautilus variant temperate ^ drowned @mainhand trident
+    chicken variant warm ^ zombie_villager IsBaby 1b VillagerData swamp
+    chicken variant cold ^ drowned IsBaby 1b
+    strider ^ zombified_piglin @mainhand warped_fungus_on_a_stick
     elder_guardian
     shulker Color 16b
     shulker Color 0b AttachFace 1b
@@ -203,6 +206,11 @@ fn guest(line: str) -> minecraft.nbt.Compound {
             pose.put("Body", angles([0.0, 2.0, 1.5]))
             pose.put("LeftArm", angles([-20.0, 0.0, -10.0]))
             given.put("Pose", .Compound(move pose))
+        } else if words[i] == "VillagerData" {
+            let data = minecraft.mob_save.single("type", minecraft.nbt.Tag.text("minecraft:${words[i + 1]}"))
+            data.put("profession", minecraft.nbt.Tag.text("minecraft:none"))
+            data.put("level", .Int(1))
+            given.put("VillagerData", .Compound(move data))
         } else if !words[i].starts_with("@") { given.put(words[i], minecraft.mob_save.value_of(words[i + 1])) }
         i += 2
     }
@@ -274,7 +282,12 @@ fn tell(mut out: std.bytes.Bytes, title: str, vertices: view Vec<u32>, first: u6
 fn show(mut out: std.bytes.Bytes, mut drawn: u64, w: minecraft.mobs.Wardrobe, c: minecraft.nbt.Compound, from: [f64; 3], riding: bool, talk: bool) {
     let size = w.size(c)
     let p = minecraft.mobs.position(c)
-    out.push_str("${minecraft.mobs.word(c, "id", "")} ${size.eye.to_bits()} ${size.width.to_bits()} ${size.height.to_bits()} ${size.shadow.to_bits()}\n")
+    let box = minecraft.crowd.box_of(size, minecraft.phys.Vec3 { x: p[0], y: p[1], z: p[2] })
+    let edges: u64 = 0
+    for v in [box.x0, box.y0, box.z0, box.x1, box.y1, box.z1] { edges = minecraft.parity.mix(edges, v.to_bits()) }
+    let away = (drawn * 53 % 300).to_f64()
+    let near = minecraft.crowd.is_near(box, minecraft.mobs.word(c, "id", "") == "armor_stand", away * away, 2 + (drawn % 23).to_i32())
+    out.push_str("${minecraft.mobs.word(c, "id", "")} ${size.eye.to_bits()} ${size.width.to_bits()} ${size.height.to_bits()} ${size.shadow.to_bits()} $edges $near\n")
     let look = minecraft.mobs.Look.new()
     let at = minecraft.poses.START.moved((p[0] - from[0]).to_f32(), (p[1] - from[1]).to_f32(), (p[2] - from[2]).to_f32())
     w.dress(mut look, c, at, light_at([p[0], p[1] + size.eye.to_f64(), p[2]]), riding)
@@ -294,7 +307,7 @@ fn show(mut out: std.bytes.Bytes, mut drawn: u64, w: minecraft.mobs.Wardrobe, c:
     if !shade.is_empty() { tell(mut out, "shadow", shade, 0, shade.len(), talk) }
     drawn += 1
     if minecraft.structure_template.child(c, "Passengers") is .Some(t) && t is .List(riders) {
-        for r in riders { if r is .Compound(rider) { show(mut out, mut drawn, w, rider, from, true, talk) } }
+        for r in riders { if r is .Compound(rider) { show(mut out, mut drawn, w, minecraft.mobs.seated(c, rider), from, true, talk) } }
     }
 }
 

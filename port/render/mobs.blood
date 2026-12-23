@@ -6,6 +6,7 @@
 namespace minecraft.mobs
 
 const PI: f64 = 3.141592653589793
+const SHEET: u64 = 1024
 const RADIAN: f32 = (PI / 180.0).to_f32()
 const TEXTURES: str = """
     armadillo/armadillo{,_baby} camel/camel{,_baby} chicken/chicken_{temperate,warm,cold}{,_baby} cow/cow_{temperate,warm,cold}{,_baby}
@@ -47,7 +48,7 @@ const LEGS: [str; 4] = ["right_front_leg", "left_front_leg", "right_hind_leg", "
 pub enum Pass { Cutout, Culled, Shifted, Translucent, Armor }
 
 @derive(Copy)
-pub struct Draw { texture: u64, pass: Pass, order: i32, first: u64 }
+pub struct Draw { texture: u64, pass: Pass, order: i32, first: u64, spot: [f32; 3] }
 
 pub struct Look { draws: Vec<Draw>, vertices: Vec<u32> }
 
@@ -156,6 +157,38 @@ pub fn Wardrobe.read_hats(mut w: Wardrobe, assets: str) needs { std.sys.Fs } {
     }
 }
 
+pub fn Wardrobe.sheet(mut w: Wardrobe, assets: str) -> minecraft.png.Image needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let images: Vec<minecraft.png.Image> = []
+    let corners: Vec<(u64, u64)> = []
+    let x: u64 = 0
+    let y: u64 = 0
+    let row: u64 = 0
+    for name in w.textures {
+        let image = minecraft.png.read("$assets/minecraft/textures/entity/$name.png")?
+        if x + image.width > SHEET {
+            x = 0
+            y += row
+            row = 0
+        }
+        corners.push((x, y))
+        x += image.width
+        row = std.num.max(row, image.height)
+        images.push(move image)
+    }
+    let height: u64 = 1
+    while height < y + row { height *= 2 }
+    let out = minecraft.png.Image.filled(SHEET, height, 0)
+    for i in 0..images.len() {
+        let image: view minecraft.png.Image = images[i]
+        let (left, top) = corners[i]
+        for v in 0..image.height { for u in 0..image.width { out.pixels[left + u + (top + v) * SHEET] = image.at(u, v) } }
+        w.places[i] = [
+            left.to_f32() / SHEET.to_f32(), top.to_f32() / height.to_f32(), (left + image.width).to_f32() / SHEET.to_f32(), (top + image.height).to_f32() / height.to_f32(),
+        ]
+    }
+    out
+}
+
 fn Wardrobe.texture(w: Wardrobe, name: str) -> u64 {
     for i in 0..w.textures.len() { if w.textures[i] == name { return i } }
     0
@@ -205,6 +238,23 @@ pub fn position(c: minecraft.nbt.Compound) -> [f64; 3] {
     let p = list_of(c, "Pos", [0.0, 0.0, 0.0])
     if word(c, "id", "") != "shulker" { return p }
     [p[0].floor() + 0.5, (p[1] + 0.5).floor(), p[2].floor() + 0.5]
+}
+
+pub fn seated(vehicle: minecraft.nbt.Compound, rider: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
+    let p = position(vehicle)
+    let seat: [f64; 3] = match word(vehicle, "id", "") {
+        "chicken" => [0.0, 0.7, -0.1],
+        "zombie_nautilus" => [0.0, 1.1375f32.to_f64(), 0.0],
+        _ => [0.0, 1.7f32.to_f64(), 0.0],
+    }
+    let kind = word(rider, "id", "")
+    let sunk: f64 = if kind == "strider" { 0.0 } else if !is_baby(rider) { 0.7f32.to_f64() } else if kind == "zombie_villager" { 0.125 } else { 0.1875 }
+    let angle = (-list_of(vehicle, "Rotation", [0.0, 0.0, 0.0])[0].to_f32() * RADIAN).to_f64()
+    let across = minecraft.mth.cos(angle).to_f64()
+    let along = minecraft.mth.sin(angle).to_f64()
+    let out = rider.clone()
+    out.put("Pos", minecraft.mob_save.doubles(p[0] + (seat[0] * across + seat[2] * along), p[1] + seat[1] - sunk, p[2] + (seat[2] * across - seat[0] * along)))
+    out
 }
 
 pub fn item(c: minecraft.nbt.Compound, slot: str) -> str {
@@ -523,7 +573,7 @@ fn Wardrobe.wears(w: Wardrobe, b: Body, c: minecraft.nbt.Compound) -> Vec<Wear> 
 
 fn Wardrobe.draw(w: Wardrobe, mut out: Look, m: minecraft.parts.Model, at: minecraft.poses.Pose, wear: Wear, light: u32) {
     let texture = w.texture(wear.texture)
-    out.draws.push(Draw { texture: texture, pass: wear.pass, order: wear.order, first: out.vertices.len() })
+    out.draws.push(Draw { texture: texture, pass: wear.pass, order: wear.order, first: out.vertices.len(), spot: at.point(0.0, 0.0, 0.0) })
     m.draw(mut out.vertices, at, minecraft.parts.Ink { light: light, tint: wear.tint, place: w.places[texture] })
 }
 

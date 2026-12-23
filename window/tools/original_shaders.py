@@ -45,6 +45,7 @@ PROPS = (
     "vec3 signed_bytes(vec3 v) { return (v - 256.0 * step(128.0, v)) / 127.0; }\n#define Normal signed_bytes(round(bytes.xyz * 255.0))\n"
     "#define Light0_Direction normalize(vec3(0.2, 1.0, -0.7))\n#define Light1_Direction normalize(vec3(-0.2, lower, 0.7))\n"
 )
+MOBS = PROPS.replace("#define Color vec4(1.0)\n", "layout(location = 4) in vec4 Color;\n")
 
 
 def paint(binding):
@@ -67,7 +68,7 @@ def build(jar, path, values, out, defines=()):
     text = re.sub(r"texelFetch\(CloudFaces, ([^)]+)\)\.r", r"face_byte(\1)", text).replace("uniform isamplerBuffer CloudFaces;", "")
     if values == FRAMES:
         text = re.sub(r"uniform sampler2D \w+;", "", text).replace("textureLod(", "texel(")
-    if PROPS in values:
+    if PROPS in values or MOBS in values:
         text = re.sub(r"layout\(location = \d\) in \w+ \w+;", "", text)
     samplers = 0 if stage == "vert" else 2
     text = re.sub(r"uniform sampler2D", f"layout(set = {samplers}, binding = 0) uniform sampler2D", text)
@@ -95,3 +96,9 @@ with zipfile.ZipFile(jar_path) as client:
     build(client, "animate_sprite_interpolate.fsh", FRAMES, f"{folder}/moving")
     build(client, "entity.vsh", FRAME + PROPS, f"{folder}/props", ["NO_OVERLAY"])
     build(client, "entity.fsh", FOG + "const vec4 ColorModulator = vec4(1.0);\n", f"{folder}/props", ["NO_OVERLAY", "ALPHA_CUTOUT=0.1"])
+    plain = FOG + "const vec4 ColorModulator = vec4(1.0);\n"
+    for name, defines in [("mobs", ["PER_FACE_LIGHTING"]), ("culled", [])]:
+        build(client, "entity.vsh", FRAME + MOBS, f"{folder}/{name}", ["NO_OVERLAY", *defines])
+        build(client, "entity.fsh", plain, f"{folder}/{name}", ["NO_OVERLAY", "ALPHA_CUTOUT=0.1", *defines])
+    build(client, "rendertype_entity_shadow.vsh", FRAME + MOBS, f"{folder}/shadow")
+    build(client, "rendertype_entity_shadow.fsh", plain, f"{folder}/shadow")

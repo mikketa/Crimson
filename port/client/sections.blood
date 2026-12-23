@@ -305,6 +305,10 @@ pub fn Frustum.sees(f: Frustum, low: Place, size: i32) -> Seen {
     f.compare(a, minecraft.phys.Vec3 { x: (low.x + size).to_f64(), y: (low.y + size).to_f64(), z: (low.z + size).to_f64() })
 }
 
+pub fn Frustum.sees_box(f: Frustum, b: minecraft.phys.Aabb) -> bool {
+    !(f.compare(minecraft.phys.Vec3 { x: b.x0, y: b.y0, z: b.z0 }, minecraft.phys.Vec3 { x: b.x1, y: b.y1, z: b.z1 }) is .Outside)
+}
+
 pub fn Frustum.widened(f: Frustum) -> Frustum {
     let out = f
     let low = minecraft.phys.Vec3 { x: (f.at.x / 8.0).floor() * 8.0, y: (f.at.y / 8.0).floor() * 8.0, z: (f.at.z / 8.0).floor() * 8.0 }

@@ -22,8 +22,11 @@ pub enum News {
     Ground { x: i32, z: i32, column: minecraft.terrain.Column },
     Built { at: minecraft.sections.Place, section: minecraft.mesh.Section, props: minecraft.props.Props },
     Empty { at: minecraft.sections.Place },
+    Peopled { crowd: minecraft.crowd.Crowd },
     Rested { jobs: u64 },
 }
+
+pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe }
 
 struct Slot { column: minecraft.terrain.Column, lit: bool }
 
@@ -40,6 +43,8 @@ struct Builder {
     zoom: u64
     dim_sky: bool
     jobs: u64
+    seed: i64
+    herded: Map<u64, bool>
 }
 
 pub fn key(x: i32, z: i32) -> u64 { x.to_u32().to_u64() | z.to_u32().to_u64() << 32 }
@@ -142,7 +147,29 @@ fn is_empty(c: minecraft.chunk.Chunk, section: i32) -> bool {
     true
 }
 
-fn Builder.build(mut b: Builder, at: Center, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool {
+fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> minecraft.crowd.Crowd {
+    if !b.explorer.bare && !b.herded.contains(key(at.x, at.z)) {
+        b.herded.insert(key(at.x, at.z), true)
+        for dz in -1..2i32 { for dx in -1..2i32 { let _ = b.explorer.slot(at.x + dx, at.z + dz) } }
+        let light: view minecraft.light.Light = b.light
+        crew.spawner.populate(mut b.explorer.decorator.level, b.seed, at.x, at.z, { x, y, z => light.brightness(x, y, z, 0) })
+    }
+    let out = minecraft.crowd.Crowd.new(at.x, at.z)
+    let slot = b.explorer.slot(at.x, at.z)
+    let level: view minecraft.level.Level = b.explorer.decorator.level
+    let states: view minecraft.block.States = level.terrain.generator.states
+    for found in level.slots[slot].entities {
+        let e = found.clone()
+        e.put("OnGround", .Byte(1))
+        out.add(crew.wardrobe, e, false, { x, y, z => b.light.sky_light(x, y, z) << 20 | b.light.block_light(x, y, z) << 4 }) { x, y, z =>
+            let c: view minecraft.chunk.Chunk = b.slots[b.places.lookup(key(x >> 4, z >> 4)) ?? return false].column.chunk
+            y >= c.min_y && y < c.min_y + c.height && states.full_collision(c.blocks[c.index(x & 15, y, z & 15)])
+        }
+    }
+    out
+}
+
+fn Builder.build(mut b: Builder, at: Center, crew: Crew, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool {
     b.explorer.trim(at.x, at.z)
     for reach in 0..=BORDER {
         for dz in -reach..=reach {
@@ -185,6 +212,8 @@ fn Builder.build(mut b: Builder, at: Center, from: Supply, centers: std.sync.Cha
         }
         if jobs.send(Job { at: place, around: move around }).is_err() { return false }
     }
+    b.jobs += 1
+    if news.send(News.Peopled { crowd: b.gather(at, crew) }).is_err() { return false }
     b.built.insert(key(at.x, at.z), at)
     true
 }
@@ -198,7 +227,7 @@ pub fn generate(terrains: std.sync.Channel<minecraft.terrain.Terrain>, to: Suppl
 }
 
 pub fn build(
-    explorers: std.sync.Channel<minecraft.explorer.Explorer>, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64, radius: i32, has_sky: bool
+    explorers: std.sync.Channel<minecraft.explorer.Explorer>, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64, radius: i32, has_sky: bool, crew: Crew
 ) {
     let explorer = explorers.recv() catch { std.sync.ChannelClosed { .. } => return }
     let center = centers.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -206,13 +235,13 @@ pub fn build(
     let light = minecraft.light.Light.new(g.states, g.world_min_y, g.world_height, has_sky)
     let b = Builder {
         explorer: move explorer, asked: Map.new(), light: move light, slots: [], places: Map.new(), free: [], built: Map.new(), center: center, radius: radius
-        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: !has_sky, jobs: 0
+        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: !has_sky, jobs: 0, seed: seed, herded: Map.new()
     }
     loop {
         while centers.try_recv() is .Ok(to) { b.follow(to) }
         if centers.is_closed() { return }
         if b.next() is .Some(at) {
-            if !b.build(at, from, centers, news, jobs) { return }
+            if !b.build(at, crew, from, centers, news, jobs) { return }
             continue
         }
         if news.send(News.Rested { jobs: b.jobs }).is_err() { return }

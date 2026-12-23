@@ -343,6 +343,8 @@ public class ViewOracle {
                 colors = mix(vector(vector(vector(mix(colors, lamp.blockFactor), lamp.blockLightTint), lamp.skyLightColor), lamp.ambientColor), lamp.skyFactor);
                 Vector4f cloud = ARGB.vector4fFromARGB32(ARGB.colorFromVector4f(camera.attributeProbe().getValue(EnvironmentAttributes.CLOUD_COLOR, partial)));
                 colors = all(colors, cloud.x, cloud.y, cloud.z, cloud.w, camera.attributeProbe().getValue(EnvironmentAttributes.CLOUD_HEIGHT, partial));
+                level.updateSkyBrightness();
+                colors = colors * 31 + level.getSkyDarken();
                 SkyRenderState skies = new SkyRenderState();
                 sky.extractRenderState(level, partial, camera, skies);
                 RenderSystem.getModelViewStack().pushMatrix();
