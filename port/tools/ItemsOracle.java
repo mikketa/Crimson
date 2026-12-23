@@ -166,6 +166,7 @@ public class ItemsOracle {
             }
             MeshOracle.OUT.append('\n');
         }
+        HandsOracle.dump(baked, infos, items.stream().filter(i -> new ItemStack(i).get(DataComponents.ITEM_MODEL) != null).toList());
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(MeshOracle.OUT); }
         System.exit(0);
     }

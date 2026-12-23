@@ -1,0 +1,286 @@
+// What the player sees of itself: the two hands, what they hold, how they sway with the steps and the look, and the gestures of breaking and placing.
+// Port of FirstPersonHandsAndItems, FirstPersonHandsAndItemsRenderer, LivingEntity.SwingState, DefaultPlayerSkin and AvatarRenderer.renderHand.
+// In a tick, first `swing`, `spend`, `used` and `miss` as things happen, then `tick` once the player has moved. `draw` gives the vertices of minecraft.parts,
+// around the eye and in the directions of the world. A whole arm shows only when the main hand is empty.
+// The game learns the speed of a tool from the server one or two ticks later, before its new item rises, so it is known at once here.
+// Not ported: items in use (bows, food, shields, spears that charge), the picture of a map, a loaded crossbow, invisible players and left-handed ones.
+// `special` items (chests, shields, banners, heads) stay invisible, like in minecraft.item_models.
+namespace minecraft.hand
+
+const PI: f32 = 3.141592653589793
+const TWO_PI: f32 = 6.283185307179586
+const RIGHT: u64 = 4
+const LEFT: u64 = 3
+const VERTICES: u64 = 32
+const WIDE: str = """
+    ==right 64 64
+    root
+     right_arm -5 2 0 0 0 0.1|40 16 -3 -2 -2 4 12 4
+      right_sleeve|40 32 -3 -2 -2 4 12 4 +0.25
+    ==left 64 64
+    root
+     left_arm 5 2 0 0 0 -0.1|32 48 -1 -2 -2 4 12 4
+      left_sleeve|48 48 -1 -2 -2 4 12 4 +0.25
+    """
+const SLIM: str = """
+    ==right 64 64
+    root
+     right_arm -5 2 0 0 0 0.1|40 16 -2 -2 -2 3 12 4
+      right_sleeve|40 32 -2 -2 -2 3 12 4 +0.25
+    ==left 64 64
+    root
+     left_arm 5 2 0 0 0 -0.1|32 48 -1 -2 -2 3 12 4
+      left_sleeve|48 48 -1 -2 -2 3 12 4 +0.25
+    """
+const SKINS: [str; 9] = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"]
+const SPEARS: [(str, f32); 7] = [
+    ("wooden_spear", 0.65), ("stone_spear", 0.75), ("copper_spear", 0.85), ("iron_spear", 0.95), ("golden_spear", 0.95), ("diamond_spear", 1.05)
+    ("netherite_spear", 1.15),
+]
+
+pub struct Thing { id: u32, count: i32, name: str }
+
+@derive(Copy, Eq)
+struct Gesture { off: bool, stab: bool, duration: i32 }
+
+pub struct Hands {
+    things: [Thing; 2]
+    heights: [f32; 2]
+    old_heights: [f32; 2]
+    gesture: Option<Gesture>
+    ticks: i32
+    swung: f32
+    old_swung: f32
+    yaw: f32
+    pitch: f32
+    old_yaw: f32
+    old_pitch: f32
+    since_swap: i32
+    since_attack: i32
+    last: str
+}
+
+pub struct Arms { models: Vec<minecraft.parts.Model> }
+
+pub struct Shown { arm: Vec<u32>, faces: minecraft.item_models.Faces }
+
+pub fn nothing() -> Thing { Thing { id: 0, count: 0, name: "" } }
+
+pub fn Thing.is_empty(t: Thing) -> bool { t.count <= 0 }
+
+fn Thing.matches(a: Thing, b: Thing) -> bool { a.is_empty() && b.is_empty() || a.count == b.count && a.id == b.id }
+
+pub fn Hands.new() -> Hands {
+    Hands {
+        things: [nothing(), nothing()], heights: [0.0, 0.0], old_heights: [0.0, 0.0], gesture: .None, ticks: 0, swung: 0.0, old_swung: 0.0
+        yaw: 0.0, pitch: 0.0, old_yaw: 0.0, old_pitch: 0.0, since_swap: 0, since_attack: 0, last: ""
+    }
+}
+
+pub fn skin(id: Vec<i32>) -> (str, bool) {
+    let hash: i32 = 0
+    for v in id { hash = hash ^ v }
+    let i = minecraft.mth.floor_mod(hash, 18).to_u64()
+    ("${if i < 9 { "slim" } else { "wide" }}/${SKINS[i % 9]}", i < 9)
+}
+
+pub fn Arms.new(slim: bool) -> Arms {
+    let out = Arms { models: [] }
+    minecraft.parts.read(mut out.models, if slim { SLIM } else { WIDE })
+    out
+}
+
+fn spear(name: str) -> f32 {
+    for (own, duration) in SPEARS { if own == name { return duration } }
+    0.0
+}
+
+fn slowness(name: str) -> f64 {
+    if spear(name) > 0.0 { return (1.0 / spear(name)).to_f64() - 4.0 }
+    let slow: f32 = 0.0
+    if name.ends_with("_sword") { slow = -2.4 }
+    if name.ends_with("_shovel") { slow = -3.0 }
+    if name.ends_with("_pickaxe") { slow = -2.8 }
+    if name.ends_with("_axe") { slow = if name.starts_with("wooden") || name.starts_with("stone") || name.starts_with("copper") { -3.2 } else if name.starts_with("iron") { -3.1 } else { -3.0 } }
+    if name.ends_with("_hoe") {
+        slow = if name.starts_with("wooden") || name.starts_with("golden") { -3.0 } else if name.starts_with("iron") { -1.0 } else if name.starts_with("stone") || name.starts_with("copper") { -2.0 } else { 0.0 }
+    }
+    if name == "mace" { slow = -3.4 }
+    if name == "trident" { slow = -2.9 }
+    slow.to_f64()
+}
+
+fn delay(name: str) -> f32 { (1.0 / (4.0 + slowness(name)) * 20.0).to_f32() }
+
+pub fn is_spear(name: str) -> bool { spear(name) > 0.0 }
+
+pub fn Hands.is_ready(h: Hands, name: str) -> bool { !is_spear(name) || h.since_attack.to_f32() / delay(name) >= 1.0 }
+
+pub fn Hands.swing(mut h: Hands, off: bool, attacks: str) {
+    if h.gesture is .Some(g) && h.ticks <= g.duration / 2 && h.ticks > 0 { return }
+    let next = if is_spear(attacks) { Gesture { off: off, stab: true, duration: (spear(attacks) * 20.0).to_i32() } } else { Gesture { off: off, stab: false, duration: 6 } }
+    if h.gesture != .Some(next) {
+        h.swung = 0.0
+        h.old_swung = 0.0
+    }
+    h.gesture = .Some(next)
+    h.ticks = 0
+}
+
+pub fn Hands.used(mut h: Hands, off: bool) { 
+    let i: u64 = if off { 1 } else { 0 }
+    h.heights[i] = 0.0
+}
+
+pub fn Hands.miss(mut h: Hands) {
+    h.since_attack = 0
+    h.since_swap = 0
+}
+
+pub fn Hands.stabbed(mut h: Hands) { h.since_attack = 0 }
+
+pub fn Hands.spend(mut h: Hands, off: bool, from: Thing, count: i32) {
+    let i: u64 = if off { 1 } else { 0 }
+    if h.things[i].id == from.id && h.things[i].count == from.count { h.things[i].count = count }
+}
+
+fn Hands.tick_swing(mut h: Hands) {
+    h.old_swung = h.swung
+    let .Some(g) = h.gesture else {
+        h.swung = 0.0
+        return
+    }
+    if g.duration > 0 { h.swung = minecraft.mth.min(h.ticks.to_f32() / g.duration.to_f32(), 1.0) }
+    h.ticks += 1
+    if h.ticks - 1 > g.duration {
+        h.gesture = .None
+        h.swung = 0.0
+    }
+}
+
+pub fn Hands.tick(mut h: Hands, move main: Thing, move off: Thing, yaw: f32, pitch: f32) {
+    h.tick_swing()
+    h.old_yaw = h.yaw
+    h.old_pitch = h.pitch
+    h.pitch = h.pitch + (pitch - h.pitch) * 0.5
+    h.yaw = h.yaw + (yaw - h.yaw) * 0.5
+    h.since_attack += 1
+    h.since_swap += 1
+    let name = if main.is_empty() { "" } else { main.name.clone() }
+    if name != h.last {
+        h.miss()
+        h.last = name.clone()
+    }
+    h.old_heights = h.heights
+    let raised = minecraft.mth.clamp((h.since_swap.to_f32() + 1.0) / delay(name), 0.0, 1.0)
+    let targets: [f32; 2] = [raised * raised * raised, 1.0]
+    let next: [Thing; 2] = [move main, move off]
+    for i in 0..2u64 {
+        let same = h.things[i].matches(next[i])
+        h.heights[i] = h.heights[i] + minecraft.mth.clamp((if same { targets[i] } else { 0.0 }) - h.heights[i], -0.4, 0.4)
+        if same || h.heights[i] < 0.1 { h.things[i] = next[i].clone() }
+    }
+}
+
+fn swayed(at: minecraft.poses.Pose, p: minecraft.player.Player, partial: f32) -> minecraft.poses.Pose {
+    let walked = -(p.walked + (p.walked - p.old_walked) * partial)
+    let bob = minecraft.mth.lerp(partial, p.old_bob, p.bob)
+    let sin = minecraft.mth.sin((walked * PI).to_f64())
+    let cos = minecraft.mth.cos((walked * PI).to_f64())
+    let out = at.moved(sin * bob * 0.5, -(cos * bob).abs(), 0.0).degrees(2, sin * bob * 3.0)
+    out.degrees(0, (minecraft.mth.cos((walked * PI - 0.2).to_f64()) * bob).abs() * 5.0)
+}
+
+fn root(v: f32) -> f32 { v.to_f64().sqrt().to_f32() }
+
+fn wave(v: f32) -> f32 { minecraft.mth.sin(v.to_f64()) }
+
+fn arm(at: minecraft.poses.Pose, down: f32, attack: f32) -> minecraft.poses.Pose {
+    let fast = root(attack)
+    let x = -0.3f32 * wave(fast * PI)
+    let y = 0.4f32 * wave(fast * TWO_PI)
+    let z = -0.4f32 * wave(attack * PI)
+    let out = at.moved(x + 0.64000005, y + -0.6 + down * -0.6, z + -0.71999997).degrees(1, 45.0)
+    let roll = wave(attack * attack * PI)
+    let turn = wave(fast * PI)
+    out = out.degrees(1, turn * 70.0).degrees(2, roll * -20.0).moved(-1.0, 3.6, 3.5)
+    out.degrees(2, 120.0).degrees(0, 200.0).degrees(1, -135.0).moved(5.6, 0.0, 0.0)
+}
+
+fn whack(at: minecraft.poses.Pose, attack: f32, side: f32) -> minecraft.poses.Pose {
+    let x = -0.4f32 * wave(root(attack) * PI)
+    let y = 0.2f32 * wave(root(attack) * TWO_PI)
+    let z = -0.2f32 * wave(attack * PI)
+    let out = at.moved(side * x, y, z).degrees(1, side * (45.0 + wave(attack * attack * PI) * -20.0))
+    let turn = wave(root(attack) * PI)
+    out.degrees(2, side * turn * -20.0).degrees(0, turn * -80.0).degrees(1, side * -45.0)
+}
+
+fn progress(time: f32, start: f32, end: f32) -> f32 { minecraft.mth.clamp((time - start) / (end - start), 0.0, 1.0) }
+
+fn sharp(x: f32) -> f32 {
+    if x == 0.0 || x == 1.0 { return x }
+    let power = if x < 0.5 { 20.0 * x.to_f64() - 10.0 } else { -20.0 * x.to_f64() + 10.0 }
+    let v = minecraft.libm.pow(2.0, power)
+    (if x < 0.5 { v / 2.0 } else { (2.0 - v) / 2.0 }).to_f32()
+}
+
+fn stab(at: minecraft.poses.Pose, attack: f32, side: f32) -> minecraft.poses.Pose {
+    let start = -(minecraft.mth.cos((PI * progress(attack, 0.0, 0.05)).to_f64()) - 1.0) / 2.0
+    let x = progress(attack, 0.05, 0.2) - 1.0
+    let middle = 1.0f32 + 2.70158f32 * (x * x * x) + 1.70158f32 * (x * x)
+    let end = sharp(progress(attack, 0.4, 1.0))
+    let out = at.moved(side * 0.1 * (start - middle), -0.075f32 * (start - end), 0.65f32 * (start - middle)).degrees(0, -70.0f32 * (start - end))
+    out.moved(0.0, 0.0, (-0.25f64 * (end - middle).to_f64()).to_f32())
+}
+
+pub fn Hands.gone(h: Hands, partial: f32) -> f32 { minecraft.mth.lerp(partial, h.old_swung, if h.swung >= h.old_swung { h.swung } else { h.swung + 1.0 }) }
+
+fn Hands.placed(h: Hands, i: u64, at: minecraft.poses.Pose, down: f32, attack: f32) -> minecraft.poses.Pose {
+    let side: f32 = if i == 1 { -1.0 } else { 1.0 }
+    let out = at.moved(side * 0.56, -0.52f32 + down * -0.6, -0.72)
+    if h.things[i].name == "crossbow" { return whack(out, attack, side) }
+    let .Some(g) = h.gesture else { return out }
+    if g.off != (i == 1) { return out }
+    if g.stab { stab(out, attack, side) } else { whack(out, attack, side) }
+}
+
+pub fn sorted(vertices: Vec<u32>) -> Vec<u32> {
+    let keys: Vec<f32> = []
+    let turns: Vec<u64> = []
+    for q in 0..vertices.len() / VERTICES {
+        let far: [f32; 3] = [0.0; 3]
+        for i in 0..3u64 { far[i] = (std.f32.from_bits(vertices[q * VERTICES + i]) + std.f32.from_bits(vertices[q * VERTICES + VERTICES / 2 + i])) / 2.0 }
+        keys.push(far[0] * far[0] + far[1] * far[1] + far[2] * far[2])
+        turns.push(q)
+    }
+    turns.sort_by { a, b => keys[b].to_bits().cmp(keys[a].to_bits()) }
+    let out: Vec<u32> = []
+    for q in turns { for i in 0..VERTICES { out.push(vertices[q * VERTICES + i]) } }
+    out
+}
+
+pub fn Hands.draw(
+    h: Hands, items: minecraft.item_models.Items, arms: Arms, view: minecraft.matrix4.Matrix4, p: minecraft.player.Player, partial: f32, bobbing: bool, light: u32,
+) -> Shown {
+    let back = minecraft.matrix4.IDENTITY
+    for r in 0..3u64 { for c in 0..3u64 { back.m[c * 4 + r] = view.m[r * 4 + c] } }
+    let at = minecraft.poses.START.placed(back)
+    if bobbing { at = swayed(at, p, partial) }
+    at = at.degrees(0, (p.pitch - minecraft.mth.lerp(partial, h.old_pitch, h.pitch)) * 0.1)
+    at = at.degrees(1, (p.yaw - minecraft.mth.lerp(partial, h.old_yaw, h.yaw)) * 0.1)
+    let out = Shown { arm: [], faces: minecraft.item_models.Faces.new() }
+    let attack = h.gone(partial)
+    let off = if h.gesture is .Some(g) { g.off } else { false }
+    for i in 0..2u64 {
+        let own: f32 = if off == (i == 1) { attack } else { 0.0 }
+        let scale: f32 = if is_spear(h.things[i].name) && !h.things[i].is_empty() { 1.95 } else { 1.0 }
+        let down = scale * (1.0 - minecraft.mth.lerp(partial, h.old_heights[i], h.heights[i]))
+        if h.things[i].is_empty() {
+            if i == 0 { arms.models[0].draw(mut out.arm, arm(at, down, own), minecraft.parts.Ink { light: light }) }
+            continue
+        }
+        if items.knows(h.things[i].name) { items.draw(mut out.faces, h.things[i].name, if i == 0 { RIGHT } else { LEFT }, h.placed(i, at, down, own), light) }
+    }
+    out
+}

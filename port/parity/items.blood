@@ -76,5 +76,8 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         for lamp in minecraft.item_models.lamps(flat) { for v in lamp { b.push_str(" ${v.to_bits()}") } }
         b.push_str("\n")
     }
+    let taken: Vec<str> = []
+    for name in names { if name != "air" && !name.starts_with("block/") { taken.push(name.clone()) } }
+    minecraft.hands_parity.dump(mut b, items, taken)
     std.sys.Stdio.write_out(b)?
 }
