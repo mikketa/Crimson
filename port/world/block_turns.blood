@@ -22,18 +22,18 @@ fn turned_word(word: str, quarters: u64) -> str {
     for i in 0..4u64 {
         if RING[i] == word { return RING[(i + quarters) % 4].clone() }
     }
-    if quarters % 2 == 1 && word == "x" { return "z".clone() }
-    if quarters % 2 == 1 && word == "z" { return "x".clone() }
+    if quarters % 2 == 1 && word == "x" { return "z" }
+    if quarters % 2 == 1 && word == "z" { return "x" }
     word.clone()
 }
 
 fn mirrored_word(word: str, m: Mirror) -> str {
     match m {
         .LeftRight => {
-            if word == "north" { "south".clone() } else if word == "south" { "north".clone() } else { word.clone() }
+            if word == "north" { "south" } else if word == "south" { "north" } else { word.clone() }
         },
         .FrontBack => {
-            if word == "east" { "west".clone() } else if word == "west" { "east".clone() } else { word.clone() }
+            if word == "east" { "west" } else if word == "west" { "east" } else { word.clone() }
         },
         .None => word.clone(),
     }
