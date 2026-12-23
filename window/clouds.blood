@@ -12,7 +12,8 @@ pub struct Sky { clouds: minecraft.clouds.Clouds, look: u64, faces: u64, count: 
 pub fn Sky.new(image: minecraft.png.Image, look: u64) -> Sky { Sky { clouds: minecraft.clouds.Clouds.new(image), look: look, faces: 0, count: 0, last: .None } }
 
 pub fn Sky.prepare(mut s: Sky, g: window.gpu.Gpu, pass: u64, c: Cover) needs { window.sdl.Sdl } {
-    if s.last is .Some(l) && l.x == c.spot.x && l.z == c.spot.z && l.side == c.spot.side { return }
+    let fresh = if s.last is .Some(l) { l.x == c.spot.x && l.z == c.spot.z && l.side == c.spot.side } else { false }
+    if fresh { return }
     s.last = .Some(c.spot)
     let faces = s.clouds.faces(c.spot, c.range)
     g.drop(s.faces)
