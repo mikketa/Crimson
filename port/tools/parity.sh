@@ -27,7 +27,7 @@ cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
 "$blood" build minecraft.main -o "$out/crimson" &
 build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
-(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table/blocks data/minecraft/loot_table/till data/minecraft/loot_table/carve data/minecraft/loot_table/harvest data/minecraft/block_transformer data/minecraft/predicate data/minecraft/tags/item data/minecraft/timeline data/minecraft/tags/timeline)
+(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table data/minecraft/recipe data/minecraft/block_transformer data/minecraft/predicate data/minecraft/tags/item data/minecraft/timeline data/minecraft/tags/timeline)
 wait "$build"
 mkdir -p "$out/saves" "$out/sizes" "$out/far" "$cache"
 key="$({ find "$MC_LIBS" -name '*.jar' -printf '%f %s\n' | LC_ALL=C sort; "$MC_JAVA/bin/java" -version 2>&1; echo "$JDK_JAVA_OPTIONS"; sha256sum < "$MC_JAR"; sha256sum tools/*.java parity/*.txt; } | sha256sum | cut -c1-32)"
@@ -91,7 +91,7 @@ sound() { MC_JAVA="$MC_JAVA" ./tools/sound.sh "$out" "$cp" "$MC_JAR" "$cache/$ke
 play() { compare play play; }
 
 menus() {
-    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/recipe data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment)
+    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment)
     compare menus menus
 }
 alive() { compare alive alive; }
@@ -99,6 +99,8 @@ alive() { compare alive alive; }
 bodies() { compare bodies bodies; }
 
 tools() { compare tools tools; }
+
+creatures() { compare creatures creatures; }
 
 saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
 
@@ -146,7 +148,7 @@ light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
 
 mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
 
-lanes=(numbers ground structures corners play alive tools bodies menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items sound)
+lanes=(numbers ground structures corners play alive tools bodies menus creatures saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items sound)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &

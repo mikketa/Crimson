@@ -70,6 +70,12 @@ public class BodiesOracle extends AliveOracle {
         } else if (e instanceof ExperienceOrb) {
             e.setYRot(dice.nextFloat() * 360.0F);
             e.setDeltaMovement((dice.nextDouble() * 0.2 - 0.1) * 2.0, dice.nextDouble() * 0.2 * 2.0, (dice.nextDouble() * 0.2 - 0.1) * 2.0);
+        } else if (e instanceof Mob mob) {
+            field(LivingEntity.class, "activeEffects").set(mob, new java.util.TreeMap<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>, net.minecraft.world.effect.MobEffectInstance>(
+                java.util.Comparator.comparingInt(spell -> net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getId(spell.value()))));
+            mob.yHeadRot = dice.nextFloat() * (float) (Math.PI * 2);
+            if (start == Start.HURLED) mob.setYRot(mob.yHeadRot);
+            if (mob instanceof net.minecraft.world.entity.animal.chicken.Chicken chicken) chicken.eggTime = dice.nextInt(6000) + 6000;
         }
     }
 
@@ -182,7 +188,7 @@ public class BodiesOracle extends AliveOracle {
                 kinds = mix(mix(mix(kinds, Block.getId(falling.getBlockState())), falling.time), falling.getStartPos());
                 kinds = mix(kinds, field(FallingBlockEntity.class, "cancelDrop").getBoolean(e) ? 1 : 0);
             } else if (e instanceof PrimedTnt tnt) kinds = mix(kinds, tnt.getFuse());
-            else throw new IllegalStateException("an entity that nobody expected: " + e);
+            else if (!(e instanceof Mob)) throw new IllegalStateException("an entity that nobody expected: " + e);
             kinds = mix(kinds, peek(e));
         }
         Oracle.line("bodies_count", all.size());

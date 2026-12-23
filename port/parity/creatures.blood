@@ -1,0 +1,265 @@
+// Farm animals, in the same order as tools/CreaturesOracle.java: what blocks mean to a walker, then herds on broken ground, tick after tick.
+// They are struck, enchanted, fed, shorn and lured while the ground changes under them. Every creature is compared whole after every tick.
+namespace minecraft.play_parity
+
+const PASTURE: str = """
+    air air air air grass_block grass_block dirt stone water water lava oak_fence cobblestone_wall oak_fence_gate oak_trapdoor oak_door iron_door
+    white_carpet snow oak_leaves rail powered_rail cauldron water_cauldron honey_block slime_block oak_slab oak_stairs cactus sweet_berry_bush
+    campfire magma_block wither_rose powder_snow lily_pad cobweb short_grass fern fire ladder vine farmland farmland farmland farmland dirt_path soul_sand ice bubble_column
+    pointed_dripstone cocoa chest big_dripleaf amethyst_block turtle_egg oak_pressure_plate stone_pressure_plate hay_block red_bed scaffolding
+    glass_pane lantern flower_pot soul_campfire lava_cauldron
+    """
+const OFFERS: str = """
+    wheat carrot potato beetroot wheat_seeds melon_seeds pumpkin_seeds carrot_on_a_stick stone shears
+    """
+
+fn Stage.grounds(mut t: Stage) {
+    let count = t.g.world.level.terrain.generator.states.len()
+    for i in 0..count { t.say("creatures_ground", mix(signed(t.g.world.herds.grounds[i]), if t.g.world.herds.passable[i] { 1 } else { 0 })) }
+    for breed in BREEDS {
+        for ground in 0..27i32 { t.say("creatures_toll", minecraft.living.Mob { breed: breed }.toll(ground).to_bits().to_u64()) }
+    }
+    for _ in 0..2000u64 {
+        let amount = t.r.next_float() * 40.0
+        let armor = t.r.next_float() * 24.0
+        t.say("creatures_armor", minecraft.living.softened(amount, armor, t.r.next_float() * 12.0).to_bits().to_u64())
+    }
+    for _ in 0..4000u64 {
+        let y = (t.r.next_double() - 0.5) * 20.0
+        let x = (t.r.next_double() - 0.5) * 20.0
+        t.say("creatures_angle", minecraft.living.arc_tangent(y, x).to_bits())
+    }
+    for a in 0..16u64 { for b in 0..16u64 { t.say("creatures_mix", t.g.world.herds.mixes.lookup((a, b)) ?? if a == b { a } else { 99 }) } }
+}
+
+fn Stage.landscape(mut t: Stage, center: minecraft.pos.Pos) {
+    let rough = t.roll(4) + 3
+    for z in -9..=9i32 {
+        for x in -9..=9i32 {
+            let ground = if t.roll(3) == 0 { t.one_of(PASTURE) } else { t.block("grass_block") }
+            if t.roll(rough) != 0 { ground = t.block("grass_block") }
+            t.quietly(center.offset(x, -2, z), minecraft.block.STONE)
+            t.quietly(center.offset(x, -1, z), ground)
+            for y in 0..2i32 {
+                if t.roll(rough * (y + 1)) != 0 { break }
+                let state = t.one_of(PASTURE)
+                if t.roll(3) == 0 { state = t.any_state(t.g.world.block_of(state)) }
+                t.quietly(center.offset(x, y, z), state)
+            }
+        }
+    }
+    t.g.world.settle()
+}
+
+const BREEDS: [minecraft.living.Breed; 4] = [
+    minecraft.living.Breed.Cow, minecraft.living.Breed.Pig, minecraft.living.Breed.Sheep, minecraft.living.Breed.Chicken,
+]
+const SPELLS: [minecraft.living.Spell; 14] = [
+    minecraft.living.Spell.Speed, minecraft.living.Spell.Slowness, minecraft.living.Spell.JumpBoost, minecraft.living.Spell.Regeneration
+    minecraft.living.Spell.Resistance, minecraft.living.Spell.FireResistance, minecraft.living.Spell.WaterBreathing, minecraft.living.Spell.Poison
+    minecraft.living.Spell.Wither, minecraft.living.Spell.Absorption, minecraft.living.Spell.Levitation, minecraft.living.Spell.SlowFalling
+    minecraft.living.Spell.Healing, minecraft.living.Spell.Harming
+]
+const CAUSES: [minecraft.living.Cause; 20] = [
+    minecraft.living.Cause.InFire, minecraft.living.Cause.Campfire, minecraft.living.Cause.OnFire, minecraft.living.Cause.Lava
+    minecraft.living.Cause.HotFloor, minecraft.living.Cause.InWall, minecraft.living.Cause.Cramming, minecraft.living.Cause.Drown
+    minecraft.living.Cause.Fall, minecraft.living.Cause.Stalagmite, minecraft.living.Cause.Cactus, minecraft.living.Cause.BerryBush
+    minecraft.living.Cause.Freeze, minecraft.living.Cause.Blast, minecraft.living.Cause.Magic, minecraft.living.Cause.Wither
+    minecraft.living.Cause.Void, minecraft.living.Cause.Generic, minecraft.living.Cause.Creature, minecraft.living.Cause.Player
+]
+
+fn Stage.raise(mut t: Stage, center: minecraft.pos.Pos, breeds: i32) {
+    let at = t.point(center, 7)
+    let high = t.roll(4) == 0
+    at.y = center.y.to_f64() + t.roll(if high { 14 } else { 3 }).to_f64() * 0.5
+    let breed = BREEDS[(if breeds < 4 { breeds } else { t.roll(4) }).to_u64()]
+    let e = t.g.world.creature(breed, at)
+    e.life.looks = t.roll(if breed == .Sheep { 16 } else { 3 }).to_u64()
+    let young = t.roll(4)
+    let age = t.roll(200)
+    if young < 2 { t.g.world.set_age(mut e, if young == 0 { -age - 1 } else { age }) }
+    let love = t.roll(3)
+    let long = t.roll(600)
+    if love != 0 { e.life.love = long }
+    let egg = t.roll(120) + 1
+    if breed == .Chicken { e.life.egg_time = egg }
+    let armor = t.roll(3)
+    if armor == 0 {
+        e.life.armor = 8.0
+        e.life.toughness = 3.0
+    }
+    if t.roll(10) == 0 { e.fire = 60 }
+    t.g.world.spawn(move e)
+}
+
+fn Stage.pick(mut t: Stage) -> Option<u64> {
+    let animals: Vec<u64> = []
+    for i in 0..t.g.world.bodies.all.len() { if !t.g.world.bodies.all[i].gone && t.g.world.bodies.all[i].mob().is_some() { animals.push(i) } }
+    let n = t.roll(1000)
+    if animals.is_empty() { .None } else { .Some(animals[n.to_u64() % animals.len()]) }
+}
+
+fn Stage.bother(mut t: Stage, center: minecraft.pos.Pos) {
+    let kind = t.roll(8)
+    let a = t.roll(1000)
+    let b = t.roll(1000)
+    let c = t.roll(1000)
+    let picked = t.pick()
+    let other = t.pick()
+    t.seed()
+    if kind < 2 {
+        let at = center.offset(a % 13 - 6, b % 3 - 1, c % 13 - 6)
+        let state = t.one_of(PASTURE)
+        if t.roll(3) == 0 { state = minecraft.block.AIR }
+        let _ = t.g.world.set(at, state)
+        return
+    }
+    let i = picked ?? return
+    let id = t.g.world.bodies.all[i].id
+    if kind == 6 {
+        let _ = t.g.world.feed(id, t.item_of(OFFERS))
+        return
+    }
+    if kind == 7 {
+        let _ = t.g.world.shear(id)
+        return
+    }
+    let e = t.g.world.bodies.all[i].clone()
+    if kind == 5 {
+        let spell = if e.life.effects.is_empty() { SPELLS[a.to_u64() % 14] } else { e.life.effects[0].spell }
+        e.enchant(spell, b % 4, c % 90 + 1)
+    } else {
+        let blow = minecraft.living.Blow { cause: CAUSES[a.to_u64() % 20], amount: (b % 13).to_f32() * if c % 8 == 0 { 2.5 } else { 0.5 } }
+        if blow.cause == .Creature {
+            let j = other ?? return
+            blow.by = t.g.world.bodies.all[j].id
+            blow.from = .Some(t.g.world.bodies.all[j].at)
+        }
+        if blow.cause == .Player {
+            let .Some(near) = t.g.world.bodies.near else { return }
+            blow.by = -2
+            blow.from = .Some(near.at)
+        }
+        let _ = t.g.world.strike(mut e, blow)
+    }
+    t.g.world.keep(e)
+}
+
+fn floated(hash: u64, v: f32) -> u64 { mix(hash, v.to_bits().to_u64()) }
+
+fn body_of(hash: u64, l: minecraft.living.Life) -> u64 {
+    let out = floated(floated(floated(hash, l.health), l.absorption), l.last_hurt)
+    for v in [l.air, l.hurt_time, l.shield, l.death_time, l.by_player, l.attacker, l.attacked_at, l.idle, l.voice] { out = mix(out, signed(v)) }
+    for f in l.effects { for layer in f.layers { out = mix(mix(out, signed(layer.power)), signed(layer.left)) } }
+    flagged(out, l.dead)
+}
+
+fn face_of(hash: u64, e: minecraft.living.Entity) -> u64 {
+    let out = hash
+    for v in [e.yaw, e.pitch, e.life.head_yaw, e.life.body_yaw, e.life.poise.head] { out = floated(out, v) }
+    mix(out, signed(e.life.poise.still))
+}
+
+fn gait_of(hash: u64, e: minecraft.living.Entity) -> u64 {
+    let out = mix(flagged(vector(vector(hash, e.at), e.velocity), e.on_ground), e.fall_distance.to_bits())
+    for v in [e.life.walked, e.life.flown, e.life.next_step, e.life.speed, e.life.push_z] { out = floated(out, v) }
+    flagged(mix(mix(mix(out, signed(e.life.jump_delay)), signed(e.fire)), signed(e.frozen)), e.life.jumping)
+}
+
+fn since(now: i64, then: i64) -> u64 { if then == 0 { 0 } else { (now - then + 1).to_u64() } }
+fn mind_of(hash: u64, l: minecraft.living.Life, now: i64) -> u64 {
+    let out = hash
+    for goal in l.goals { out = flagged(mix(out, signed(goal.time)), goal.running) }
+    if l.route.way is .Some(way) {
+        out = flagged(spot(mix(out, way.next), way.target), way.reached)
+        for s in way.steps { out = mix(spot(out, minecraft.pos.at(s.x, s.y, s.z)), signed(s.ground)) }
+    }
+    out = flagged(mix(mix(mix(out, l.route.timer.to_u64()), l.route.limit.to_bits()), since(now, l.route.redone)), l.route.late)
+    let drift: i32 = match l.drive.drift {
+        .Wait => 0,
+        .Move => 1,
+        .Jump => 3,
+    }
+    mix(mix(mix(mix(mix(out, signed(drift)), l.drive.x.to_bits()), l.drive.y.to_bits()), l.drive.z.to_bits()), l.drive.pace.to_bits())
+}
+
+fn farm_of(hash: u64, e: minecraft.living.Entity) -> u64 {
+    let l = e.life.clone()
+    let out = hash
+    for v in [l.age, l.forced_age, l.age_timer, l.love, l.grazing, l.egg_time] { out = mix(out, signed(v)) }
+    if e.kind is .Mob(mob) && mob.breed == .Chicken { for v in [l.flap, l.flap_speed, l.flapping, l.next_flap] { out = floated(out, v) } }
+    let dice = e.random.clone()
+    mix(flagged(mix(out, l.looks), l.sheared), signed(dice.next_int()))
+}
+
+fn Stage.creatures(mut t: Stage) {
+    let sums = [0u64, 0, 0, 0, 0]
+    let count: i32 = 0
+    for e in t.g.world.bodies.all.clone() {
+        if e.gone || e.mob() is .None { continue }
+        count += 1
+        sums[0] = body_of(mix(sums[0], signed(e.id)), e.life)
+        sums[1] = face_of(sums[1], e)
+        sums[2] = gait_of(sums[2], e)
+        sums[3] = mind_of(sums[3], e.life, t.g.world.time)
+        sums[4] = farm_of(sums[4], e)
+    }
+    t.say("creatures_count", signed(count))
+    t.say("creatures_body", sums[0])
+    t.say("creatures_face", sums[1])
+    t.say("creatures_gait", sums[2])
+    t.say("creatures_mind", sums[3])
+    t.say("creatures_farm", sums[4])
+}
+
+fn Stage.pasture(mut t: Stage) {
+    for n in 0..240i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        t.landscape(center)
+        let at = t.point(center, 6)
+        at.y = center.y.to_f64()
+        let main = t.item_of(OFFERS)
+        let off = t.item_of(OFFERS)
+        let sneaks = t.roll(3) == 0
+        t.g.world.bodies.near = .None
+        if t.roll(4) != 0 {
+            t.player.at = at
+            t.g.show_player(t.player)
+            if t.g.world.bodies.near is .Some(near) {
+                t.g.world.bodies.near = .Some(minecraft.living.Someone {
+                    box: minecraft.phys.Aabb { x0: at.x - 0.3, y0: at.y, z0: at.z - 0.3, x1: at.x + 0.3, y1: at.y + 1.8, z1: at.z + 0.3 }
+                    eyes: 1.62, hands: [main, off], sneaks: sneaks, ..near
+                })
+            }
+        }
+        let breeds = t.roll(8)
+        for _ in 0..t.roll(8) + 3 { t.raise(center, breeds) }
+        let calm = t.roll(3) == 0
+        for i in 0..150u64 {
+            if !calm && i % 7 == 3 { t.bother(center) }
+            t.pass()
+            t.creatures()
+            if i % 10 == 9 { t.watch(center, 6) }
+        }
+        t.lacks()
+    }
+    t.g.world.bodies.near = .None
+}
+
+pub fn dump_creatures(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.g.world.bodies.awake = true
+    t.g.world.random_speed = 0
+    for x in -2..=1i32 { for z in -2..=1i32 { t.g.world.ticking.push((x, z)) } }
+    t.g.world.time = 2
+    t.grounds()
+    t.pasture()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}
