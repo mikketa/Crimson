@@ -515,6 +515,37 @@ public class CratesOracle extends BodiesOracle {
         }
     }
 
+    static void pockets() throws Exception {
+        EntityEquipment worn = (EntityEquipment) field(LivingEntity.class, "equipment").get(player);
+        String[] places = "feet legs chest head offhand".split(" ");
+        leave();
+        for (int n = 0; n < 200; n++) {
+            cooked = any(COOKED);
+            CompoundTag tag = new CompoundTag();
+            player.getInventory().clearContent();
+            player.getInventory().setSelectedSlot(random.nextInt(9));
+            if (random.nextInt(8) != 0) tag.put("Inventory", inside(38, 1, true));
+            if (random.nextInt(8) != 0) tag.put("EnderItems", inside(29, 1, true));
+            CompoundTag on = new CompoundTag();
+            for (String place : places) if (random.nextInt(3) == 0) on.put(place, goods(1));
+            if (!on.isEmpty()) tag.put("equipment", on);
+            ValueInput from = input(tag);
+            player.getInventory().load(from.listOrEmpty("Inventory", net.minecraft.world.ItemStackWithSlot.CODEC));
+            player.getEnderChestInventory().fromSlots(from.listOrEmpty("EnderItems", net.minecraft.world.ItemStackWithSlot.CODEC));
+            worn.setAll(from.read("equipment", EntityEquipment.CODEC).orElseGet(EntityEquipment::new));
+            long hash = 7;
+            for (int i = 0; i < 41; i++) hash = mix(hash, MenusOracle.hash(player.getInventory().getItem(i)));
+            for (int i = 0; i < 27; i++) hash = mix(hash, MenusOracle.hash(player.getEnderChestInventory().getItem(i)));
+            Oracle.line("pockets_read", hash);
+            for (int i = 0; i < 6; i++) player.getInventory().setItem(random.nextInt(41), random.nextInt(3) == 0 ? ItemStack.EMPTY : made(goods(1)));
+            TagValueOutput out = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
+            player.getInventory().save(out.list("Inventory", net.minecraft.world.ItemStackWithSlot.CODEC));
+            player.getEnderChestInventory().storeAsSlots(out.list("EnderItems", net.minecraft.world.ItemStackWithSlot.CODEC));
+            if (!worn.isEmpty()) out.store("equipment", EntityEquipment.CODEC, worn);
+            Oracle.line("pockets_kept", MenusOracle.hash(out.buildResult()));
+        }
+    }
+
     static void busy(WorldOracle.Server server) {
         try {
             counter = (java.util.concurrent.atomic.AtomicInteger) field(ServerLevel.class, "ENTITY_COUNTER").get(null);
@@ -530,6 +561,7 @@ public class CratesOracle extends BodiesOracle {
             crates();
             lids();
             pots();
+            pockets();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

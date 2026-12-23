@@ -509,6 +509,33 @@ fn Stage.crates(mut t: Stage) {
     }
 }
 
+fn Stage.belongings(mut t: Stage) {
+    for _ in 0..200u64 {
+        let cooked = t.any_name(COOKED)
+        let tag = minecraft.nbt.Compound.new()
+        t.g.inventory = minecraft.store.Owner.new()
+        t.g.ender = minecraft.store.Store.new(27)
+        t.g.inventory.select(t.roll(9).to_u64())
+        if t.roll(8) != 0 { tag.put("Inventory", t.inside(cooked, 38, 1, true)) }
+        if t.roll(8) != 0 { tag.put("EnderItems", t.inside(cooked, 29, 1, true)) }
+        let on = minecraft.nbt.Compound.new()
+        for place in ["feet", "legs", "chest", "head", "offhand"] { if t.roll(3) == 0 { on.put(place, .Compound(t.goods(cooked, 1))) } }
+        if !on.entries.is_empty() { tag.put("equipment", .Compound(move on)) }
+        minecraft.visit.fill_pockets(t.g.world.rules.kinds, tag, mut t.g.inventory, mut t.g.ender)
+        let hash: u64 = 7
+        for i in 0..41u64 { hash = mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, t.g.inventory.get(i))) }
+        for s in t.g.ender.slots { hash = mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, s)) }
+        t.say("pockets_read", hash)
+        for _ in 0..6u64 {
+            let slot = t.roll(41).to_u64()
+            let stack = if t.roll(3) == 0 { minecraft.item_stack.nothing() } else { t.made(t.goods(cooked, 1)) }
+            t.g.inventory.put(slot, stack)
+        }
+        minecraft.visit.empty_pockets(t.g.world.rules.kinds, t.g.inventory, t.g.ender, mut tag)
+        t.say("pockets_kept", minecraft.menus_parity.hash_tag(.Compound(tag)))
+    }
+}
+
 pub fn dump_crates(mut b: std.bytes.Bytes, root: str)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -522,5 +549,6 @@ pub fn dump_crates(mut b: std.bytes.Bytes, root: str)
     t.crates()
     t.lids()
     t.pots()
+    t.belongings()
     b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
 }
