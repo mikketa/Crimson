@@ -1,0 +1,752 @@
+// The menus and what they need, in the same order as tools/MenusOracle.java.
+namespace minecraft.menus_parity
+
+const POOL: str = """
+    stone stone oak_planks oak_planks oak_log stick iron_ingot diamond_sword diamond_sword iron_helmet golden_boots elytra shield bucket
+    bucket lava_bucket water_bucket honey_bottle bundle red_bundle shulker_box white_banner ender_pearl ender_pearl carved_pumpkin coal
+    coal leather_chestplate red_dye wet_sponge iron_sword milk_bucket
+    """
+
+const SPECIAL: str = """
+    leather_chestplate leather_boots red_dye blue_dye yellow_dye white_banner white_banner red_banner shield written_book writable_book
+    gunpowder gunpowder paper firework_star firework_star fire_charge diamond glowstone_dust feather gold_nugget iron_sword iron_sword
+    fishing_rod fishing_rod creeper_head red_shulker_box red_bundle filled_map map lingering_potion arrow brick angler_pottery_sherd
+    wolf_armor honey_bottle
+    """
+
+const TRAITS: str = """
+    max_stack_size max_damage damage repair_cost enchantments stored_enchantments potion_contents lore dye fireworks pot_decorations
+    bundle_contents charged_projectiles banner_patterns container bees
+    """
+
+const GRID_POOL: str = "oak_planks oak_log stick iron_ingot stone coal honey_bottle iron_sword milk_bucket"
+const COOKED: str = "iron_ore beef wet_sponge oak_log raw_gold potato sand"
+
+const GROUPS: str = """
+    red_banner,red_banner,white_banner white_banner,red_banner,shield written_book,writable_book,writable_book
+    gunpowder,red_dye,blue_dye,glowstone_dust,diamond,feather,creeper_head,fire_charge paper,gunpowder,gunpowder,firework_star
+    filled_map,map,map leather_boots,red_dye,yellow_dye,blue_dye firework_star,red_dye,blue_dye iron_sword,fishing_rod
+    """
+
+struct Bench { rules: minecraft.store.Rules, dice: minecraft.random.RandomSource, pool: Vec<str>, sorted: Vec<str>, ranks: Vec<u32> }
+
+fn mix(hash: u64, value: i64) -> u64 { minecraft.parity.mix(hash, value.to_u64()) }
+
+fn mix_name(hash: u64, name: str) -> u64 { mix(hash, minecraft.random.java_hash(name).to_i64()) }
+
+fn words(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for word in text.replace("\n", " ").split(" ") { if !word.is_empty() { found.push(word.clone()) } }
+    found
+}
+
+fn hash_tag(t: minecraft.nbt.Tag) -> u64 {
+    let h = t.id().to_u64()
+    match t {
+        .End => h,
+        .Byte(v) => mix(h, v.to_i64()),
+        .Short(v) => mix(h, v.to_i64()),
+        .Int(v) => mix(h, v.to_i64()),
+        .Long(v) => mix(h, v),
+        .Float(v) => minecraft.parity.mix(h, v.to_bits().to_u64()),
+        .Double(v) => minecraft.parity.mix(h, v.to_bits()),
+        .String(v) => mix_name(h, v),
+        .Compound(c) => minecraft.parity.mix(h, hash_compound(c)),
+        .List(items) => {
+            for each in items { h = minecraft.parity.mix(h, hash_tag(each)) }
+            h
+        },
+        .ByteArray(items) => {
+            for each in items { h = minecraft.parity.mix(h, mix(1, each.to_i8().to_i64())) }
+            h
+        },
+        .IntArray(items) => {
+            for each in items { h = minecraft.parity.mix(h, mix(3, each.to_i64())) }
+            h
+        },
+        .LongArray(items) => {
+            for each in items { h = minecraft.parity.mix(h, minecraft.parity.mix(4, each)) }
+            h
+        },
+    }
+}
+
+@overflow(wrap)
+fn hash_compound(c: minecraft.nbt.Compound) -> u64 {
+    let sum: u64 = 0
+    for e in c.entries { sum += minecraft.parity.mix(mix_name(7, e.name), hash_tag(e.value)) * 0x9E3779B97F4A7C15 }
+    sum
+}
+
+fn hash_stack(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+    if s.is_empty() { return 0 }
+    mix(hash_tag(minecraft.nbt.Tag.Compound(s.write(k))), s.chosen.to_i64())
+}
+
+fn dump_items(mut b: std.bytes.Bytes, p: Bench) {
+    let k: view minecraft.kinds.Kinds = p.rules.kinds
+    let traits = words(TRAITS)
+    for name in p.sorted {
+        let h = mix_name(0, name)
+        let id = k.find(name) ?? 0
+        if id != 0 {
+            let kind = k.of(id)
+            h = mix(h, kind.limit.to_i64())
+            h = mix(h, kind.wear.to_i64())
+            h = mix(h, kind.worn_on.to_i64())
+            h = mix(h, if kind.leaves == 0 { 0 } else { minecraft.random.java_hash(k.name(kind.leaves)).to_i64() })
+            h = mix(h, if kind.boxed { 1 } else { 0 })
+            h = mix(h, kind.banner.to_i64())
+            for trait_ in traits {
+                h = minecraft.parity.mix(h, if minecraft.item_stack.usual(k, id, trait_) is .Some(t) { hash_tag(t) } else { 0 })
+            }
+            for fast in [false, true] {
+                h = mix(h, if fast { kind.burns_fast.to_i64() } else { kind.burns.to_i64() })
+                h = mix(h, (if kind.burns == 0 { 1.0f32 } else if fast { k.speed_fast } else { k.speed }).to_bits().to_i64())
+            }
+        }
+        minecraft.parity.line(mut b, "menu_item", h)
+    }
+}
+
+fn part(name: str, count: i32, slots: bool) -> minecraft.nbt.Compound {
+    let c = minecraft.nbt.Compound.new()
+    c.put("id", minecraft.nbt.Tag.text("minecraft:$name"))
+    if count > 1 || slots { c.put("count", minecraft.nbt.Tag.Int(count)) }
+    c
+}
+
+fn Bench.roll(mut p: Bench, bound: i32) -> i32 { p.dice.next_int_bounded(bound) }
+
+fn Bench.name_of(mut p: Bench, pool: Vec<str>) -> str { pool[p.roll(pool.len().to_i32()).to_u64()].clone() }
+
+fn Bench.limit(p: Bench, name: str) -> i32 { p.rules.kinds.of(p.rules.kinds.find(name) ?? 0).limit }
+
+fn Bench.parts(mut p: Bench, size: i32) -> Vec<minecraft.nbt.Tag> {
+    let list: Vec<minecraft.nbt.Tag> = []
+    for _ in 0..size {
+        let pool = p.pool.clone()
+        let name = p.name_of(pool)
+        let limit = p.limit(name)
+        if p.roll(4) == 0 {
+            list.push(minecraft.nbt.Tag.text("minecraft:$name"))
+        } else {
+            let count = 1 + p.roll(limit)
+            list.push(minecraft.nbt.Tag.Compound(part(name, count, p.dice.next_boolean())))
+        }
+    }
+    list
+}
+
+fn text_tag(p: str) -> minecraft.nbt.Tag { minecraft.nbt.Tag.text(p) }
+
+fn Bench.component(mut p: Bench, mut c: minecraft.nbt.Compound, roll: i32) {
+    let own = minecraft.nbt.Compound.new()
+    match roll {
+        0 => {
+            c.drop("custom_name")
+            c.drop("minecraft:custom_name")
+            if p.dice.next_boolean() {
+                c.put("minecraft:custom_name", text_tag("n${p.roll(2)}"))
+            } else {
+                own.put("text", text_tag("n${p.roll(2)}"))
+                c.put("custom_name", minecraft.nbt.Tag.Compound(move own))
+            }
+        },
+        1 => c.put("minecraft:damage", minecraft.nbt.Tag.Int(p.roll(40))),
+        2 => {
+            if p.roll(3) > 0 { own.put("minecraft:binding_curse", minecraft.nbt.Tag.Int(1)) }
+            if p.dice.next_boolean() { own.put("sharpness", minecraft.nbt.Tag.Int(1 + p.roll(5))) }
+            if p.roll(4) == 0 { own.put("minecraft:vanishing_curse", minecraft.nbt.Tag.Int(1)) }
+            c.put("minecraft:enchantments", minecraft.nbt.Tag.Compound(move own))
+        },
+        3 => c.put("minecraft:repair_cost", minecraft.nbt.Tag.Int(p.roll(3))),
+        4 => c.put("minecraft:max_stack_size", minecraft.nbt.Tag.Int(1 + p.roll(99))),
+        5 => {
+            let gone = ["max_damage", "rarity", "trim", "cooking_fuel", "equippable", "item_name", "bees"][p.roll(7).to_u64()].clone()
+            if c.find("minecraft:$gone").is_none() { c.put("!minecraft:$gone", minecraft.nbt.Tag.Compound(move own)) }
+        },
+        6 => {
+            let size = p.roll(4)
+            c.put("minecraft:bundle_contents", minecraft.nbt.Tag.List(p.parts(size)))
+        },
+        7 => {
+            own.put("a", minecraft.nbt.Tag.Long(p.roll(3).to_i64()))
+            own.put("b", text_tag("é"))
+            c.put("minecraft:custom_data", minecraft.nbt.Tag.Compound(move own))
+        },
+        8 => c.put("minecraft:unbreakable", minecraft.nbt.Tag.Compound(move own)),
+        9 => c.put("minecraft:dyed_color", minecraft.nbt.Tag.Int(p.roll(1 << 24))),
+        10 => {
+            let list: Vec<minecraft.nbt.Tag> = []
+            let size = 1 + p.roll(3)
+            for each in p.parts(size) {
+                let slot = minecraft.nbt.Compound.new()
+                slot.put("slot", minecraft.nbt.Tag.Int(p.roll(6)))
+                slot.put("item", each.clone())
+                list.push(minecraft.nbt.Tag.Compound(move slot))
+            }
+            c.put("minecraft:container", minecraft.nbt.Tag.List(move list))
+        },
+        11 => {
+            let lines: Vec<minecraft.nbt.Tag> = []
+            let left = p.roll(3)
+            while left > 0 {
+                lines.push(text_tag("line$left"))
+                left -= 1
+            }
+            c.put("minecraft:lore", minecraft.nbt.Tag.List(move lines))
+        },
+        12 => {
+            let most = 1 + p.roll(60)
+            if c.find("!minecraft:max_damage").is_none() { c.put("minecraft:max_damage", minecraft.nbt.Tag.Int(most)) }
+        },
+        13 => {
+            own.put("potion", text_tag("minecraft:swiftness"))
+            c.put("minecraft:potion_contents", minecraft.nbt.Tag.Compound(move own))
+        },
+        14 => c.put("minecraft:item_model", text_tag("minecraft:stone")),
+        15 => {
+            let layers: Vec<minecraft.nbt.Tag> = []
+            for _ in 0..1 + p.roll(7) {
+                let layer = minecraft.nbt.Compound.new()
+                layer.put("pattern", text_tag("minecraft:creeper"))
+                layer.put("color", text_tag("red"))
+                layers.push(minecraft.nbt.Tag.Compound(move layer))
+            }
+            c.put("minecraft:banner_patterns", minecraft.nbt.Tag.List(move layers))
+        },
+        16 => {
+            let title = minecraft.nbt.Compound.new()
+            title.put("raw", text_tag("t"))
+            own.put("title", minecraft.nbt.Tag.Compound(move title))
+            own.put("author", text_tag("a"))
+            let generation = p.roll(4)
+            if generation > 0 { own.put("generation", minecraft.nbt.Tag.Int(generation)) }
+            c.put("minecraft:written_book_content", minecraft.nbt.Tag.Compound(move own))
+        },
+        17 => {
+            let shapes = ["small_ball", "star", "burst"]
+            own.put("shape", text_tag(shapes[p.roll(3).to_u64()]))
+            own.put("colors", minecraft.nbt.Tag.IntArray([p.roll(1 << 24), 5]))
+            if p.dice.next_boolean() { own.put("has_trail", minecraft.nbt.Tag.Byte(1)) }
+            c.put("minecraft:firework_explosion", minecraft.nbt.Tag.Compound(move own))
+        },
+        18 => c.put("minecraft:map_id", minecraft.nbt.Tag.Int(p.roll(3))),
+        19 => c.put("minecraft:stored_enchantments", minecraft.nbt.Tag.Compound(move own)),
+        _ => {},
+    }
+}
+
+fn Bench.any(mut p: Bench, name: str) -> minecraft.nbt.Compound {
+    let limit = p.limit(name)
+    let tag = part(name, 1 + p.roll(limit), true)
+    let c = minecraft.nbt.Compound.new()
+    if p.roll(3) == 0 {
+        let roll = p.roll(4)
+        p.component(mut c, roll)
+    }
+    if name.ends_with("bundle") && p.roll(3) > 0 {
+        let size = 1 + p.roll(2)
+        c.put("minecraft:bundle_contents", minecraft.nbt.Tag.List(p.parts(size)))
+    }
+    if !c.entries.is_empty() { tag.put("components", minecraft.nbt.Tag.Compound(move c)) }
+    tag
+}
+
+fn Bench.read(p: Bench, tag: minecraft.nbt.Compound) -> minecraft.item_stack.ItemStack {
+    minecraft.item_stack.ItemStack.read(p.rules.kinds, tag) ?? minecraft.item_stack.nothing()
+}
+
+fn Bench.from(mut p: Bench, pool: Vec<str>) -> minecraft.item_stack.ItemStack {
+    let name = p.name_of(pool)
+    let tag = p.any(name)
+    let made = p.read(tag)
+    if made.size() > made.limit(p.rules.kinds) { minecraft.item_stack.nothing() } else { made }
+}
+
+fn dump_stacks(mut b: std.bytes.Bytes, mut p: Bench) {
+    let last = minecraft.item_stack.nothing()
+    let pool = p.pool.clone()
+    for _ in 0..6000u64 {
+        let name = if p.roll(3) == 0 { p.sorted[(1 + p.dice.next_int_bounded(p.sorted.len().to_i32() - 1)).to_u64()].clone() } else { p.name_of(pool) }
+        let most = if p.roll(20) == 0 { 110 } else { 64 }
+        let count = 1 + p.roll(most)
+        let tag = part(name, count, p.roll(4) > 0)
+        let c = minecraft.nbt.Compound.new()
+        for _ in 0..p.roll(4) {
+            let roll = p.roll(20)
+            p.component(mut c, roll)
+        }
+        if !c.entries.is_empty() { tag.put("components", minecraft.nbt.Tag.Compound(move c)) }
+        let s = p.read(tag)
+        let h = hash_stack(p.rules.kinds, s)
+        if !s.is_empty() {
+            h = mix(h, s.limit(p.rules.kinds).to_i64())
+            h = mix(h, if s.wears(p.rules.kinds) { 1 } else { 0 })
+            h = mix(h, s.wear(p.rules.kinds).to_i64())
+            h = mix(h, if s.stacks(p.rules.kinds) { 1 } else { 0 })
+            let twin = if p.dice.next_boolean() { s.with_count(1) } else {
+                let other = p.any(name)
+                p.read(other)
+            }
+            h = mix(h, if s.is_alike(twin) { 1 } else { 0 })
+            h = mix(h, if s.is_alike(last) { 1 } else { 0 })
+            let again = minecraft.item_stack.ItemStack.made(p.rules.kinds, s.item, s.count, s.patch, minecraft.nbt.Compound.new())
+            h = minecraft.parity.mix(h, hash_stack(p.rules.kinds, again))
+            last = move s
+        }
+        minecraft.parity.line(mut b, "menu_stack", h)
+    }
+}
+
+fn Bench.pick(mut p: Bench, takes: u64) -> minecraft.item_stack.ItemStack {
+    let ids: Vec<u32> = []
+    for id in p.ranks { if p.rules.recipes.takes[takes][id.to_u64()] { ids.push(id) } }
+    minecraft.item_stack.plain(ids[p.roll(ids.len().to_i32()).to_u64()], 1)
+}
+
+fn Bench.craft(p: Bench, mut b: std.bytes.Bytes, cells: Vec<minecraft.item_stack.ItemStack>) {
+    let r: view minecraft.crafting.Recipes = p.rules.recipes
+    let g = minecraft.crafting.Grid.new(3, 3, cells)
+    let h: u64 = 0
+    if r.find(p.rules.kinds, g) is .Some(i) {
+        h = minecraft.parity.mix(mix_name(0, r.crafts[i].name), hash_stack(p.rules.kinds, r.assemble(p.rules.kinds, i, g)))
+        for left in r.leftovers(p.rules.kinds, .Some(i), g) { h = minecraft.parity.mix(h, hash_stack(p.rules.kinds, left)) }
+    }
+    minecraft.parity.line(mut b, "menu_recipe", h)
+}
+
+fn Bench.stray(mut p: Bench, mut cells: Vec<minecraft.item_stack.ItemStack>) {
+    let at = p.roll(9)
+    let pool = p.pool.clone()
+    let name = p.name_of(pool)
+    cells[at.to_u64()] = p.named(name)
+}
+
+fn Bench.named(p: Bench, name: str) -> minecraft.item_stack.ItemStack { minecraft.item_stack.plain(p.rules.kinds.find(name) ?? 0, 1) }
+
+fn dump_recipes(mut b: std.bytes.Bytes, mut p: Bench) {
+    for i in 0..p.rules.recipes.crafts.len() {
+        for round in 0..3u64 {
+            let cells: Vec<minecraft.item_stack.ItemStack> = Vec.filled(9, minecraft.item_stack.nothing())
+            let shape: Vec<u64> = []
+            let wide: u64 = 0
+            match p.rules.recipes.crafts[i].how {
+                .Shaped { width, height: _, cells: wanted, filled: _ } => {
+                    shape = wanted.clone()
+                    wide = width
+                },
+                .Shapeless(wanted) => shape = wanted.clone(),
+                _ => break,
+            }
+            if wide > 0 {
+                let high = shape.len() / wide
+                let left = p.roll(4 - wide.to_i32()).to_u64()
+                let top = p.roll(4 - high.to_i32()).to_u64()
+                let flip = p.dice.next_boolean()
+                for y in 0..high {
+                    for x in 0..wide {
+                        let wanted = shape[x + y * wide]
+                        if wanted > 0 { cells[(if flip { wide - 1 - x } else { x }) + left + (y + top) * 3] = p.pick(wanted - 1) }
+                    }
+                }
+            } else {
+                for wanted in shape {
+                    let at = p.roll(9).to_u64()
+                    while !cells[at].is_empty() { at = (at + 1) % 9 }
+                    cells[at] = p.pick(wanted)
+                }
+            }
+            if round == 2 { p.stray(mut cells) }
+            p.craft(mut b, cells)
+        }
+    }
+    let kinds: Vec<str> = []
+    for each in p.rules.recipes.missing.keys() { kinds.push(each.clone()) }
+    kinds.sort_by { x, y => x.cmp(y) }
+    for each in kinds {
+        minecraft.parity.line(mut b, "menu_unported", mix(mix_name(0, each[10..each.len()]), (p.rules.recipes.missing.lookup(each) ?? 0).to_i64()))
+    }
+    let groups = words(GROUPS)
+    for _ in 0..30000u64 {
+        let cells: Vec<minecraft.item_stack.ItemStack> = Vec.filled(9, minecraft.item_stack.nothing())
+        let kinds = 1 + p.roll(3)
+        let chosen: Vec<minecraft.item_stack.ItemStack> = []
+        let pool = if p.roll(3) == 0 { words(SPECIAL) } else { words(p.name_of(groups).replace(",", " ")) }
+        for _ in 0..kinds {
+            let name = p.name_of(pool)
+            let tag = part(name, 1, true)
+            let c = minecraft.nbt.Compound.new()
+            if p.roll(3) == 0 {
+                let roll = p.roll(19)
+                p.component(mut c, roll)
+            }
+            if name == "written_book" { p.component(mut c, 16) }
+            if name == "filled_map" { p.component(mut c, 18) }
+            if name.ends_with("_banner") && p.dice.next_boolean() { p.component(mut c, 15) }
+            if name == "firework_star" && p.dice.next_boolean() { p.component(mut c, 17) }
+            if name.starts_with("leather") && p.dice.next_boolean() { p.component(mut c, 9) }
+            if name == "iron_sword" || name == "fishing_rod" {
+                p.component(mut c, 1)
+                if p.dice.next_boolean() { p.component(mut c, 2) }
+            }
+            if !c.entries.is_empty() { tag.put("components", minecraft.nbt.Tag.Compound(move c)) }
+            chosen.push(p.read(tag))
+        }
+        let full = p.roll(12) == 0
+        for at in 0..9u64 { if full || p.roll(3) == 0 { cells[at] = chosen[p.roll(kinds).to_u64()].clone() } }
+        p.craft(mut b, cells)
+    }
+    let shards = ["brick", "angler_pottery_sherd", "heart_pottery_sherd"]
+    for _ in 0..400u64 {
+        let cells: Vec<minecraft.item_stack.ItemStack> = Vec.filled(9, minecraft.item_stack.nothing())
+        if p.dice.next_boolean() {
+            for at in [1u64, 3, 5, 7] { cells[at] = p.named(shards[p.dice.next_int_bounded(3).to_u64()]) }
+        } else {
+            let tag = part("lingering_potion", 1, true)
+            let c = minecraft.nbt.Compound.new()
+            let roll = if p.dice.next_boolean() { 13 } else { 0 }
+            p.component(mut c, roll)
+            tag.put("components", minecraft.nbt.Tag.Compound(move c))
+            for at in 0..9u64 { cells[at] = if at == 4 { p.read(tag) } else { p.named("arrow") } }
+        }
+        p.craft(mut b, cells)
+    }
+    for station in 0..5u64 {
+        for id in p.ranks {
+            if id == 0 { continue }
+            let h: u64 = 0
+            if p.rules.recipes.cook(station, minecraft.item_stack.plain(id, 1)) is .Some(i) {
+                let recipe = p.rules.recipes.cooked[station][i]
+                h = minecraft.parity.mix(mix_name(0, recipe.name), hash_stack(p.rules.kinds, recipe.made.create(p.rules.kinds)))
+                if station != minecraft.crafting.CUTTING { h = mix(mix(h, recipe.time.to_i64()), recipe.experience.to_bits().to_i64()) }
+            }
+            minecraft.parity.line(mut b, "menu_cooked", h)
+        }
+    }
+}
+
+struct Play { menu: minecraft.menu.Menu, owner: minecraft.store.Owner, store: minecraft.store.Store }
+
+fn Play.look(t: Play, k: minecraft.kinds.Kinds) -> u64 {
+    let h: u64 = 7
+    for i in 0..t.menu.places.len() { h = minecraft.parity.mix(h, hash_stack(k, t.menu.at(t.owner, t.store, i))) }
+    for i in 36..41u64 { h = minecraft.parity.mix(h, hash_stack(k, t.owner.slots[i])) }
+    h = minecraft.parity.mix(h, hash_stack(k, t.menu.carried))
+    let dropped: u64 = 0
+    for each in t.owner.dropped { dropped = mix(minecraft.parity.mix(dropped, hash_stack(k, each.0)), if each.1 { 1 } else { 0 }) }
+    minecraft.parity.mix(h, dropped)
+}
+
+fn Play.act(mut t: Play, mut b: std.bytes.Bytes, mut p: Bench, slot: i32, button: i32, input: minecraft.menu.Input) {
+    let random = minecraft.random.RandomSource.legacy(p.dice.next_int().to_i64())
+    t.owner.experience = 0
+    t.menu.click(mut t.owner, mut t.store, p.rules, mut random, slot, button, input)
+    let probe = random.next_int()
+    let gained = t.owner.experience
+    minecraft.parity.line(mut b, "menu_click", mix(mix(t.look(p.rules.kinds), gained.to_i64()), if gained > 0 { 0 } else { probe.to_i64() }))
+}
+
+fn Play.burn(mut t: Play, mut b: std.bytes.Bytes, p: Bench, ticks: i32) {
+    let h: u64 = 7
+    for _ in 0..ticks {
+        let dropped: Vec<minecraft.item_stack.ItemStack> = []
+        let _ = t.store.tick(p.rules, mut dropped)
+        if t.store.oven is .Some(o) { for each in [o.lit, o.lit_total, o.spent, o.total, if o.lit > 0 { 1 } else { 0 }] { h = mix(h, each.to_i64()) } }
+        for each in t.store.slots { h = minecraft.parity.mix(h, hash_stack(p.rules.kinds, each)) }
+        for each in dropped { h = minecraft.parity.mix(h, hash_stack(p.rules.kinds, each)) }
+    }
+    minecraft.parity.line(mut b, "menu_burn", h)
+}
+
+fn Play.clicks(mut t: Play, mut b: std.bytes.Bytes, mut p: Bench, count: u64) {
+    let inputs: [minecraft.menu.Input; 7] = [.Pickup, .QuickMove, .Swap, .Clone, .Throw, .QuickCraft, .PickupAll]
+    let size = t.menu.places.len().to_i32()
+    let pool = p.pool.clone()
+    for _ in 0..count {
+        let slot = if p.roll(3) == 0 { p.roll(std.num.min(size, 12)) } else { p.roll(size) }
+        let roll = p.roll(20)
+        if roll < 7 {
+            let button = p.roll(2)
+            t.act(mut b, mut p, slot, button, .Pickup)
+        } else if roll < 9 {
+            let button = p.roll(2)
+            t.act(mut b, mut p, slot, button, .QuickMove)
+        } else if roll < 11 {
+            let button = if p.roll(5) == 0 { 40 } else { p.roll(9) }
+            t.act(mut b, mut p, slot, button, .Swap)
+        } else if roll < 12 {
+            t.act(mut b, mut p, slot, 2, .Clone)
+        } else if roll < 13 {
+            let button = p.roll(2)
+            t.act(mut b, mut p, slot, button, .Throw)
+        } else if roll < 15 {
+            let button = p.roll(2)
+            t.act(mut b, mut p, slot, button, .PickupAll)
+        } else if roll < 17 {
+            let way = p.roll(3)
+            t.act(mut b, mut p, minecraft.menu.OUTSIDE, way << 2, .QuickCraft)
+            let n = p.roll(5)
+            while n > 0 {
+                let over = if p.roll(3) == 0 { p.roll(size) } else { (slot + n) % size }
+                t.act(mut b, mut p, over, 1 | (way << 2), .QuickCraft)
+                n -= 1
+            }
+            t.act(mut b, mut p, minecraft.menu.OUTSIDE, 2 | (way << 2), .QuickCraft)
+        } else if roll < 18 {
+            let button = p.roll(2)
+            t.act(mut b, mut p, minecraft.menu.OUTSIDE, button, .Pickup)
+        } else if roll < 19 {
+            let at = slot.to_u64()
+            for n in 0..size {
+                let over = ((slot + n) % size).to_u64()
+                let there = t.menu.at(t.owner, t.store, over)
+                if p.rules.kinds.names[there.kind().to_u64()].ends_with("bundle") {
+                    at = over
+                    break
+                }
+            }
+            let entry = p.roll(3)
+            t.menu.choose(mut t.owner, mut t.store, p.rules, at, entry)
+            minecraft.parity.line(mut b, "menu_chosen", t.look(p.rules.kinds))
+            if p.roll(3) == 0 { t.menu.choose(mut t.owner, mut t.store, p.rules, at, entry) }
+            minecraft.parity.line(mut b, "menu_chosen", t.look(p.rules.kinds))
+        } else {
+            let button = p.roll(4)
+            let input = inputs[p.roll(7).to_u64()]
+            t.act(mut b, mut p, slot, button, input)
+        }
+        if t.menu.carried.is_empty() && p.roll(3) == 0 { t.menu.carried = p.from(pool) }
+        if p.roll(12) == 0 {
+            let at = p.roll(41).to_u64()
+            t.owner.slots[at] = p.from(pool)
+        }
+        if t.store.oven.is_some() {
+            let ticks = if p.roll(4) == 0 { 1 + p.roll(500) } else { p.roll(3) }
+            t.burn(mut b, p, ticks)
+            if p.roll(4) == 0 {
+                let button = p.roll(2)
+                let input: minecraft.menu.Input = if p.dice.next_boolean() { .Pickup } else { .QuickMove }
+                t.act(mut b, mut p, 2, button, input)
+            }
+        }
+    }
+}
+
+fn Bench.scatter(mut p: Bench, mut slots: Vec<minecraft.item_stack.ItemStack>, odds: i32) {
+    let pool = p.pool.clone()
+    for i in 0..slots.len() { slots[i] = if p.roll(odds) == 0 { p.from(pool) } else { minecraft.item_stack.nothing() } }
+}
+
+fn dump_menus(mut b: std.bytes.Bytes, mut p: Bench) {
+    let grid_pool = words(GRID_POOL)
+    let cooked = words(COOKED)
+    for round in 0..180u64 {
+        let owner = minecraft.store.Owner.new()
+        owner.creative = p.roll(4) == 0
+        p.scatter(mut owner.slots, 2)
+        owner.selected = p.roll(9).to_u64()
+        let store = minecraft.store.Store.new(if round % 6 == 3 { 54 } else { 27 })
+        let menu = match round % 6 {
+            0 => minecraft.menu.Menu.own(),
+            1 => minecraft.menu.Menu.crafting(),
+            2 | 3 => {
+                p.scatter(mut store.slots, 3)
+                minecraft.menu.Menu.chest(store.slots.len())
+            },
+            4 => minecraft.menu.Menu.shulker_box(),
+            _ => {
+                store = minecraft.store.Store.furnace(p.roll(3).to_u64())
+                let name = p.name_of(cooked)
+                for i in 0..9u64 { if p.dice.next_boolean() { owner.slots[i] = p.named(name).with_count(1 + p.roll(20)) } }
+                let lava = part("lava_bucket", 1 + p.roll(3), true)
+                let c = minecraft.nbt.Compound.new()
+                c.put("minecraft:max_stack_size", minecraft.nbt.Tag.Int(3))
+                lava.put("components", minecraft.nbt.Tag.Compound(move c))
+                if p.dice.next_boolean() { owner.slots[9] = p.read(lava) }
+                if p.dice.next_boolean() { store.put(p.rules, 0, p.named(name).with_count(1 + p.roll(20))) }
+                if p.roll(4) > 0 {
+                    let fuel = if p.dice.next_boolean() { p.read(lava) } else { p.named("coal").with_count(1 + p.roll(9)) }
+                    store.put(p.rules, 1, move fuel)
+                }
+                minecraft.menu.Menu.furnace()
+            },
+        }
+        let t = Play { menu: move menu, owner: move owner, store: move store }
+        if round % 6 < 2 {
+            for i in 1..(if round % 6 == 0 { 5u64 } else { 10u64 }) {
+                if p.roll(3) > 0 { t.menu.set(mut t.owner, mut t.store, p.rules, i, p.from(grid_pool)) }
+            }
+        }
+        if round % 6 == 1 && p.dice.next_boolean() {
+            for i in 1..10u64 { t.menu.set(mut t.owner, mut t.store, p.rules, i, minecraft.item_stack.nothing()) }
+            let banner = part("red_banner", 1 + p.roll(5), true)
+            let c = minecraft.nbt.Compound.new()
+            p.component(mut c, 15)
+            banner.put("components", minecraft.nbt.Tag.Compound(move c))
+            t.menu.set(mut t.owner, mut t.store, p.rules, 1, p.read(banner))
+            t.menu.set(mut t.owner, mut t.store, p.rules, 5, p.named("red_banner").with_count(1 + p.roll(5)))
+            for _ in 0..2u64 {
+                let button = p.roll(2)
+                let input: minecraft.menu.Input = if p.dice.next_boolean() { .Pickup } else { .QuickMove }
+                t.act(mut b, mut p, 0, button, input)
+            }
+        }
+        if round % 6 == 1 {
+            for i in 1..10u64 {
+                let planks = if i == 1 || i == 4 { p.named("oak_planks").with_count(1 + p.roll(9)) } else { minecraft.item_stack.nothing() }
+                t.menu.set(mut t.owner, mut t.store, p.rules, i, move planks)
+            }
+            t.menu.carried = p.named("stick").with_count(1 + p.roll(60))
+            let button = p.roll(2)
+            t.act(mut b, mut p, 2, button, .PickupAll)
+        }
+        if round % 6 == 0 {
+            let helmet = part("iron_helmet", 1, true)
+            let c = minecraft.nbt.Compound.new()
+            p.component(mut c, 2)
+            helmet.put("components", minecraft.nbt.Tag.Compound(move c))
+            if p.dice.next_boolean() { for i in 0..36u64 { if t.owner.slots[i].is_empty() { t.owner.slots[i] = p.named("diamond_sword") } } }
+            t.owner.slots[39] = p.read(helmet)
+            t.owner.slots[3] = p.named("carved_pumpkin").with_count(1 + p.roll(4))
+            t.act(mut b, mut p, 5, 3, .Swap)
+            t.act(mut b, mut p, 5, 0, .Pickup)
+        }
+        for i in 0..t.menu.places.len() {
+            let (x, y) = t.menu.spot(i)
+            minecraft.parity.line(mut b, "menu_spot", mix(x.to_u64(), y.to_i64()))
+        }
+        t.clicks(mut b, mut p, 60)
+        if t.store.oven is .Some(o) {
+            minecraft.parity.line(mut b, "menu_bar", o.progress().to_bits().to_u64())
+            minecraft.parity.line(mut b, "menu_bar", o.flame().to_bits().to_u64())
+        }
+        t.menu.close(mut t.owner, p.rules)
+        minecraft.parity.line(mut b, "menu_closed", t.look(p.rules.kinds))
+        if round % 6 < 2 { continue }
+        let saved = minecraft.nbt.Compound.new()
+        if t.store.oven.is_some() {
+            t.store.write(p.rules.kinds, mut saved)
+            let again = minecraft.store.Store.furnace(0)
+            again.read(p.rules.kinds, saved)
+            saved = minecraft.nbt.Compound.new()
+            again.write(p.rules.kinds, mut saved)
+        } else {
+            t.store.part(0).write(p.rules.kinds, mut saved)
+        }
+        minecraft.parity.line(mut b, "menu_saved", hash_tag(minecraft.nbt.Tag.Compound(move saved)))
+    }
+}
+
+fn dump_ovens(mut b: std.bytes.Bytes, mut p: Bench) {
+    let fuels = ["stick", "bamboo", "red_carpet", "oak_slab", "oak_button", "bucket", "stone", "coal"]
+    let cooked = ["iron_ore", "raw_gold", "beef"]
+    for round in 0..90u64 {
+        let t = Play { menu: minecraft.menu.Menu.furnace(), owner: minecraft.store.Owner.new(), store: minecraft.store.Store.furnace(round % 3) }
+        for _ in 0..25u64 {
+            let roll = p.roll(6)
+            if roll < 2 {
+                t.store.put(p.rules, 0, p.named(cooked[round % 3]).with_count(1 + p.roll(5)))
+            } else if roll < 4 {
+                let fuel = p.named(fuels[p.dice.next_int_bounded(8).to_u64()])
+                t.store.put(p.rules, 1, fuel.with_count(1 + p.roll(2)))
+            } else if roll < 5 {
+                let slot = p.roll(3).to_u64()
+                t.store.put(p.rules, slot, minecraft.item_stack.nothing())
+            }
+            let ticks = 1 + p.roll(90)
+            t.burn(mut b, p, ticks)
+        }
+    }
+}
+
+fn Bench.holder(mut p: Bench, kind: i32) -> minecraft.hopper.Holder {
+    let made = match kind {
+        1 => minecraft.hopper.Holder.of(minecraft.store.Store.furnace(minecraft.crafting.SMELTING)),
+        2 => minecraft.hopper.Holder.shulker_box(minecraft.store.Store.new(27)),
+        3 => minecraft.hopper.Holder.new_hopper(),
+        _ => minecraft.hopper.Holder.of(minecraft.store.Store.new(27)),
+    }
+    let pool = p.pool.clone()
+    let odds = 1 + p.roll(4)
+    let bare = p.roll(3) == 0
+    for i in 0..made.store.slots.len() {
+        if p.roll(odds) != 0 || bare { continue }
+        let s = p.from(pool)
+        made.store.put(p.rules, i, move s)
+    }
+    if kind == 1 && p.dice.next_boolean() {
+        let name = ["water_bucket", "bucket", "lava_bucket", "coal"][p.roll(4).to_u64()].clone()
+        made.store.put(p.rules, 1, p.named(name))
+    }
+    made
+}
+
+fn look_at(k: minecraft.kinds.Kinds, h: minecraft.hopper.Holder) -> u64 {
+    let sum: u64 = 7
+    for each in h.store.slots { sum = minecraft.parity.mix(sum, hash_stack(k, each)) }
+    if h.hopper { sum = mix(sum, h.wait.to_i64()) }
+    if h.store.oven is .Some(o) { sum = mix(sum, o.total.to_i64()) }
+    sum
+}
+
+fn dump_hoppers(mut b: std.bytes.Bytes, mut p: Bench) {
+    let pool = p.pool.clone()
+    for _ in 0..150u64 {
+        let down = p.roll(3) > 0
+        let own = p.holder(3)
+        let roll = p.roll(5)
+        let above = p.holder(roll)
+        roll = p.roll(5)
+        let into = p.holder(roll)
+        for time in 1..60i64 {
+            let first = p.dice.next_boolean()
+            for turn in 0..3u64 {
+                if turn == 1 {
+                    if !own.is_ready(time, true) { continue }
+                    let moved = !own.store.is_empty() && own.push(mut into, p.rules, if down { .Up } else { .Side })
+                    if !own.is_full(p.rules.kinds) { moved = own.pull(mut above, p.rules) || moved }
+                    if moved { own.moved() }
+                } else if (turn == 0) == first {
+                    if above.hopper && above.is_ready(time, true) && !above.store.is_empty() && above.push(mut own, p.rules, .Up) { above.moved() }
+                } else if into.hopper && down && into.is_ready(time, true) && !into.is_full(p.rules.kinds) && into.pull(mut own, p.rules) {
+                    into.moved()
+                }
+            }
+            if p.roll(20) == 0 {
+                let s = p.from(pool)
+                let _ = own.take_in(p.rules, mut s)
+                minecraft.parity.line(mut b, "menu_picked", hash_stack(p.rules.kinds, s))
+            }
+            if p.roll(6) == 0 { for each in 0..5u64 { own.store.slots[each] = minecraft.item_stack.nothing() } }
+            let h = minecraft.parity.mix(look_at(p.rules.kinds, own), look_at(p.rules.kinds, above))
+            minecraft.parity.line(mut b, "menu_hopper", minecraft.parity.mix(h, look_at(p.rules.kinds, into)))
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let states = minecraft.block.States.new()
+    let items = minecraft.items.Items.new(root, states)?
+    let kinds = minecraft.kinds.Kinds.new(root, mut items)?
+    let recipes = minecraft.crafting.Recipes.new(root, kinds)?
+    let sorted: Vec<str> = kinds.names.slice(1, kinds.names.len())
+    sorted.sort_by { x, y => x.cmp(y) }
+    sorted.insert(0, "air")?
+    let ranks: Vec<u32> = []
+    for name in sorted { ranks.push(kinds.find(name) ?? 0) }
+    let p = Bench {
+        rules: minecraft.store.Rules { kinds: move kinds, recipes: move recipes }, dice: minecraft.random.RandomSource.legacy(2026), pool: words(POOL)
+        sorted: move sorted, ranks: move ranks
+    }
+    dump_items(mut b, p)
+    dump_stacks(mut b, mut p)
+    dump_recipes(mut b, mut p)
+    dump_menus(mut b, mut p)
+    dump_ovens(mut b, mut p)
+    dump_hoppers(mut b, mut p)
+}
