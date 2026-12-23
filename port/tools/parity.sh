@@ -55,6 +55,7 @@ whole() {
 
 decorated() {
     compare decorated features more_features spawn
+    MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"
     whole 25
 }
 
@@ -71,7 +72,6 @@ world() {
         { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
         exit 1
     fi
-    MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"
     whole 23
 }
 
