@@ -1,0 +1,173 @@
+// Where the widgets of a screen go: GridLayout, LinearLayout, FrameLayout and HeaderAndFooterLayout.
+// A layout is a tree of boxes. Its leaves are the widgets of a screen, whose size is read and whose position is written.
+// A linear layout is a grid of one row or one column. Cells that span several rows are not ported, since no screen of ours uses them.
+namespace minecraft.layout
+
+@derive(Copy)
+pub struct Set { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0, ax: f32 = 0.0, ay: f32 = 0.0 }
+
+pub const START: Set = Set {}
+pub const MIDDLE: Set = Set { ax: 0.5, ay: 0.5 }
+
+@derive(Copy)
+struct Cell { item: u64, row: u64, column: u64, columns: u64, set: Set }
+
+@derive(Copy)
+enum Shape {
+    Leaf { node: u64 }
+    Space
+    Grid { across: i32, down: i32 }
+    Frame { w: i32, h: i32 }
+}
+
+struct Box { shape: Shape, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, cells: Vec<Cell> = [], next: u64 = 0 }
+
+pub struct Layout { boxes: Vec<Box> = [] }
+
+fn Layout.add(mut l: Layout, shape: Shape) -> u64 {
+    l.boxes.push(Box { shape: shape })
+    l.boxes.len() - 1
+}
+
+pub fn Layout.leaf(mut l: Layout, node: u64) -> u64 { l.add(.Leaf { node: node }) }
+
+pub fn Layout.space(mut l: Layout, w: i32, h: i32) -> u64 {
+    l.boxes.push(Box { shape: .Space, w: w, h: h })
+    l.boxes.len() - 1
+}
+
+pub fn Layout.grid(mut l: Layout, across: i32 = 0, down: i32 = 0) -> u64 { l.add(.Grid { across: across, down: down }) }
+
+pub fn Layout.frame(mut l: Layout, w: i32 = 0, h: i32 = 0) -> u64 { l.add(.Frame { w: w, h: h }) }
+
+pub fn Layout.put(mut l: Layout, into: u64, item: u64, row: u64, column: u64, set: Set = START, columns: u64 = 1) {
+    l.boxes[into].cells.push(Cell { item: item, row: row, column: column, columns: columns, set: set })
+}
+
+pub fn Layout.below(mut l: Layout, into: u64, item: u64, set: Set = START) {
+    let row = l.boxes[into].next
+    l.boxes[into].next += 1
+    l.put(into, item, row, 0, set)
+}
+
+pub fn Layout.beside(mut l: Layout, into: u64, item: u64, set: Set = START) {
+    let column = l.boxes[into].next
+    l.boxes[into].next += 1
+    l.put(into, item, 0, column, set)
+}
+
+pub fn Layout.flow(mut l: Layout, into: u64, item: u64, wide: u64, set: Set = START, columns: u64 = 1) {
+    let at = l.boxes[into].next
+    if at % wide + columns > wide { at = (at + wide - 1) / wide * wide }
+    l.boxes[into].next = at + columns
+    l.put(into, item, at / wide, at % wide, set, columns)
+}
+
+pub fn Layout.width(l: Layout, s: minecraft.widget.Screen, i: u64) -> i32 { if l.boxes[i].shape is .Leaf { node } { s.nodes[node].w } else { l.boxes[i].w } }
+
+pub fn Layout.height(l: Layout, s: minecraft.widget.Screen, i: u64) -> i32 { if l.boxes[i].shape is .Leaf { node } { s.nodes[node].h } else { l.boxes[i].h } }
+
+fn Layout.at(l: Layout, s: minecraft.widget.Screen, i: u64) -> (i32, i32) {
+    if l.boxes[i].shape is .Leaf { node } { (s.nodes[node].x, s.nodes[node].y) } else { (l.boxes[i].x, l.boxes[i].y) }
+}
+
+pub fn Layout.move_to(mut l: Layout, mut s: minecraft.widget.Screen, i: u64, x: i32, y: i32) {
+    let (old_x, old_y) = l.at(s, i)
+    if l.boxes[i].shape is .Leaf { node } {
+        s.nodes[node].x = x
+        s.nodes[node].y = y
+        return
+    }
+    for k in 0..l.boxes[i].cells.len() {
+        let item = l.boxes[i].cells[k].item
+        let (cx, cy) = l.at(s, item)
+        l.move_to(mut s, item, cx + (x - old_x), cy + (y - old_y))
+    }
+    l.boxes[i].x = x
+    l.boxes[i].y = y
+}
+
+fn share(whole: i32, parts: i32, i: i32) -> i32 { whole / parts + (if whole % parts * (i + 1) / parts > whole % parts * i / parts { 1 } else { 0 }) }
+
+fn Layout.fit(mut l: Layout, mut s: minecraft.widget.Screen, c: Cell, x: i32, y: i32, w: i32, h: i32) {
+    let most_x = (w - l.width(s, c.item) - c.set.right).to_f32()
+    let most_y = (h - l.height(s, c.item) - c.set.bottom).to_f32()
+    let dx = minecraft.mth.lerp(c.set.ax, c.set.left.to_f32(), most_x).to_i32()
+    let dy = minecraft.mth.round(minecraft.mth.lerp(c.set.ay, c.set.top.to_f32(), most_y))
+    l.move_to(mut s, c.item, x + dx, y + dy)
+}
+
+fn Layout.arrange_grid(mut l: Layout, mut s: minecraft.widget.Screen, i: u64, across: i32, down: i32) {
+    let rows: u64 = 1
+    let columns: u64 = 1
+    let cells = l.boxes[i].cells.clone()
+    for c in cells {
+        rows = std.num.max(rows, c.row + 1)
+        columns = std.num.max(columns, c.column + c.columns)
+    }
+    let wide: Vec<i32> = Vec.filled(columns, 0)
+    let high: Vec<i32> = Vec.filled(rows, 0)
+    for c in cells {
+        high[c.row] = std.num.max(high[c.row], l.height(s, c.item) + c.set.top + c.set.bottom)
+        let n = c.columns.to_i32()
+        let w = l.width(s, c.item) + c.set.left + c.set.right - (n - 1) * across
+        for k in 0..c.columns { wide[c.column + k] = std.num.max(wide[c.column + k], share(w, n, k.to_i32())) }
+    }
+    let xs: Vec<i32> = [0]
+    let ys: Vec<i32> = [0]
+    for w in wide { xs.push(xs[xs.len() - 1] + w + across) }
+    for h in high { ys.push(ys[ys.len() - 1] + h + down) }
+    let (x, y) = l.at(s, i)
+    for c in cells { l.fit(mut s, c, x + xs[c.column], y + ys[c.row], xs[c.column + c.columns] - xs[c.column] - across, high[c.row]) }
+    l.boxes[i].w = xs[columns] - across
+    l.boxes[i].h = ys[rows] - down
+}
+
+pub fn Layout.arrange(mut l: Layout, mut s: minecraft.widget.Screen, i: u64) {
+    for k in 0..l.boxes[i].cells.len() { l.arrange(mut s, l.boxes[i].cells[k].item) }
+    match l.boxes[i].shape {
+        .Leaf { node: _ } | .Space => {},
+        .Grid { across, down } => l.arrange_grid(mut s, i, across, down),
+        .Frame { w: least_w, h: least_h } => {
+            let w = least_w
+            let h = least_h
+            let cells = l.boxes[i].cells.clone()
+            for c in cells {
+                w = std.num.max(w, l.width(s, c.item) + c.set.left + c.set.right)
+                h = std.num.max(h, l.height(s, c.item) + c.set.top + c.set.bottom)
+            }
+            for c in cells { l.fit(mut s, c, l.boxes[i].x, l.boxes[i].y, w, h) }
+            l.boxes[i].w = w
+            l.boxes[i].h = h
+        },
+    }
+}
+
+pub fn Layout.align(mut l: Layout, mut s: minecraft.widget.Screen, i: u64, area: minecraft.font.Rect, ax: f32, ay: f32) {
+    let dx = minecraft.mth.lerp(ax, 0.0, (area.w - l.width(s, i)).to_f32()).to_i32()
+    let dy = minecraft.mth.lerp(ay, 0.0, (area.h - l.height(s, i)).to_f32()).to_i32()
+    l.move_to(mut s, i, area.x + dx, area.y + dy)
+}
+
+@derive(Copy)
+pub struct Page { header: u64, contents: u64, footer: u64, top: i32, bottom: i32 }
+
+pub fn Layout.page(mut l: Layout, top: i32 = 33, bottom: i32 = 33) -> Page {
+    let header = l.frame()
+    let contents = l.frame()
+    Page { header: header, contents: contents, footer: l.frame(), top: top, bottom: bottom }
+}
+
+pub fn Page.height(p: Page, s: minecraft.widget.Screen) -> i32 { s.height - p.top - p.bottom }
+
+pub fn Page.arrange(p: Page, mut l: Layout, mut s: minecraft.widget.Screen) {
+    l.boxes[p.header].shape = .Frame { w: s.width, h: p.top }
+    l.move_to(mut s, p.header, 0, 0)
+    l.arrange(mut s, p.header)
+    l.boxes[p.footer].shape = .Frame { w: s.width, h: p.bottom }
+    l.arrange(mut s, p.footer)
+    l.move_to(mut s, p.footer, l.boxes[p.footer].x, s.height - p.bottom)
+    l.boxes[p.contents].shape = .Frame { w: s.width, h: 0 }
+    l.arrange(mut s, p.contents)
+    l.move_to(mut s, p.contents, 0, std.num.min(p.top + 30, s.height - p.bottom - l.boxes[p.contents].h))
+}

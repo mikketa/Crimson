@@ -1,0 +1,304 @@
+// How the widgets of a screen draw themselves, their tooltips and their mouse cursor.
+namespace minecraft.widget
+
+const FADED: minecraft.text.Style = minecraft.text.Style { color: 0xA0A0A0 }
+
+fn Screen.writing(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64, left: i32, right: i32, top: i32, bottom: i32, center: i32) {
+    let node: view Node = s.nodes[n]
+    let t = node.text.clone()
+    if !node.active { t = t.styled(FADED) }
+    c.scrolling(look, t, center, left, right, top, bottom, node.alpha, s.now)
+}
+
+fn Screen.written(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let left = node.x + 2
+    let right = node.x + node.w - 2
+    s.writing(mut c, look, n, left, right, node.y, node.y + node.h, (left + right) / 2)
+}
+
+fn Screen.plate(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let name = if !node.active { "widget/button_disabled" } else if s.lit(n) { "widget/button_highlighted" } else { "widget/button" }
+    c.sprite(look, name, node.x, node.y, node.w, node.h, minecraft.canvas.white(node.alpha))
+}
+
+fn Screen.point(s: Screen, mut c: minecraft.canvas.Canvas, n: u64) {
+    let node: view Node = s.nodes[n]
+    if node.hovered { c.cursor = if !node.is_active() { .Refused } else if node.kind == .Slider && node.dragging { .Horizontal } else { .Hand } }
+}
+
+fn Screen.draw_icon(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    s.plate(mut c, look, n)
+    let node: view Node = s.nodes[n]
+    let white = minecraft.canvas.white(node.alpha)
+    let y = node.y + node.h / 2 - node.icon_h / 2
+    let x = node.x + node.w / 2 - node.icon_w / 2
+    c.sprite(look, node.icon, x, y, node.icon_w, node.icon_h, white)
+}
+
+fn Screen.draw_slider(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let white = minecraft.canvas.white(node.alpha)
+    let live = node.is_active()
+    c.sprite(look, if live && node.focused && !node.held { "widget/slider_highlighted" } else { "widget/slider" }, node.x, node.y, node.w, node.h, white)
+    let handle = if live && (node.hovered || node.held) { "widget/slider_handle_highlighted" } else { "widget/slider_handle" }
+    c.sprite(look, handle, node.x + (node.value * (node.w - 8).to_f64()).to_i32(), node.y, 8, node.h, white)
+    s.written(mut c, look, n)
+}
+
+fn Screen.draw_edit(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let e: view minecraft.edit.Edit = node.edit
+    c.sprite(look, if node.is_active() && node.focused { "widget/text_field_highlighted" } else { "widget/text_field" }, node.x, node.y, node.w, node.h)
+    let color: u32 = 0xFFE0_E0E0
+    let x = node.x + 4
+    let y = node.y + (node.h - 8) / 2
+    let right = node.x + node.w
+    let long = look.fonts.head(e.value[e.shown..e.value.len()], node.w - 8)
+    let shown = e.value[e.shown..e.shown + long].to_vec()
+    let inside = e.cursor >= e.shown && e.cursor - e.shown <= long
+    let split: u64 = if inside { e.cursor - e.shown } else { long }
+    let mark: u64 = if e.mark > e.shown { std.num.min(e.mark - e.shown, long) } else { 0 }
+    let at = x
+    if long > 0 {
+        let first = minecraft.text.plain(shown[0..split], minecraft.text.EMPTY)
+        c.letters(first, at, y, color)
+        at += look.fonts.width(first) + 1
+    }
+    let insert = e.cursor < e.value.len() || e.value.len() >= e.limit
+    let bar = at
+    if !inside {
+        bar = if e.cursor > e.shown { x + node.w } else { x }
+    } else if insert {
+        bar = at - 1
+        at -= 1
+    }
+    if long > 0 && inside && split < long { c.letters(minecraft.text.plain(shown[split..long], minecraft.text.EMPTY), at, y, color) }
+    if e.hint is .Some(hint) { if long == 0 && !node.focused { c.text(hint, at, y, color) } }
+    if !inside || mark != split {
+        let end = x + look.fonts.width_plain(shown[0..mark])
+        c.highlight(std.num.min(bar, right), y - 1, std.num.min(end - 1, right), y + 10)
+    }
+    if node.focused && inside && (s.now - e.since) / 300 % 2 == 0 {
+        if insert { c.fill(bar, y - 1, bar + 1, y + 10, color) } else { c.text(minecraft.text.Text.of("_"), bar, y, color) }
+    }
+    if node.hovered { c.cursor = .Beam }
+}
+
+fn Screen.draw_label(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let white = minecraft.canvas.white(node.alpha)
+    let room = if node.limit > 0 { node.limit } else { node.w }
+    let y = node.y + (node.h - 9) / 2
+    if look.fonts.width_of(node.text) <= room {
+        c.text(node.text, node.x, y, white)
+    } else if node.scrolls {
+        let left = node.x + 2
+        let right = node.x + node.w - 2
+        c.scrolling(look, node.text, (left + right) / 2, left, right, node.y, node.y + node.h, node.alpha, s.now)
+    } else {
+        c.text(look.fonts.clipped(node.text, room), node.x, y, white)
+    }
+}
+
+fn Screen.draw_lines(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let white = minecraft.canvas.white(node.alpha)
+    if node.fill == .Always || node.fill == .Focused && node.focused { c.fill(node.x + 1, node.y, node.x + node.w, node.y + node.h, minecraft.font.with_alpha(node.alpha, 0)) }
+    if node.focused || node.border { c.outline(node.x, node.y, node.w, node.h, if node.focused { white } else { minecraft.font.with_alpha(node.alpha, 0xA0A0A0) }) }
+    let y = node.y + node.pad
+    for l in node.lines {
+        if node.centered { c.centered(look, l, node.x + node.w / 2, y, white) } else { c.text(l, node.x + node.pad, y, white) }
+        y += 9
+    }
+}
+
+pub fn dots(now: i64) -> str {
+    match now / 300 % 4 {
+        0 => "O o o",
+        2 => "o o O",
+        _ => "o O o",
+    }
+}
+
+fn Screen.draw_dots(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let x = node.x + node.w / 2
+    c.centered(look, node.text, x, node.y + 2, 0xFFFF_FFFF)
+    c.centered(look, minecraft.text.Text.of(dots(s.now)), x, node.y + node.h - 11, 0xFF80_8080)
+}
+
+fn Screen.draw_list(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let x = s.nodes[n].x
+    let y = s.nodes[n].y
+    let w = s.nodes[n].w
+    let h = s.nodes[n].h
+    let over: Option<u64> = .None
+    if s.is_over(n, c.mouse_x.to_f64(), c.mouse_y.to_f64()) { over = s.child_at(n, c.mouse_x.to_f64(), c.mouse_y.to_f64()) }
+    s.nodes[n].over = over
+    let world = if s.in_world { "inworld_" } else { "" }
+    let part = minecraft.canvas.Cutout { u: (x + w).to_f32(), v: (y + h + s.nodes[n].scroll.to_i32()).to_f32(), w: w, h: h, whole_w: 32, whole_h: 32 }
+    c.blit("gui/${world}menu_list_background", x, y, w, h, part)
+    let right = c.width
+    let bottom = c.height
+    c.scissor(kept(x, right), kept(y, bottom), kept(x + w, right), kept(y + h, bottom))
+    let children = s.nodes[n].children.clone()
+    for e in children {
+        if s.nodes[e].y + s.nodes[e].h < y || s.nodes[e].y > y + h { continue }
+        if s.nodes[n].selects && s.nodes[n].selected == .Some(e) {
+            let r = s.nodes[e].rect()
+            c.fill(r.x, r.y, r.x + r.w, r.y + r.h, if s.is_focused(n) { 0xFFFF_FFFF } else { 0xFF80_8080 })
+            c.fill(r.x + 1, r.y + 1, r.x + r.w - 1, r.y + r.h - 1, 0xFF00_0000)
+        }
+        s.draw_entry(mut c, look, e)
+    }
+    c.unclip()
+    let line = minecraft.canvas.Cutout { w: w, h: 2, whole_w: 32, whole_h: 2 }
+    c.blit("gui/${world}header_separator", x, y - 2, w, 2, line)
+    c.blit("gui/${world}footer_separator", x, y + h, w, 2, line)
+    if s.most_scroll(n) > 0 {
+        let bar = s.bar_x(n)
+        c.sprite(look, "widget/scroller_background", bar, y, 6, h)
+        c.sprite(look, "widget/scroller", bar, s.bar_y(n), 6, s.bar_h(n))
+        if s.on_bar(n, c.mouse_x.to_f64(), c.mouse_y.to_f64()) { c.cursor = if s.nodes[n].scrolling { .Vertical } else { .Hand } }
+    }
+}
+
+fn kept(v: i32, high: i32) -> i32 { std.num.min(std.num.max(v, 0), high) }
+
+fn Screen.draw_entry(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, e: u64) {
+    match s.nodes[e].look {
+        .Options => {
+            let x = s.width / 2 - 155
+            let children = s.nodes[e].children.clone()
+            for k in children {
+                s.nodes[k].x = x
+                s.nodes[k].y = s.nodes[e].y + 2
+                s.draw_node(mut c, look, k)
+                x += 160
+            }
+        },
+        .Header => {
+            let k = s.nodes[e].children[0]
+            s.nodes[k].x = s.width / 2 - s.nodes[k].w / 2
+            s.nodes[k].y = s.nodes[e].y + 2 + s.nodes[e].pad
+            s.draw_node(mut c, look, k)
+        },
+        .Language => c.centered(look, s.nodes[e].text, s.nodes[s.nodes[e].parent].w / 2, s.nodes[e].y + 2 + (s.nodes[e].h - 4) / 2 - 4, 0xFFFF_FFFF),
+        .KeyGroup => {
+            let k = s.nodes[e].children[0]
+            s.nodes[k].x = s.nodes[s.nodes[e].parent].w / 2 - s.nodes[k].w / 2
+            s.nodes[k].y = s.nodes[e].y + s.nodes[e].h - 2 - s.nodes[k].h
+            s.draw_node(mut c, look, k)
+        },
+        .KeyName => {
+            let y = s.nodes[e].y
+            let change = s.nodes[e].children[0]
+            let reset = s.nodes[e].children[1]
+            let x = s.bar_x(s.nodes[e].parent) - 60
+            s.nodes[reset].x = x
+            s.nodes[reset].y = y
+            s.draw_node(mut c, look, reset)
+            s.nodes[change].x = x - 80
+            s.nodes[change].y = y
+            s.draw_node(mut c, look, change)
+            c.text(s.nodes[e].text, s.nodes[e].x + 2, y + 2 + (s.nodes[e].h - 4) / 2 - 4, 0xFFFF_FFFF)
+            if s.nodes[e].held { c.fill(x - 86, y + 1, x - 83, y + s.nodes[e].h - 2, 0xFFFF_FF00) }
+        },
+        _ => {},
+    }
+}
+
+fn Screen.hint(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let focused = s.is_focused(n)
+    let keyed = focused && s.input.keyboard()
+    let r = s.nodes[n].rect()
+    let hovered = s.nodes[n].hovered
+    let show = s.nodes[n].tip is .Some(_) && (hovered || keyed)
+    if show && !s.nodes[n].tip_shown { s.nodes[n].tip_since = s.now }
+    s.nodes[n].tip_shown = show
+    if !show || s.now - s.nodes[n].tip_since <= s.nodes[n].tip_delay { return }
+    let .Some(tip) = s.nodes[n].tip else { return }
+    let lines: Vec<Vec<minecraft.text.Letter>> = []
+    for l in look.fonts.split(tip, 170) { lines.push(l.visual()) }
+    let place: minecraft.canvas.Place = if !hovered && keyed { .Widget { r: r } } else { .Menu { r: r } }
+    c.tooltip(move lines, c.mouse_x, c.mouse_y, place, false, focused)
+}
+
+pub fn Screen.draw_node(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    if !s.nodes[n].visible { return }
+    s.nodes[n].hovered = c.reaches(c.mouse_x, c.mouse_y) && s.nodes[n].covers(c.mouse_x.to_f64(), c.mouse_y.to_f64())
+    match s.nodes[n].kind {
+        .Button | .Cycle => {
+            s.plate(mut c, look, n)
+            s.written(mut c, look, n)
+            s.point(mut c, n)
+        },
+        .Plain => {
+            let node: view Node = s.nodes[n]
+            let t = node.text.clone()
+            if s.lit(n) { t = t.styled(minecraft.text.Style { underlined: .On }) }
+            c.text(t, node.x, node.y, minecraft.font.ceil(node.alpha * 255.0).to_u32() << 24 | 0xFFFFFF)
+            s.point(mut c, n)
+        },
+        .Icon => {
+            s.draw_icon(mut c, look, n)
+            s.point(mut c, n)
+        },
+        .Slider => {
+            s.draw_slider(mut c, look, n)
+            s.point(mut c, n)
+            if s.nodes[n].due is .Some(at) {
+                if s.now >= at {
+                    s.nodes[n].due = .None
+                    s.events.push(.Due { node: n })
+                }
+            }
+        },
+        .Edit => s.draw_edit(mut c, look, n),
+        .Label => s.draw_label(mut c, look, n),
+        .Lines => s.draw_lines(mut c, look, n),
+        .Dots => s.draw_dots(mut c, look, n),
+        .List => s.draw_list(mut c, look, n),
+        .Bar => s.draw_bar(mut c, look, n),
+        .Tab => s.draw_tab(mut c, look, n),
+        .Root | .Entry | .Item => {},
+    }
+    s.hint(mut c, look, n)
+}
+
+fn Screen.draw_bar(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let tabs = s.nodes[n].children.clone()
+    let first = s.nodes[tabs[0]].rect()
+    let last = s.nodes[tabs[tabs.len() - 1]].rect()
+    let y = first.y + first.h - 2
+    c.blit("gui/header_separator", 0, y, first.x, 2, minecraft.canvas.Cutout { w: first.x, h: 2, whole_w: 32, whole_h: 2 })
+    let w = s.nodes[n].w
+    c.blit("gui/header_separator", last.x + last.w, y, w, 2, minecraft.canvas.Cutout { w: w, h: 2, whole_w: 32, whole_h: 2 })
+    for t in tabs { s.draw_node(mut c, look, t) }
+}
+
+fn Screen.draw_tab(s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {
+    let node: view Node = s.nodes[n]
+    let chosen = s.nodes[node.parent].selected == .Some(n)
+    let lit = if s.lit(n) { "_highlighted" } else { "" }
+    let kind = if chosen { "tab_selected" } else { "tab" }
+    c.sprite(look, "widget/$kind$lit", node.x, node.y, node.w, node.h)
+    if chosen {
+        let w = node.w - 4
+        c.blit("gui/menu_background", node.x + 2, node.y + 2, w, node.h - 2, minecraft.canvas.Cutout { w: w, h: node.h - 2, whole_w: 32, whole_h: 32 })
+        let long = std.num.min(look.fonts.width_of(node.text), w)
+        let left = node.x + (node.w - long) / 2
+        c.fill(left, node.y + node.h - 2, left + long, node.y + node.h - 1, if node.active { 0xFFFF_FFFF } else { 0xFFA0_A0A0 })
+    }
+    let left = node.x + 1
+    let right = node.x + node.w - 1
+    s.writing(mut c, look, n, left, right, node.y + (if chosen { 0 } else { 3 }), node.y + node.h, (left + right) / 2)
+    s.point(mut c, n)
+}
+
+pub fn Screen.draw(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look) {
+    let shown = s.shown.clone()
+    for n in shown { s.draw_node(mut c, look, n) }
+}

@@ -1,0 +1,848 @@
+// The widgets of a screen, who holds the keyboard, and what clicks and keys do to them: AbstractWidget and its children, ContainerEventHandler and Screen.
+// A screen owns all its widgets in `nodes`; the first one stands for the screen itself. A `path` lists the nodes from the screen to the one that takes the keyboard.
+// What a widget does is told as events, in order. `screens.blood` answers them after each call.
+// `locked` widgets lead to something that does not exist yet: `guard` keeps them inactive whatever the screen decides.
+// `now` is in milliseconds and has to be set before each call. Keys are given both as scancode and as keycode of SDL.
+namespace minecraft.widget
+
+pub const ROOT: u64 = 0
+
+@derive(Copy, Eq)
+pub enum Kind { Root, Button, Plain, Icon, Cycle, Slider, Edit, Label, Lines, Dots, List, Entry, Item, Bar, Tab }
+
+@derive(Copy, Eq)
+pub enum Input { Nothing, Mouse, Arrow, Tab }
+
+@derive(Copy, Eq)
+pub enum Dir { Up, Down, Left, Right }
+
+@derive(Copy)
+pub enum Nav { Tab { forward: bool }, Arrow { dir: Dir, from: Option<minecraft.font.Rect> }, Initial }
+
+@derive(Copy)
+pub struct Key { key: i32, code: i32, mods: i32 }
+
+@derive(Copy)
+pub struct Click { x: f64, y: f64, button: i32, mods: i32 }
+
+@derive(Copy)
+pub enum Event {
+    Sound
+    Pressed { node: u64, shift: bool }
+    Cycled { node: u64, by: i32 }
+    Slid { node: u64 }
+    Moved { node: u64 }
+    Released { node: u64 }
+    Due { node: u64 }
+    Typed { node: u64 }
+    Picked { node: u64, x: i32, y: i32, double: bool }
+    Confirmed { node: u64, key: i32 }
+    Chosen { node: u64 }
+    Closed
+}
+
+@derive(Copy)
+pub enum Range { Smooth, Whole { low: i32, high: i32 }, Mapped { low: i32, high: i32, steps: bool }, Listed { count: i32 } }
+
+@derive(Copy, Eq)
+pub enum Fill { Never, Focused, Always }
+
+@derive(Copy, Eq)
+pub enum Look { Plain, Options, Header, Language, World, Loading, KeyName, KeyGroup }
+
+pub struct Node {
+    kind: Kind
+    look: Look = .Plain
+    id: u32 = 0
+    setting: Option<u64> = .None
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    active: bool = true
+    visible: bool = true
+    locked: bool = false
+    hovered: bool = false
+    focused: bool = false
+    alpha: f32 = 1.0
+    order: i32 = 0
+    text: minecraft.text.Text = minecraft.text.Text { spans: [] }
+    tip: Option<minecraft.text.Text> = .None
+    tip_delay: i64 = 0
+    tip_since: i64 = 0
+    tip_shown: bool = false
+    icon: str = ""
+    icon_w: i32 = 0
+    icon_h: i32 = 0
+    loading: bool = false
+    value: f64 = 0.0
+    range: Range = .Smooth
+    held: bool = false
+    dragging: bool = false
+    due: Option<i64> = .None
+    edit: minecraft.edit.Edit = minecraft.edit.Edit {}
+    pad: i32 = 0
+    limit: i32 = 0
+    rows: u64 = 0
+    centered: bool = false
+    scrolls: bool = false
+    border: bool = false
+    fill: Fill = .Never
+    lines: Vec<minecraft.text.Text> = []
+    parent: u64 = 0
+    children: Vec<u64> = []
+    focus: Option<u64> = .None
+    selected: Option<u64> = .None
+    over: Option<u64> = .None
+    selects: bool = false
+    scroll: f64 = 0.0
+    scrolling: bool = false
+    row_w: i32 = 0
+    row_h: i32 = 0
+}
+
+pub struct Screen {
+    width: i32
+    height: i32
+    now: i64 = 0
+    input: Input = .Nothing
+    in_world: bool = false
+    nodes: Vec<Node> = []
+    shown: Vec<u64> = []
+    events: Vec<Event> = []
+    clipboard: Vec<u16> = []
+}
+
+pub fn Key.shift(k: Key) -> bool { k.mods & 3 != 0 }
+
+pub fn Key.control(k: Key) -> bool { k.mods & 192 != 0 }
+
+pub fn Key.alt(k: Key) -> bool { k.mods & 768 != 0 }
+
+pub fn Key.selects(k: Key) -> bool { k.key == 40 || k.key == 44 || k.key == 88 }
+
+pub fn Input.keyboard(i: Input) -> bool { i == .Arrow || i == .Tab }
+
+pub fn Screen.new(width: i32, height: i32) -> Screen {
+    let s = Screen { width: width, height: height }
+    s.nodes.push(Node { kind: .Root })
+    s
+}
+
+pub fn Screen.make(mut s: Screen, move n: Node) -> u64 {
+    s.nodes.push(move n)
+    s.nodes.len() - 1
+}
+
+pub fn Screen.add(mut s: Screen, n: u64) {
+    s.nodes[ROOT].children.push(n)
+    s.shown.push(n)
+}
+
+pub fn Screen.clear(mut s: Screen) {
+    s.nodes[ROOT].children = []
+    s.shown = []
+}
+
+pub fn Screen.remove(mut s: Screen, n: u64, look: minecraft.canvas.Look) {
+    s.shown = without(s.shown, n)
+    if s.nodes[ROOT].focus == .Some(n) { s.clear_focus(look) }
+    s.nodes[ROOT].children = without(s.nodes[ROOT].children, n)
+}
+
+fn without(v: [u64], n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in v { if k != n { out.push(k) } }
+    out
+}
+
+pub fn Screen.guard(mut s: Screen) { for n in mut s.nodes { if n.locked { n.active = false } } }
+
+pub fn Node.is_active(n: Node) -> bool { n.active && n.visible && !n.loading && n.kind != .Dots }
+
+pub fn Node.rect(n: Node) -> minecraft.font.Rect { minecraft.font.Rect { x: n.x, y: n.y, w: n.w, h: n.h } }
+
+fn Node.covers(n: Node, x: f64, y: f64) -> bool { x >= n.x.to_f64() && y >= n.y.to_f64() && x < (n.x + n.w).to_f64() && y < (n.y + n.h).to_f64() }
+
+fn Screen.rect(s: Screen, n: u64) -> minecraft.font.Rect {
+    if s.nodes[n].kind == .Root { minecraft.font.Rect { x: 0, y: 0, w: s.width, h: s.height } } else { s.nodes[n].rect() }
+}
+
+fn holds_others(k: Kind) -> bool { k == .Root || k == .List || k == .Entry || k == .Bar }
+
+pub fn Screen.is_focused(s: Screen, n: u64) -> bool {
+    let node: view Node = s.nodes[n]
+    match node.kind {
+        .Root | .List | .Bar | .Entry => node.focus is .Some(_),
+        .Item => s.nodes[node.parent].focus == .Some(n),
+        _ => node.focused,
+    }
+}
+
+pub fn Screen.lit(s: Screen, n: u64) -> bool { s.nodes[n].hovered || s.is_focused(n) }
+
+fn Screen.is_over(s: Screen, n: u64, x: f64, y: f64) -> bool {
+    let node: view Node = s.nodes[n]
+    match node.kind {
+        .Root => true,
+        .Entry | .Item => minecraft.canvas.holds(node.rect(), x.to_i32(), y.to_i32()),
+        .Bar => {
+            for t in node.children { if minecraft.canvas.holds(s.nodes[t].rect(), x.to_i32(), y.to_i32()) { return true } }
+            false
+        },
+        _ => node.is_active() && node.covers(x, y),
+    }
+}
+
+fn Screen.child_at(s: Screen, n: u64, x: f64, y: f64) -> Option<u64> {
+    for c in s.nodes[n].children { if s.is_over(c, x, y) { return .Some(c) } }
+    .None
+}
+
+pub fn Screen.set_focused(mut s: Screen, n: u64, on: bool, look: minecraft.canvas.Look) {
+    match s.nodes[n].kind {
+        .Entry | .Item => {},
+        .Root | .List => { if !on { s.focus_child(n, .None, look) } },
+        .Bar => { if !on || s.nodes[n].focus is .Some(_) { s.focus_child(n, .None, look) } },
+        .Slider => {
+            s.nodes[n].focused = on
+            if !on { s.nodes[n].held = false } else if s.input == .Mouse || s.input == .Tab { s.nodes[n].held = true }
+        },
+        .Edit => {
+            s.nodes[n].focused = on
+            if on { s.nodes[n].edit.since = s.now }
+        },
+        _ => { s.nodes[n].focused = on },
+    }
+}
+
+pub fn Screen.focus_child(mut s: Screen, n: u64, child: Option<u64>, look: minecraft.canvas.Look) {
+    let old = s.nodes[n].focus
+    let kind = s.nodes[n].kind
+    let picks = s.nodes[n].selects
+    if old == child && (kind == .Root || kind == .List && !picks) { return }
+    if kind == .List && !picks && old is .Some(o) { s.focus_child(o, .None, look) }
+    if old is .Some(o) { s.set_focused(o, false, look) }
+    if child is .Some(c) { s.set_focused(c, true, look) }
+    s.nodes[n].focus = child
+    if kind == .List {
+        if child is .Some(_) { s.select(n, child) } else if !picks { s.select(n, .None) }
+    }
+    if kind == .Bar && child is .Some(c) { if s.nodes[c].is_active() { s.choose_tab(n, c, true) } }
+}
+
+pub fn Screen.choose_tab(mut s: Screen, bar: u64, tab: u64, loud: bool) {
+    if s.nodes[bar].selected == .Some(tab) { return }
+    s.nodes[bar].selected = .Some(tab)
+    if loud { s.events.push(.Sound) }
+    s.events.push(.Chosen { node: tab })
+}
+
+pub fn Screen.focus_path(s: Screen, n: u64) -> Option<Vec<u64>> {
+    if !holds_others(s.nodes[n].kind) { return if s.is_focused(n) { .Some([n]) } else { .None } }
+    let .Some(f) = s.nodes[n].focus else { return .None }
+    onto(n, s.focus_path(f))
+}
+
+fn onto(n: u64, move path: Option<Vec<u64>>) -> Option<Vec<u64>> {
+    let .Some(p) = path else { return .None }
+    let out: Vec<u64> = [n]
+    for k in p { out.push(k) }
+    .Some(out)
+}
+
+fn Screen.follow(mut s: Screen, path: [u64], on: bool, look: minecraft.canvas.Look) {
+    for i in 0..path.len() {
+        if i + 1 < path.len() { s.focus_child(path[i], if on { .Some(path[i + 1]) } else { .None }, look) } else { s.set_focused(path[i], on, look) }
+    }
+}
+
+pub fn Screen.clear_focus(mut s: Screen, look: minecraft.canvas.Look) { if s.focus_path(ROOT) is .Some(p) { s.follow(p, false, look) } }
+
+pub fn Screen.focus(mut s: Screen, path: [u64], look: minecraft.canvas.Look) {
+    s.clear_focus(look)
+    s.follow(path, true, look)
+}
+
+pub fn Screen.focus_first(mut s: Screen, look: minecraft.canvas.Look) {
+    if s.input.keyboard() { if s.next(ROOT, .Tab { forward: true }, look) is .Some(p) { s.focus(p, look) } }
+}
+
+pub fn Screen.focus_on(mut s: Screen, n: u64, look: minecraft.canvas.Look) { if onto(ROOT, s.next(n, .Initial, look)) is .Some(p) { s.focus(p, look) } }
+
+fn Dir.back(d: Dir) -> Dir {
+    match d {
+        .Up => .Down,
+        .Down => .Up,
+        .Left => .Right,
+        .Right => .Left,
+    }
+}
+
+fn Dir.forward(d: Dir) -> bool { d == .Down || d == .Right }
+
+fn Dir.level(d: Dir) -> bool { d == .Left || d == .Right }
+
+fn Dir.after(d: Dir, a: i32, b: i32) -> bool { if d.forward() { a > b } else { a < b } }
+
+fn span(r: minecraft.font.Rect, level: bool) -> (i32, i32) { if level { (r.x, r.x + r.w - 1) } else { (r.y, r.y + r.h - 1) } }
+
+fn bound(r: minecraft.font.Rect, d: Dir) -> i32 {
+    let (low, high) = span(r, d.level())
+    if d.forward() { high } else { low }
+}
+
+fn middle(r: minecraft.font.Rect, level: bool) -> i32 {
+    let (low, high) = span(r, level)
+    (high + low) / 2
+}
+
+fn edge(r: minecraft.font.Rect, d: Dir) -> minecraft.font.Rect {
+    let at = bound(r, d) + (if d.forward() { 1 } else { -1 })
+    if d.level() { minecraft.font.Rect { x: at, y: r.y, w: 1, h: r.h } } else { minecraft.font.Rect { x: r.x, y: at, w: r.w, h: 1 } }
+}
+
+fn Screen.edge_of(s: Screen, n: u64, d: Dir) -> minecraft.font.Rect {
+    if holds_others(s.nodes[n].kind) { if s.nodes[n].focus is .Some(f) { return s.edge_of(f, d) } }
+    edge(s.rect(n), d)
+}
+
+@derive(Copy)
+struct Rank { node: u64, first: i64, second: i64 }
+
+fn place(mut ranks: Vec<Rank>, r: Rank) {
+    let at = ranks.len()
+    ranks.push(r)
+    while at > 0 && (ranks[at - 1].first > r.first || ranks[at - 1].first == r.first && ranks[at - 1].second > r.second) {
+        ranks[at] = ranks[at - 1]
+        at -= 1
+    }
+    ranks[at] = r
+}
+
+fn Screen.first_of(mut s: Screen, ranks: [Rank], nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    for r in ranks { if s.next(r.node, nav, look) is .Some(p) { return .Some(p) } }
+    .None
+}
+
+fn Screen.toward(mut s: Screen, n: u64, from: minecraft.font.Rect, d: Dir, skip: Option<u64>, nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    let ranks: Vec<Rank> = []
+    let (low, high) = span(from, !d.level())
+    let start = bound(from, d.back())
+    let children = s.nodes[n].children.clone()
+    for c in children {
+        if skip == .Some(c) { continue }
+        let r = s.rect(c)
+        let (a, b) = span(r, !d.level())
+        if std.num.max(a, low) > std.num.min(b, high) { continue }
+        let first = bound(r, d.back())
+        if d.after(first, start) || first == start && d.after(bound(r, d), bound(from, d)) {
+            place(mut ranks, Rank { node: c, first: if d.forward() { first.to_i64() } else { -first.to_i64() }, second: a.to_i64() })
+        }
+    }
+    if s.first_of(ranks, nav, look) is .Some(p) { return .Some(p) }
+    ranks = []
+    let x = bound(from, d)
+    let y = middle(from, !d.level())
+    for c in children {
+        if skip == .Some(c) { continue }
+        let r = s.rect(c)
+        let at = bound(r, d.back())
+        if d.after(at, x) {
+            let dx = (at - x).to_i64()
+            let dy = (middle(r, !d.level()) - y).to_i64()
+            place(mut ranks, Rank { node: c, first: dx * dx + dy * dy, second: 0 })
+        }
+    }
+    s.first_of(ranks, nav, look)
+}
+
+fn Screen.next_inside(mut s: Screen, n: u64, nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    let focus = s.nodes[n].focus
+    if focus is .Some(f) { if s.next(f, nav, look) is .Some(p) { return onto(n, .Some(p)) } }
+    match nav {
+        .Initial => .None,
+        .Tab { forward } => {
+            let ranks: Vec<Rank> = []
+            for c in s.nodes[n].children { place(mut ranks, Rank { node: c, first: s.nodes[c].order.to_i64(), second: 0 }) }
+            let at: Option<u64> = .None
+            for i in 0..ranks.len() { if focus == .Some(ranks[i].node) { at = .Some(i) } }
+            if forward {
+                let start = if at is .Some(i) { i + 1 } else { 0 }
+                return onto(n, s.first_of(ranks[start..ranks.len()], nav, look))
+            }
+            let end = at ?? ranks.len()
+            let back: Vec<Rank> = []
+            for i in 0..end { back.push(ranks[end - 1 - i]) }
+            onto(n, s.first_of(back, nav, look))
+        },
+        .Arrow { dir, from } => {
+            if focus is .Some(f) {
+                let r = s.edge_of(f, dir)
+                return onto(n, s.toward(n, r, dir, focus, .Arrow { dir: dir, from: .Some(r) }, look))
+            }
+            let r = from ?? s.edge_of(n, dir.back())
+            onto(n, s.toward(n, r, dir, .None, nav, look))
+        },
+    }
+}
+
+pub fn Screen.next(mut s: Screen, n: u64, nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    match s.nodes[n].kind {
+        .Root => s.next_inside(n, nav, look),
+        .Item => .None,
+        .Entry => {
+            if nav is .Arrow { dir, from: _ } {
+                if !dir.level() { return .None }
+                let kids = s.nodes[n].children.clone()
+                let count = kids.len().to_i64()
+                let by: i64 = if dir == .Left { -1 } else { 1 }
+                let i = std.num.max(std.num.min(by + place_of(kids, s.nodes[n].focus), count - 1), 0)
+                while i >= 0 && i < count {
+                    if s.next(kids[i.to_u64()], nav, look) is .Some(p) { return onto(n, .Some(p)) }
+                    i += by
+                }
+            }
+            s.next_inside(n, nav, look)
+        },
+        .Bar => {
+            if !s.is_focused(n) { if s.nodes[n].selected is .Some(t) { return .Some([n, t]) } }
+            if nav is .Tab { forward: _ } { .None } else { s.next_inside(n, nav, look) }
+        },
+        .List => if s.nodes[n].children.is_empty() { .None } else if s.nodes[n].selects { s.next_item(n, nav, look) } else { s.next_entry(n, nav, look) },
+        _ => if s.nodes[n].is_active() && !s.nodes[n].focused { .Some([n]) } else { .None },
+    }
+}
+
+fn place_of(v: [u64], n: Option<u64>) -> i64 {
+    for i in 0..v.len() { if n == .Some(v[i]) { return i.to_i64() } }
+    -1
+}
+
+pub fn Screen.beside(s: Screen, list: u64, dir: Dir, from: Option<u64>, filled: bool) -> Option<u64> {
+    if dir.level() { return .None }
+    let v: view Vec<u64> = s.nodes[list].children
+    let by: i64 = if dir == .Up { -1 } else { 1 }
+    let i: i64 = if from is .Some(_) { place_of(s.nodes[list].children, from) + by } else if by > 0 { 0 } else { v.len().to_i64() - 1 }
+    while i >= 0 && i < v.len().to_i64() {
+        let e = v[i.to_u64()]
+        if !filled || !s.nodes[e].children.is_empty() { return .Some(e) }
+        i += by
+    }
+    .None
+}
+
+fn Screen.next_item(mut s: Screen, n: u64, nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    if s.is_focused(n) {
+        if nav is .Arrow { dir, from: _ } {
+            if s.beside(n, dir, s.nodes[n].selected, false) is .Some(e) { return .Some([n, e]) }
+            s.focus_child(n, .None, look)
+            s.select(n, .None)
+        }
+        return .None
+    }
+    let start: Dir = match nav {
+        .Tab { forward } => if forward { .Down } else { .Up },
+        .Arrow { dir, from: _ } => if dir.level() { .Down } else { dir },
+        .Initial => .Down,
+    }
+    let found = s.nodes[n].selected
+    if found is .None { found = s.beside(n, start, .None, false) }
+    if found is .Some(e) { .Some([n, e]) } else { .None }
+}
+
+fn Screen.next_entry(mut s: Screen, n: u64, nav: Nav, look: minecraft.canvas.Look) -> Option<Vec<u64>> {
+    let .Arrow { dir, from: _ } = nav else { return s.next_inside(n, nav, look) }
+    let focused = s.nodes[n].focus
+    if dir.level() && focused is .Some(f) { return onto(n, s.next(f, nav, look)) }
+    let way = dir
+    let index: i64 = -1
+    if focused is .Some(f) { index = place_of(s.nodes[f].children, s.nodes[f].focus) }
+    if index == -1 {
+        index = if dir == .Left { 2147483647 } else { 0 }
+        if dir.level() { way = .Down }
+    }
+    let entry = focused
+    while true {
+        let .Some(e) = s.beside(n, way, entry, true) else { return .None }
+        let kids: view Vec<u64> = s.nodes[e].children
+        let kid = kids[std.num.min(index, kids.len().to_i64() - 1).to_u64()]
+        if s.next(kid, nav, look) is .Some(p) { return onto(n, onto(e, .Some(p))) }
+        entry = .Some(e)
+    }
+    .None
+}
+
+pub fn Screen.row_left(s: Screen, n: u64) -> i32 { s.nodes[n].x + s.nodes[n].w / 2 - s.nodes[n].row_w / 2 }
+
+pub fn Screen.content(s: Screen, n: u64) -> i32 {
+    let h: i32 = 4
+    for e in s.nodes[n].children { h += s.nodes[e].h }
+    h
+}
+
+pub fn Screen.most_scroll(s: Screen, n: u64) -> i32 { std.num.max(0, s.content(n) - s.nodes[n].h) }
+
+pub fn Screen.bar_h(s: Screen, n: u64) -> i32 {
+    let h = s.nodes[n].h
+    std.num.min(std.num.max(((h * h).to_f32() / s.content(n).to_f32()).to_i32(), 32), h - 8)
+}
+
+pub fn Screen.bar_x(s: Screen, n: u64) -> i32 { s.row_left(n) + s.nodes[n].row_w + 8 }
+
+pub fn Screen.bar_y(s: Screen, n: u64) -> i32 {
+    let most = s.most_scroll(n)
+    let y = s.nodes[n].y
+    if most == 0 { y } else { std.num.max(y, s.nodes[n].scroll.to_i32() * (s.nodes[n].h - s.bar_h(n)) / most + y) }
+}
+
+pub fn Screen.on_bar(s: Screen, n: u64, x: f64, y: f64) -> bool {
+    let left = s.bar_x(n)
+    x >= left.to_f64() && x <= (left + 6).to_f64() && y >= s.nodes[n].y.to_f64() && y < (s.nodes[n].y + s.nodes[n].h).to_f64()
+}
+
+pub fn Screen.scroll_to(mut s: Screen, n: u64, amount: f64) {
+    let most = s.most_scroll(n).to_f64()
+    s.nodes[n].scroll = if amount < 0.0 { 0.0 } else if amount < most { amount } else { most }
+    s.settle(n)
+}
+
+fn Screen.settle(mut s: Screen, n: u64) {
+    let y = s.nodes[n].y + 2 - s.nodes[n].scroll.to_i32()
+    let x = s.row_left(n)
+    let w = s.nodes[n].row_w
+    for i in 0..s.nodes[n].children.len() {
+        let e = s.nodes[n].children[i]
+        s.nodes[e].x = x
+        s.nodes[e].y = y
+        s.nodes[e].w = w
+        y += s.nodes[e].h
+    }
+}
+
+pub fn Screen.reveal(mut s: Screen, n: u64, e: u64) {
+    let above = s.nodes[e].y - s.nodes[n].y - 2
+    if above < 0 { s.scroll_to(n, s.nodes[n].scroll + above.to_f64()) }
+    let below = s.nodes[n].y + s.nodes[n].h - s.nodes[e].y - s.nodes[e].h - 2
+    if below < 0 { s.scroll_to(n, s.nodes[n].scroll - below.to_f64()) }
+}
+
+pub fn Screen.center_on(mut s: Screen, n: u64, e: u64) {
+    let y: i32 = 0
+    for c in s.nodes[n].children {
+        if c == e {
+            y += s.nodes[c].h / 2
+            break
+        }
+        y += s.nodes[c].h
+    }
+    s.scroll_to(n, y.to_f64() - s.nodes[n].h.to_f64() / 2.0)
+}
+
+pub fn Screen.select(mut s: Screen, n: u64, e: Option<u64>) {
+    s.nodes[n].selected = e
+    let .Some(k) = e else { return }
+    let top = s.nodes[k].y + 2
+    let bottom = top + s.nodes[k].h - 4
+    if s.input.keyboard() || top < s.nodes[n].y || bottom > s.nodes[n].y + s.nodes[n].h { s.reveal(n, k) }
+}
+
+pub fn Screen.enter(mut s: Screen, list: u64, move entry: Node, h: i32) -> u64 {
+    entry.parent = list
+    entry.h = h
+    entry.x = s.row_left(list)
+    entry.w = s.nodes[list].row_w
+    entry.y = s.nodes[list].y + 2 - s.nodes[list].scroll.to_i32() + s.content(list) - 4
+    let e = s.make(move entry)
+    s.nodes[list].children.push(e)
+    e
+}
+
+pub fn Screen.fit_list(mut s: Screen, n: u64, w: i32, h: i32, x: i32, y: i32) {
+    s.nodes[n].w = w
+    s.nodes[n].h = h
+    s.nodes[n].x = x
+    s.nodes[n].y = y
+    s.settle(n)
+    if s.nodes[n].selected is .Some(e) { s.reveal(n, e) }
+    s.scroll_to(n, s.nodes[n].scroll)
+}
+
+fn Range.map(slider: f64, count: f64, low: f64) -> i32 {
+    let at = if slider >= 1.0 { 0.99999f32.to_f64() } else { slider }
+    minecraft.mth.floor(low + (at - 0.0) / (1.0 - 0.0) * (low + count - low))
+}
+
+pub fn Range.whole(r: Range, slider: f64) -> i32 {
+    match r {
+        .Smooth => 0,
+        .Whole { low, high } | .Mapped { low, high, steps: _ } => Range.map(slider, high.to_f64() + 1.0 - low.to_f64(), low.to_f64()),
+        .Listed { count } => std.num.max(std.num.min(Range.map(slider, count.to_f64(), 0.0), count - 1), 0),
+    }
+}
+
+pub fn Range.slider(r: Range, v: i32) -> f64 {
+    match r {
+        .Smooth => 0.0,
+        .Whole { low, high } | .Mapped { low, high, steps: _ } => {
+            if v == low { return 0.0 }
+            if v == high { return 1.0 }
+            0.0 + (v.to_f64() + 0.5 - low.to_f64()) / (high.to_f64() + 1.0 - low.to_f64()) * (1.0 - 0.0)
+        },
+        .Listed { count } => {
+            if v == 0 { return 0.0 }
+            if v == count - 1 { return 1.0 }
+            0.0 + (v.to_f64() - 0.0) / ((count - 1).to_f64() - 0.0) * (1.0 - 0.0)
+        },
+    }
+}
+
+fn Range.step(r: Range, slider: f64, by: i32) -> Option<f64> {
+    let next = r.whole(slider) + by
+    match r {
+        .Smooth => .None,
+        .Whole { low: _, high: _ } => .Some(r.slider(next)),
+        .Mapped { low, high, steps } => if steps { .Some(r.slider(std.num.max(std.num.min(next, high), low))) } else { .None },
+        .Listed { count } => .Some(r.slider(std.num.max(std.num.min(next, count - 1), 0))),
+    }
+}
+
+fn Screen.slide(mut s: Screen, n: u64, to: f64) {
+    let old = s.nodes[n].value
+    s.nodes[n].value = if to < 0.0 { 0.0 } else if to < 1.0 { to } else { 1.0 }
+    if old != s.nodes[n].value { s.events.push(.Slid { node: n }) }
+    s.events.push(.Moved { node: n })
+}
+
+fn Screen.slide_to_mouse(mut s: Screen, n: u64, x: f64) { s.slide(n, (x - (s.nodes[n].x + 4).to_f64()) / (s.nodes[n].w - 8).to_f64()) }
+
+fn Screen.typed(mut s: Screen, n: u64) {
+    if s.nodes[n].edit.changed {
+        s.nodes[n].edit.changed = false
+        s.events.push(.Typed { node: n })
+    }
+}
+
+fn Screen.press(mut s: Screen, n: u64, shift: bool) {
+    s.events.push(.Sound)
+    if s.nodes[n].kind == .Cycle { s.events.push(.Cycled { node: n, by: if shift { -1 } else { 1 } }) } else { s.events.push(.Pressed { node: n, shift: shift }) }
+}
+
+pub fn Screen.clicked(mut s: Screen, n: u64, e: Click, double: bool, look: minecraft.canvas.Look) -> bool {
+    let kind = s.nodes[n].kind
+    if kind == .Item {
+        s.events.push(.Picked { node: n, x: e.x.to_i32() - s.nodes[n].x - 2, y: e.y.to_i32() - s.nodes[n].y - 2, double: double })
+        return true
+    }
+    if holds_others(kind) {
+        if kind == .List { s.nodes[n].scrolling = s.most_scroll(n) > 0 && e.button == 1 && s.on_bar(n, e.x, e.y) }
+        let .Some(c) = s.child_at(n, e.x, e.y) else { return s.nodes[n].scrolling }
+        if s.clicked(c, e, double, look) {
+            s.focus_child(n, .Some(c), look)
+            if e.button == 1 { s.nodes[n].dragging = true }
+        }
+        return true
+    }
+    if !s.nodes[n].is_active() || e.button != 1 || !s.is_over(n, e.x, e.y) { return false }
+    let shift = e.mods & 3 != 0
+    match kind {
+        .Button | .Plain | .Icon | .Cycle => s.press(n, shift),
+        .Slider => {
+            s.nodes[n].dragging = s.nodes[n].active
+            s.slide_to_mouse(n, e.x)
+        },
+        .Edit => {
+            let x = minecraft.mth.floor(e.x) - s.nodes[n].x - 4
+            s.nodes[n].edit.click(look.fonts, s.nodes[n].w - 8, x, double, shift)
+        },
+        _ => {},
+    }
+    true
+}
+
+pub fn Screen.released(mut s: Screen, n: u64, e: Click) -> bool {
+    let kind = s.nodes[n].kind
+    if kind == .Item { return false }
+    if holds_others(kind) {
+        if kind == .List && e.button == 1 { s.nodes[n].scrolling = false }
+        if e.button == 1 && s.nodes[n].dragging {
+            s.nodes[n].dragging = false
+            if s.nodes[n].focus is .Some(f) { return s.released(f, e) }
+        }
+        return false
+    }
+    if e.button != 1 { return false }
+    if kind == .Slider {
+        s.nodes[n].dragging = false
+        s.events.push(.Sound)
+        s.events.push(.Released { node: n })
+    }
+    true
+}
+
+pub fn Screen.dragged(mut s: Screen, n: u64, e: Click, dy: f64, look: minecraft.canvas.Look) -> bool {
+    let kind = s.nodes[n].kind
+    if kind == .Item { return false }
+    if holds_others(kind) {
+        if s.nodes[n].scrolling {
+            let h = s.nodes[n].h
+            if e.y < s.nodes[n].y.to_f64() {
+                s.scroll_to(n, 0.0)
+            } else if e.y > (s.nodes[n].y + h).to_f64() {
+                s.scroll_to(n, s.most_scroll(n).to_f64())
+            } else {
+                let most = std.num.max(1, s.most_scroll(n)).to_f64()
+                s.scroll_to(n, s.nodes[n].scroll + dy * std.num.max(1.0, most / (h - s.bar_h(n)).to_f64()))
+            }
+        }
+        let .Some(f) = s.nodes[n].focus else { return false }
+        return s.nodes[n].dragging && e.button == 1 && s.dragged(f, e, dy, look)
+    }
+    if e.button != 1 { return false }
+    if kind == .Slider { s.slide_to_mouse(n, e.x) }
+    if kind == .Edit {
+        let inner = s.nodes[n].w - 8
+        let at = s.nodes[n].edit.at(look.fonts, inner, minecraft.mth.floor(e.x) - s.nodes[n].x - 4)
+        s.nodes[n].edit.go(look.fonts, inner, at, true)
+    }
+    true
+}
+
+pub fn Screen.scrolled(mut s: Screen, n: u64, x: f64, y: f64, by: f64) -> bool {
+    match s.nodes[n].kind {
+        .Root | .Entry => if s.child_at(n, x, y) is .Some(c) { s.scrolled(c, x, y, by) } else { false },
+        .List => {
+            if !s.nodes[n].visible { return false }
+            s.scroll_to(n, s.nodes[n].scroll - by * (s.nodes[n].row_h / 2).to_f64())
+            true
+        },
+        .Cycle => {
+            if by != 0.0 { s.events.push(.Cycled { node: n, by: if by > 0.0 { -1 } else { 1 } }) }
+            true
+        },
+        .Bar => true,
+        _ => false,
+    }
+}
+
+fn Screen.next_tab(s: Screen, n: u64, k: Key) -> Option<u64> {
+    let tabs: view Vec<u64> = s.nodes[n].children
+    let digit: i32 = if k.key >= 30 && k.key <= 39 { (k.key - 29) % 10 } else if k.key >= 89 && k.key <= 98 { (k.key - 88) % 10 } else { -1 }
+    if digit >= 0 { return .Some(tabs[std.num.min(minecraft.mth.floor_mod(digit - 1, 10), tabs.len().to_i32() - 1).to_u64()]) }
+    let at = place_of(s.nodes[n].children, s.nodes[n].selected)
+    if k.key != 43 || at == -1 { return .None }
+    let count = tabs.len().to_i64()
+    for _ in 0..tabs.len() {
+        at = (at + (if k.shift() { count - 1 } else { 1 })) % count
+        if s.nodes[tabs[at.to_u64()]].active { return .Some(tabs[at.to_u64()]) }
+    }
+    .None
+}
+
+pub fn Screen.key(mut s: Screen, n: u64, k: Key, look: minecraft.canvas.Look) -> bool {
+    match s.nodes[n].kind {
+        .Root | .List | .Entry => if s.nodes[n].focus is .Some(f) { s.key(f, k, look) } else { false },
+        .Bar => {
+            if !k.control() { return false }
+            let .Some(t) = s.next_tab(n, k) else { return false }
+            if s.is_focused(n) { s.focus_child(n, .Some(t), look) } else if s.nodes[t].is_active() { s.choose_tab(n, t, true) }
+            true
+        },
+        .Item => {
+            if !k.selects() { return false }
+            s.events.push(.Confirmed { node: n, key: k.key })
+            true
+        },
+        .Button | .Plain | .Icon | .Cycle => {
+            if !s.nodes[n].is_active() || !k.selects() { return false }
+            s.press(n, k.shift())
+            true
+        },
+        .Slider => {
+            if k.selects() {
+                s.nodes[n].held = !s.nodes[n].held
+                return true
+            }
+            if !s.nodes[n].held || k.key != 80 && k.key != 79 { return false }
+            let by: i32 = if k.key == 80 { -1 } else { 1 }
+            let value = s.nodes[n].value
+            let to = s.nodes[n].range.step(value, by) ?? value + (by.to_f32() / (s.nodes[n].w - 8).to_f32()).to_f64()
+            s.slide(n, to)
+            true
+        },
+        .Edit => {
+            if !s.nodes[n].is_active() || !s.nodes[n].focused { return false }
+            let inner = s.nodes[n].w - 8
+            let done = s.nodes[n].edit.key(look.fonts, inner, k, mut s.clipboard)
+            s.typed(n)
+            done
+        },
+        _ => false,
+    }
+}
+
+pub fn Screen.char(mut s: Screen, n: u64, code: u32, look: minecraft.canvas.Look) -> bool {
+    match s.nodes[n].kind {
+        .Root | .List | .Entry | .Bar => if s.nodes[n].focus is .Some(f) { s.char(f, code, look) } else { false },
+        .Edit => {
+            if !s.nodes[n].is_active() || !s.nodes[n].focused || code == 0xA7 || code < 32 || code == 127 { return false }
+            let typed: Vec<u16> = []
+            minecraft.text.push_code(mut typed, code)
+            let inner = s.nodes[n].w - 8
+            s.nodes[n].edit.insert(look.fonts, inner, typed)
+            s.typed(n)
+            true
+        },
+        _ => false,
+    }
+}
+
+pub fn Screen.navigate(mut s: Screen, k: Key, look: minecraft.canvas.Look) {
+    let nav: Nav = match k.code {
+        9 => .Tab { forward: !k.shift() },
+        1073741903 => .Arrow { dir: .Right, from: .None },
+        1073741904 => .Arrow { dir: .Left, from: .None },
+        1073741905 => .Arrow { dir: .Down, from: .None },
+        1073741906 => .Arrow { dir: .Up, from: .None },
+        _ => { return },
+    }
+    let path = s.next(ROOT, nav, look)
+    if path is .None && nav is .Tab { forward: _ } {
+        s.clear_focus(look)
+        path = s.next(ROOT, nav, look)
+    }
+    if path is .Some(p) { s.focus(p, look) }
+}
+
+pub fn Screen.measure(mut s: Screen, n: u64, look: minecraft.canvas.Look) {
+    let node: view Node = s.nodes[n]
+    if node.kind == .Label {
+        let w = look.fonts.width_of(node.text)
+        s.nodes[n].w = if node.limit > 0 { std.num.min(node.limit, w) } else { w }
+        s.nodes[n].h = 9
+        return
+    }
+    let limit = if node.limit > 0 { node.limit - node.pad * 2 } else { 2147483647 }
+    let lines = look.fonts.split(node.text, limit)
+    if node.rows > 0 && lines.len() > node.rows {
+        lines.truncate(node.rows)
+        let last = lines[node.rows - 1].clone()
+        let dots = minecraft.text.Text.of("...")
+        let cut = look.fonts.head_of(last, look.fonts.width_of(last) - look.fonts.width_of(dots))
+        cut.add(move dots)
+        lines[node.rows - 1] = move cut
+    }
+    let widest: i32 = 0
+    for l in lines { widest = std.num.max(widest, look.fonts.width_of(l)) }
+    widest = std.num.min(widest, limit)
+    if node.pad > 0 {
+        let w = if node.limit > 0 { node.limit } else { look.fonts.width_of(node.text) + node.pad * 2 }
+        let h = 9 * look.fonts.split(node.text, widest).len().to_i32() + node.pad * 2
+        s.nodes[n].w = w
+        s.nodes[n].h = h
+    } else {
+        s.nodes[n].w = widest
+        s.nodes[n].h = 9 * lines.len().to_i32()
+    }
+    s.nodes[n].lines = move lines
+}

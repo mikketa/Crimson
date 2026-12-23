@@ -1,0 +1,147 @@
+// The text of an edit box: what is typed, the cursor, the selection and the part that shows, like EditBox.
+// Positions count units of UTF-16. `inner` is the width that the text can take.
+// Text from an input method that is still being composed is not ported.
+namespace minecraft.edit
+
+pub struct Edit {
+    value: Vec<u16> = []
+    limit: u64 = 32
+    shown: u64 = 0
+    cursor: u64 = 0
+    mark: u64 = 0
+    since: i64 = 0
+    changed: bool = false
+    hint: Option<minecraft.text.Text> = .None
+}
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn Edit.scroll_to(mut e: Edit, f: minecraft.font.Fonts, inner: i32, pos: u64) {
+    e.shown = std.num.min(e.shown, e.value.len())
+    let last = e.shown + f.head(e.value[e.shown..e.value.len()], inner)
+    if pos == e.shown { e.shown = less(e.shown, e.value.len() - f.tail(e.value, inner)) }
+    if pos > last { e.shown += pos - last } else if pos <= e.shown { e.shown = pos }
+    e.shown = std.num.min(e.shown, e.value.len())
+}
+
+pub fn Edit.go(mut e: Edit, f: minecraft.font.Fonts, inner: i32, pos: u64, extend: bool) {
+    e.cursor = std.num.min(pos, e.value.len())
+    e.scroll_to(f, inner, e.cursor)
+    if !extend { e.select_from(f, inner, e.cursor) }
+}
+
+fn Edit.select_from(mut e: Edit, f: minecraft.font.Fonts, inner: i32, pos: u64) {
+    e.mark = std.num.min(pos, e.value.len())
+    e.scroll_to(f, inner, e.mark)
+}
+
+pub fn Edit.set(mut e: Edit, f: minecraft.font.Fonts, inner: i32, value: [u16]) {
+    e.value = value[0..std.num.min(e.limit, value.len())].to_vec()
+    e.go(f, inner, e.value.len(), false)
+    e.changed = true
+}
+
+pub fn Edit.selected(e: Edit) -> Vec<u16> { e.value[std.num.min(e.cursor, e.mark)..std.num.max(e.cursor, e.mark)].to_vec() }
+
+pub fn Edit.insert(mut e: Edit, f: minecraft.font.Fonts, inner: i32, typed: [u16]) {
+    let start = std.num.min(e.cursor, e.mark)
+    let end = std.num.max(e.cursor, e.mark)
+    let room = less(e.limit + (end - start), e.value.len())
+    if room == 0 { return }
+    let text = minecraft.text.filter(typed)
+    if room < text.len() {
+        if minecraft.text.is_high(text[room - 1]) { room -= 1 }
+        text.truncate(room)
+    }
+    let made = e.value[0..start].to_vec()
+    for u in text { made.push(u) }
+    for u in e.value[end..e.value.len()] { made.push(u) }
+    e.value = move made
+    e.go(f, inner, start + text.len(), false)
+    e.changed = true
+}
+
+pub fn Edit.word(e: Edit, back: bool, from: u64) -> u64 {
+    let at = from
+    let v: view Vec<u16> = e.value
+    if back {
+        while at > 0 && v[at - 1] == 32 { at -= 1 }
+        while at > 0 && v[at - 1] != 32 { at -= 1 }
+    } else {
+        while at < v.len() && v[at] != 32 { at += 1 }
+        while at < v.len() && v[at] == 32 { at += 1 }
+    }
+    at
+}
+
+fn Edit.next(e: Edit, back: bool) -> u64 {
+    let at = e.cursor
+    let v: view Vec<u16> = e.value
+    if back {
+        if at == 0 { return 0 }
+        at -= 1
+        if minecraft.text.is_low(v[at]) && at > 0 && minecraft.text.is_high(v[at - 1]) { at -= 1 }
+    } else {
+        if at >= v.len() { return at }
+        at += 1
+        if minecraft.text.is_high(v[at - 1]) && at < v.len() && minecraft.text.is_low(v[at]) { at += 1 }
+    }
+    at
+}
+
+fn Edit.delete(mut e: Edit, f: minecraft.font.Fonts, inner: i32, back: bool, word: bool) {
+    if e.value.is_empty() { return }
+    if e.mark != e.cursor {
+        e.insert(f, inner, [])
+        return
+    }
+    let pos = if word { e.word(back, e.cursor) } else { e.next(back) }
+    let start = std.num.min(pos, e.cursor)
+    let end = std.num.max(pos, e.cursor)
+    if start == end { return }
+    let made = e.value[0..start].to_vec()
+    for u in e.value[end..e.value.len()] { made.push(u) }
+    e.value = move made
+    e.cursor = start
+    e.scroll_to(f, inner, start)
+    e.changed = true
+    e.go(f, inner, start, false)
+}
+
+pub fn Edit.key(mut e: Edit, f: minecraft.font.Fonts, inner: i32, k: minecraft.widget.Key, mut clipboard: Vec<u16>) -> bool {
+    let whole = k.control() && !k.shift() && !k.alt()
+    match k.code {
+        8 => e.delete(f, inner, true, k.control()),
+        127 => e.delete(f, inner, false, k.control()),
+        1073741898 => e.go(f, inner, 0, k.shift()),
+        1073741901 => e.go(f, inner, e.value.len(), k.shift()),
+        1073741903 => e.go(f, inner, if k.control() { e.word(false, e.cursor) } else { e.next(false) }, k.shift()),
+        1073741904 => e.go(f, inner, if k.control() { e.word(true, e.cursor) } else { e.next(true) }, k.shift()),
+        97 if whole => {
+            e.go(f, inner, e.value.len(), false)
+            e.select_from(f, inner, 0)
+        },
+        99 if whole => { clipboard = e.selected() },
+        118 if whole => e.insert(f, inner, clipboard),
+        120 if whole => {
+            clipboard = e.selected()
+            e.insert(f, inner, [])
+        },
+        _ => { return false },
+    }
+    true
+}
+
+pub fn Edit.at(e: Edit, f: minecraft.font.Fonts, inner: i32, x: i32) -> u64 { e.shown + f.head(e.value[e.shown..e.value.len()], std.num.min(x, inner)) }
+
+pub fn Edit.click(mut e: Edit, f: minecraft.font.Fonts, inner: i32, x: i32, double: bool, extend: bool) {
+    let at = e.at(f, inner, x)
+    if double {
+        let start = e.word(true, at)
+        let end = e.word(false, at)
+        e.go(f, inner, start, false)
+        e.go(f, inner, end, true)
+    } else {
+        e.go(f, inner, at, extend)
+    }
+}
