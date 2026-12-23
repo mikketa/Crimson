@@ -1,4 +1,5 @@
-// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces: rooms and their boxes, without blocks.
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces: rooms, their boxes and what each one saves.
+// The start piece is saved as a plain crossing, as in Java.
 // Beyond the farthest rooms Java builds a bridge end and drops it: only its random number remains.
 namespace minecraft.fortress
 
@@ -15,7 +16,15 @@ enum Room {
 }
 
 @derive(Copy)
-pub struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+pub struct Piece {
+    room: Room
+    box: minecraft.structure_template.Box
+    facing: minecraft.structure_template.Direction
+    depth: i32
+    chest: bool = false
+    spawner: bool = false
+    seed: i32 = 0
+}
 
 @derive(Copy)
 struct Weight { room: Room, weight: i32, max: i32, in_row: bool, placed: i32 }
@@ -49,9 +58,9 @@ fn Layout.make(l: Layout, mut r: minecraft.random.RandomSource, room: Room, d: m
     for p in l.pieces {
         if p.box.meets(box) { return .None }
     }
-    if room == Room.End { let _ = r.next_int() }
-    if room == Room.RightTurn || room == Room.LeftTurn { let _ = r.next_int_bounded(3) }
-    .Some(Piece { room: room, box: box, facing: d.facing, depth: depth })
+    let seed = if room == Room.End { r.next_int() } else { 0 }
+    let chest = (room == Room.RightTurn || room == Room.LeftTurn) && r.next_int_bounded(3) == 0
+    .Some(Piece { room: room, box: box, facing: d.facing, depth: depth, chest: chest, seed: seed })
 }
 
 fn Layout.choose(mut l: Layout, mut r: minecraft.random.RandomSource, d: minecraft.stronghold.Door, depth: i32, castle: bool) -> Option<Piece> {
@@ -106,7 +115,9 @@ fn Layout.forward(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece,
     }
 }
 
-fn along_x(d: minecraft.structure_template.Direction) -> bool { d == minecraft.structure_template.Direction.West || d == minecraft.structure_template.Direction.East }
+fn along_x(d: minecraft.structure_template.Direction) -> bool {
+    d == minecraft.structure_template.Direction.West || d == minecraft.structure_template.Direction.East
+}
 
 fn Layout.left(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, up: i32, along: i32, castle: bool) {
     let b = p.box
@@ -150,7 +161,7 @@ fn Layout.grow(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
         .RightTurn => l.right(mut r, p, 0, 1, true),
         .LeftTurn => l.left(mut r, p, 0, 1, true),
         .Balcony => {
-            let along: i32 = if p.facing == minecraft.structure_template.Direction.West || p.facing == minecraft.structure_template.Direction.North { 5 } else { 1 }
+            let along: i32 = if p.facing == .West || p.facing == .North { 5 } else { 1 }
             let first = r.next_int_bounded(8) > 0
             l.left(mut r, p, 0, along, first)
             let second = r.next_int_bounded(8) > 0
@@ -197,6 +208,52 @@ pub fn generate(mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32
 
 pub fn Piece.place(
     mut p: Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
-) {}
+) {
+    let f = minecraft.structure_piece.Frame { box: p.box, area: area, facing: .Some(minecraft.structure_piece.side_of(p.facing)) }
+    match p.room {
+        .Straight => minecraft.fortress_blocks.straight(f, mut l, mut random),
+        .Crossing => minecraft.fortress_blocks.crossing(f, mut l, mut random),
+        .RoomCrossing => minecraft.fortress_blocks.room_crossing(f, mut l, mut random),
+        .Stairs => minecraft.fortress_blocks.stairs(f, mut l, mut random),
+        .Throne => minecraft.fortress_blocks.throne(f, mut l, mut random, mut p.spawner),
+        .Entrance => minecraft.fortress_blocks.entrance(f, mut l, mut random),
+        .Corridor => minecraft.fortress_blocks.corridor(f, mut l, mut random),
+        .CorridorCrossing => minecraft.fortress_blocks.corridor_crossing(f, mut l, mut random),
+        .RightTurn => minecraft.fortress_blocks.right_turn(f, mut l, mut random, mut p.chest),
+        .LeftTurn => minecraft.fortress_blocks.left_turn(f, mut l, mut random, mut p.chest),
+        .CorridorStairs => minecraft.fortress_blocks.corridor_stairs(f, mut l),
+        .Balcony => minecraft.fortress_blocks.balcony(f, mut l, mut random),
+        .Stalks => minecraft.fortress_blocks.stalks(f, mut l, mut random),
+        .End => minecraft.fortress_blocks.end(f, mut l, p.seed),
+    }
+}
 
-pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }
+fn Room.id(room: Room) -> str {
+    match room {
+        .Straight => "nebs",
+        .Crossing => "nebcr",
+        .RoomCrossing => "nerc",
+        .Stairs => "nesr",
+        .Throne => "nemt",
+        .Entrance => "nece",
+        .Corridor => "nesc",
+        .CorridorCrossing => "nescsc",
+        .RightTurn => "nescrt",
+        .LeftTurn => "nesclt",
+        .CorridorStairs => "neccs",
+        .Balcony => "nectb",
+        .Stalks => "necsr",
+        .End => "nebef",
+    }
+}
+
+pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound {
+    let c = minecraft.structure_piece.saved(p.room.id(), p.box, .Some(minecraft.structure_piece.side_of(p.facing)), p.depth)
+    match p.room {
+        .Throne => c.put("Mob", minecraft.nbt.Tag.bool(p.spawner)),
+        .RightTurn | .LeftTurn => c.put("Chest", minecraft.nbt.Tag.bool(p.chest)),
+        .End => c.put("Seed", .Int(p.seed)),
+        _ => {},
+    }
+    c
+}

@@ -1,0 +1,429 @@
+// Port of the blocks of net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces: postProcess of each piece class.
+// The steps are those of minecraft.structure_piece. The feet of a room come last: they only touch what is below it.
+namespace minecraft.fortress_blocks
+
+const CROSSING: str = """
+    box 7 3 0 11 4 18 nether_bricks
+    box 0 3 7 18 4 11 nether_bricks
+    air 8 5 0 10 7 18
+    air 0 5 8 18 7 10
+    box 7 5 0 7 5 7 nether_bricks
+    box 7 5 11 7 5 18 nether_bricks
+    box 11 5 0 11 5 7 nether_bricks
+    box 11 5 11 11 5 18 nether_bricks
+    box 0 5 7 7 5 7 nether_bricks
+    box 11 5 7 18 5 7 nether_bricks
+    box 0 5 11 7 5 11 nether_bricks
+    box 11 5 11 18 5 11 nether_bricks
+    box 7 2 0 11 2 5 nether_bricks
+    box 7 2 13 11 2 18 nether_bricks
+    box 7 0 0 11 1 3 nether_bricks
+    box 7 0 15 11 1 18 nether_bricks
+    box 0 2 7 5 2 11 nether_bricks
+    box 13 2 7 18 2 11 nether_bricks
+    box 0 0 7 3 1 11 nether_bricks
+    box 15 0 7 18 1 11 nether_bricks
+    """
+
+const STRAIGHT: str = """
+    box 0 3 0 4 4 18 nether_bricks
+    air 1 5 0 3 7 18
+    box 0 5 0 0 5 18 nether_bricks
+    box 4 5 0 4 5 18 nether_bricks
+    box 0 2 0 4 2 5 nether_bricks
+    box 0 2 13 4 2 18 nether_bricks
+    box 0 0 0 4 1 3 nether_bricks
+    box 0 0 15 4 1 18 nether_bricks
+    box 0 1 1 0 4 1 nether_brick_fence[north=true,south=true,east=true]
+    box 0 3 4 0 4 4 nether_brick_fence[north=true,south=true,east=true]
+    box 0 3 14 0 4 14 nether_brick_fence[north=true,south=true,east=true]
+    box 0 1 17 0 4 17 nether_brick_fence[north=true,south=true,east=true]
+    box 4 1 1 4 4 1 nether_brick_fence[north=true,south=true,west=true]
+    box 4 3 4 4 4 4 nether_brick_fence[north=true,south=true,west=true]
+    box 4 3 14 4 4 14 nether_brick_fence[north=true,south=true,west=true]
+    box 4 1 17 4 4 17 nether_brick_fence[north=true,south=true,west=true]
+    """
+
+const ROOM_CROSSING: str = """
+    box 0 0 0 6 1 6 nether_bricks
+    air 0 2 0 6 7 6
+    box 0 2 0 1 6 0 nether_bricks
+    box 0 2 6 1 6 6 nether_bricks
+    box 5 2 0 6 6 0 nether_bricks
+    box 5 2 6 6 6 6 nether_bricks
+    box 0 2 0 0 6 1 nether_bricks
+    box 0 2 5 0 6 6 nether_bricks
+    box 6 2 0 6 6 1 nether_bricks
+    box 6 2 5 6 6 6 nether_bricks
+    box 2 6 0 4 6 0 nether_bricks
+    box 2 5 0 4 5 0 nether_brick_fence[west=true,east=true]
+    box 2 6 6 4 6 6 nether_bricks
+    box 2 5 6 4 5 6 nether_brick_fence[west=true,east=true]
+    box 0 6 2 0 6 4 nether_bricks
+    box 0 5 2 0 5 4 nether_brick_fence[north=true,south=true]
+    box 6 6 2 6 6 4 nether_bricks
+    box 6 5 2 6 5 4 nether_brick_fence[north=true,south=true]
+    """
+
+const STAIRS: str = """
+    box 0 0 0 6 1 6 nether_bricks
+    air 0 2 0 6 10 6
+    box 0 2 0 1 8 0 nether_bricks
+    box 5 2 0 6 8 0 nether_bricks
+    box 0 2 1 0 8 6 nether_bricks
+    box 6 2 1 6 8 6 nether_bricks
+    box 1 2 6 5 8 6 nether_bricks
+    box 0 3 2 0 5 4 nether_brick_fence[north=true,south=true]
+    box 6 3 2 6 5 2 nether_brick_fence[north=true,south=true]
+    box 6 3 4 6 5 4 nether_brick_fence[north=true,south=true]
+    set nether_bricks 5,2,5
+    box 4 2 5 4 3 5 nether_bricks
+    box 3 2 5 3 4 5 nether_bricks
+    box 2 2 5 2 5 5 nether_bricks
+    box 1 2 5 1 6 5 nether_bricks
+    box 1 7 1 5 7 4 nether_bricks
+    air 6 8 2 6 8 4
+    box 2 6 0 4 8 0 nether_bricks
+    box 2 5 0 4 5 0 nether_brick_fence[west=true,east=true]
+    """
+
+const THRONE: str = """
+    air 0 2 0 6 7 7
+    box 1 0 0 5 1 7 nether_bricks
+    box 1 2 1 5 2 7 nether_bricks
+    box 1 3 2 5 3 7 nether_bricks
+    box 1 4 3 5 4 7 nether_bricks
+    box 1 2 0 1 4 2 nether_bricks
+    box 5 2 0 5 4 2 nether_bricks
+    box 1 5 2 1 5 3 nether_bricks
+    box 5 5 2 5 5 3 nether_bricks
+    box 0 5 3 0 5 8 nether_bricks
+    box 6 5 3 6 5 8 nether_bricks
+    box 1 5 8 5 5 8 nether_bricks
+    set nether_brick_fence[west=true] 1,6,3
+    set nether_brick_fence[east=true] 5,6,3
+    set nether_brick_fence[east=true,north=true] 0,6,3
+    set nether_brick_fence[west=true,north=true] 6,6,3
+    box 0 6 4 0 6 7 nether_brick_fence[north=true,south=true]
+    box 6 6 4 6 6 7 nether_brick_fence[north=true,south=true]
+    set nether_brick_fence[east=true,south=true] 0,6,8
+    set nether_brick_fence[west=true,south=true] 6,6,8
+    box 1 6 8 5 6 8 nether_brick_fence[west=true,east=true]
+    set nether_brick_fence[east=true] 1,7,8
+    box 2 7 8 4 7 8 nether_brick_fence[west=true,east=true]
+    set nether_brick_fence[west=true] 5,7,8
+    set nether_brick_fence[east=true] 2,8,8
+    set nether_brick_fence[west=true,east=true] 3,8,8
+    set nether_brick_fence[west=true] 4,8,8
+    """
+
+const CORRIDOR: str = """
+    box 0 0 0 4 1 4 nether_bricks
+    air 0 2 0 4 5 4
+    box 0 2 0 0 5 4 nether_bricks
+    box 4 2 0 4 5 4 nether_bricks
+    box 0 3 1 0 4 1 nether_brick_fence[north=true,south=true]
+    box 0 3 3 0 4 3 nether_brick_fence[north=true,south=true]
+    box 4 3 1 4 4 1 nether_brick_fence[north=true,south=true]
+    box 4 3 3 4 4 3 nether_brick_fence[north=true,south=true]
+    box 0 6 0 4 6 4 nether_bricks
+    """
+
+const CORRIDOR_CROSSING: str = """
+    box 0 0 0 4 1 4 nether_bricks
+    air 0 2 0 4 5 4
+    box 0 2 0 0 5 0 nether_bricks
+    box 4 2 0 4 5 0 nether_bricks
+    box 0 2 4 0 5 4 nether_bricks
+    box 4 2 4 4 5 4 nether_bricks
+    box 0 6 0 4 6 4 nether_bricks
+    """
+
+const RIGHT_TURN: str = """
+    box 0 0 0 4 1 4 nether_bricks
+    air 0 2 0 4 5 4
+    box 0 2 0 0 5 4 nether_bricks
+    box 0 3 1 0 4 1 nether_brick_fence[north=true,south=true]
+    box 0 3 3 0 4 3 nether_brick_fence[north=true,south=true]
+    box 4 2 0 4 5 0 nether_bricks
+    box 1 2 4 4 5 4 nether_bricks
+    box 1 3 4 1 4 4 nether_brick_fence[west=true,east=true]
+    box 3 3 4 3 4 4 nether_brick_fence[west=true,east=true]
+    box 0 6 0 4 6 4 nether_bricks
+    """
+
+const LEFT_TURN: str = """
+    box 0 0 0 4 1 4 nether_bricks
+    air 0 2 0 4 5 4
+    box 4 2 0 4 5 4 nether_bricks
+    box 4 3 1 4 4 1 nether_brick_fence[north=true,south=true]
+    box 4 3 3 4 4 3 nether_brick_fence[north=true,south=true]
+    box 0 2 0 0 5 0 nether_bricks
+    box 0 2 4 3 5 4 nether_bricks
+    box 1 3 4 1 4 4 nether_brick_fence[west=true,east=true]
+    box 3 3 4 3 4 4 nether_brick_fence[west=true,east=true]
+    box 0 6 0 4 6 4 nether_bricks
+    """
+
+const BALCONY: str = """
+    box 0 0 0 8 1 8 nether_bricks
+    air 0 2 0 8 5 8
+    box 0 6 0 8 6 5 nether_bricks
+    box 0 2 0 2 5 0 nether_bricks
+    box 6 2 0 8 5 0 nether_bricks
+    box 1 3 0 1 4 0 nether_brick_fence[west=true,east=true]
+    box 7 3 0 7 4 0 nether_brick_fence[west=true,east=true]
+    box 0 2 4 8 2 8 nether_bricks
+    air 1 1 4 2 2 4
+    air 6 1 4 7 2 4
+    box 1 3 8 7 3 8 nether_brick_fence[west=true,east=true]
+    set nether_brick_fence[east=true,south=true] 0,3,8
+    set nether_brick_fence[west=true,south=true] 8,3,8
+    box 0 3 6 0 3 7 nether_brick_fence[north=true,south=true]
+    box 8 3 6 8 3 7 nether_brick_fence[north=true,south=true]
+    box 0 3 4 0 5 5 nether_bricks
+    box 8 3 4 8 5 5 nether_bricks
+    box 1 3 5 2 5 5 nether_bricks
+    box 6 3 5 7 5 5 nether_bricks
+    box 1 4 5 1 5 5 nether_brick_fence[west=true,east=true]
+    box 7 4 5 7 5 5 nether_brick_fence[west=true,east=true]
+    """
+
+const HALL: str = """
+    box 0 3 0 12 4 12 nether_bricks
+    air 0 5 0 12 13 12
+    box 0 5 0 1 12 12 nether_bricks
+    box 11 5 0 12 12 12 nether_bricks
+    box 2 5 11 4 12 12 nether_bricks
+    box 8 5 11 10 12 12 nether_bricks
+    box 5 9 11 7 12 12 nether_bricks
+    box 2 5 0 4 12 1 nether_bricks
+    box 8 5 0 10 12 1 nether_bricks
+    box 5 9 0 7 12 1 nether_bricks
+    box 2 11 2 10 12 10 nether_bricks
+    """
+
+const HALL_WINDOWS: str = """
+    set nether_brick_fence[north=true,east=true] 0,13,0
+    set nether_brick_fence[south=true,east=true] 0,13,12
+    set nether_brick_fence[south=true,west=true] 12,13,12
+    set nether_brick_fence[north=true,west=true] 12,13,0
+    box 1 7 3 1 8 3 nether_brick_fence[north=true,south=true,west=true]
+    box 11 7 3 11 8 3 nether_brick_fence[north=true,south=true,east=true]
+    box 1 7 5 1 8 5 nether_brick_fence[north=true,south=true,west=true]
+    box 11 7 5 11 8 5 nether_brick_fence[north=true,south=true,east=true]
+    box 1 7 7 1 8 7 nether_brick_fence[north=true,south=true,west=true]
+    box 11 7 7 11 8 7 nether_brick_fence[north=true,south=true,east=true]
+    box 1 7 9 1 8 9 nether_brick_fence[north=true,south=true,west=true]
+    box 11 7 9 11 8 9 nether_brick_fence[north=true,south=true,east=true]
+    """
+
+const HALL_FLOOR: str = """
+    box 4 2 0 8 2 12 nether_bricks
+    box 0 2 4 12 2 8 nether_bricks
+    box 4 0 0 8 1 3 nether_bricks
+    box 4 0 9 8 1 12 nether_bricks
+    box 0 0 4 3 1 8 nether_bricks
+    box 9 0 4 12 1 8 nether_bricks
+    """
+
+const ENTRANCE_BARS: str = """
+    box 5 8 0 7 8 0 nether_brick_fence
+    """
+
+const ENTRANCE_WELL: str = """
+    box 5 5 5 7 5 7 nether_bricks
+    air 6 1 6 6 4 6
+    set nether_bricks 6,0,6
+    set lava 6,5,6
+    """
+
+const STALKS: str = """
+    set nether_brick_stairs[facing=north] 5,5,4 6,5,4 7,5,4 5,6,5 6,6,5 7,6,5
+    box 5 5 5 7 5 5 nether_bricks
+    air 5 7 5 7 10 5
+    set nether_brick_stairs[facing=north] 5,7,6 6,7,6 7,7,6
+    box 5 5 6 7 6 6 nether_bricks
+    air 5 8 6 7 11 6
+    set nether_brick_stairs[facing=north] 5,8,7 6,8,7 7,8,7
+    box 5 5 7 7 7 7 nether_bricks
+    air 5 9 7 7 12 7
+    set nether_brick_stairs[facing=north] 5,9,8 6,9,8 7,9,8
+    box 5 5 8 7 8 8 nether_bricks
+    air 5 10 8 7 13 8
+    set nether_brick_stairs[facing=north] 5,10,9 6,10,9 7,10,9
+    box 5 8 9 7 9 9 nether_bricks
+    air 5 11 9 7 14 9
+    set nether_brick_stairs[facing=north] 5,11,10 6,11,10 7,11,10
+    box 5 8 10 7 10 10 nether_bricks
+    air 5 12 10 7 15 10
+    set nether_brick_stairs[facing=north] 5,12,11 6,12,11 7,12,11
+    box 5 6 7 5 7 7 nether_brick_fence[north=true,south=true,east=true]
+    box 7 6 7 7 7 7 nether_brick_fence[north=true,south=true,west=true]
+    air 5 13 12 7 13 12
+    box 2 5 2 3 5 3 nether_bricks
+    box 2 5 9 3 5 10 nether_bricks
+    box 2 5 4 2 5 8 nether_bricks
+    box 9 5 2 10 5 3 nether_bricks
+    box 9 5 9 10 5 10 nether_bricks
+    box 10 5 4 10 5 8 nether_bricks
+    set nether_brick_stairs[facing=west] 4,5,2 4,5,3 4,5,9 4,5,10
+    set nether_brick_stairs[facing=east] 8,5,2 8,5,3 8,5,9 8,5,10
+    box 3 4 4 4 4 8 soul_sand
+    box 8 4 4 9 4 8 soul_sand
+    box 3 5 4 4 5 8 nether_wart
+    box 8 5 4 9 5 8 nether_wart
+    """
+
+const LOOT: str = "minecraft:chests/nether_bridge"
+const NORTH_SOUTH: str = "nether_brick_fence[north=true,south=true]"
+
+fn fill(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, c: [i32; 6], s: minecraft.block.State) { f.fill(mut l, c, s, s) }
+
+fn feet(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, min_x: i32, min_z: i32, max_x: i32, max_z: i32) {
+    let bricks = minecraft.structure_piece.state(l, "nether_bricks")
+    for x in min_x..=max_x {
+        for z in min_z..=max_z { f.down(mut l, x, -1, z, bricks) }
+    }
+}
+
+fn hall_rails(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let bricks = minecraft.structure_piece.state(l, "nether_bricks")
+    let north_south = minecraft.structure_piece.state(l, NORTH_SOUTH)
+    let west_east = minecraft.structure_piece.state(l, "nether_brick_fence[west=true,east=true]")
+    let walls: [i32; 2] = [0, 12]
+    for step in 0..6i32 {
+        let i = step * 2 + 1
+        for wall in walls { fill(f, mut l, [i, 10, wall, i, 11, wall], west_east) }
+        for wall in walls { fill(f, mut l, [wall, 10, i, wall, 11, i], north_south) }
+        for wall in walls {
+            f.set(mut l, i, 13, wall, bricks)
+            f.set(mut l, wall, 13, i, bricks)
+        }
+        if i == 11 { continue }
+        for wall in walls { f.set(mut l, i + 1, 13, wall, west_east) }
+        for wall in walls { f.set(mut l, wall, 13, i + 1, north_south) }
+    }
+}
+
+fn hall(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, bars: str, inside: str) {
+    f.draw(mut l, mut random, HALL)
+    f.draw(mut l, mut random, bars)
+    hall_rails(f, mut l)
+    f.draw(mut l, mut random, HALL_WINDOWS)
+    f.draw(mut l, mut random, HALL_FLOOR)
+    f.draw(mut l, mut random, inside)
+    feet(f, mut l, 4, 0, 8, 2)
+    feet(f, mut l, 4, 10, 8, 12)
+    feet(f, mut l, 0, 4, 2, 8)
+    feet(f, mut l, 10, 4, 12, 8)
+}
+
+pub fn entrance(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    hall(f, mut l, mut random, ENTRANCE_BARS, ENTRANCE_WELL)
+}
+
+pub fn stalks(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    hall(f, mut l, mut random, "", STALKS)
+}
+
+pub fn crossing(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, CROSSING)
+    feet(f, mut l, 7, 0, 11, 2)
+    feet(f, mut l, 7, 16, 11, 18)
+    feet(f, mut l, 0, 7, 2, 11)
+    feet(f, mut l, 16, 7, 18, 11)
+}
+
+pub fn straight(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, STRAIGHT)
+    feet(f, mut l, 0, 0, 4, 2)
+    feet(f, mut l, 0, 16, 4, 18)
+}
+
+pub fn room_crossing(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, ROOM_CROSSING)
+    feet(f, mut l, 0, 0, 6, 6)
+}
+
+pub fn stairs(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, STAIRS)
+    feet(f, mut l, 0, 0, 6, 6)
+}
+
+pub fn throne(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut spawner: bool) {
+    f.draw(mut l, mut random, THRONE)
+    let p = f.at(3, 5, 5)
+    if !spawner && f.has(p) {
+        spawner = true
+        minecraft.structure_piece.spawner(mut l, p, "blaze")
+    }
+    feet(f, mut l, 0, 0, 6, 6)
+}
+
+pub fn corridor(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, CORRIDOR)
+    feet(f, mut l, 0, 0, 4, 4)
+}
+
+pub fn corridor_crossing(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, CORRIDOR_CROSSING)
+    feet(f, mut l, 0, 0, 4, 4)
+}
+
+fn turn(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, steps: str, x: i32, mut chest: bool) {
+    f.draw(mut l, mut random, steps)
+    if chest && f.has(f.at(x, 2, 3)) {
+        chest = false
+        let _ = f.chest(mut l, mut random, x, 2, 3, LOOT)
+    }
+    feet(f, mut l, 0, 0, 4, 4)
+}
+
+pub fn right_turn(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut chest: bool) {
+    turn(f, mut l, mut random, RIGHT_TURN, 1, mut chest)
+}
+
+pub fn left_turn(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut chest: bool) {
+    turn(f, mut l, mut random, LEFT_TURN, 3, mut chest)
+}
+
+pub fn corridor_stairs(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let bricks = minecraft.structure_piece.state(l, "nether_bricks")
+    let fence = minecraft.structure_piece.state(l, NORTH_SOUTH)
+    let stairs = minecraft.structure_piece.state(l, "nether_brick_stairs[facing=south]")
+    for z in 0..10i32 {
+        let floor = std.num.max(1, 7 - z)
+        let roof = std.num.min(std.num.max(floor + 5, 14 - z), 13)
+        fill(f, mut l, [0, 0, z, 4, floor, z], bricks)
+        fill(f, mut l, [1, floor + 1, z, 3, roof - 1, z], minecraft.block.AIR)
+        if z <= 6 { fill(f, mut l, [1, floor + 1, z, 3, floor + 1, z], stairs) }
+        fill(f, mut l, [0, roof, z, 4, roof, z], bricks)
+        fill(f, mut l, [0, floor + 1, z, 0, roof - 1, z], bricks)
+        fill(f, mut l, [4, floor + 1, z, 4, roof - 1, z], bricks)
+        if z % 2 == 0 {
+            fill(f, mut l, [0, floor + 2, z, 0, floor + 3, z], fence)
+            fill(f, mut l, [4, floor + 2, z, 4, floor + 3, z], fence)
+        }
+    }
+    feet(f, mut l, 0, 0, 4, 9)
+}
+
+pub fn balcony(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource) {
+    f.draw(mut l, mut random, BALCONY)
+    feet(f, mut l, 0, 0, 8, 5)
+}
+
+pub fn end(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, seed: i32) {
+    let own = minecraft.random.RandomSource.legacy(seed.to_i64())
+    let bricks = minecraft.structure_piece.state(l, "nether_bricks")
+    for x in 0..5i32 {
+        for y in 3..5i32 { fill(f, mut l, [x, y, 0, x, y, own.next_int_bounded(8)], bricks) }
+    }
+    fill(f, mut l, [0, 5, 0, 0, 5, own.next_int_bounded(8)], bricks)
+    fill(f, mut l, [4, 5, 0, 4, 5, own.next_int_bounded(8)], bricks)
+    for x in 0..5i32 { fill(f, mut l, [x, 2, 0, x, 2, own.next_int_bounded(5)], bricks) }
+    for x in 0..5i32 {
+        for y in 0..2i32 { fill(f, mut l, [x, y, 0, x, y, own.next_int_bounded(3)], bricks) }
+    }
+}
