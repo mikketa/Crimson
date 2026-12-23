@@ -1,0 +1,746 @@
+// The state a block takes when a player places it, and all that has to be true for that: port of Block.getStateForPlacement, canBeReplaced
+// and setPlacedBy, of BlockPlaceContext and of BlockItem and its children. A `Gaze` is who places, a `Spot` is where and how.
+// Shapes that depend on neighbors come from the block's own reaction to each side, so both always agree.
+namespace minecraft.living
+
+@derive(Copy)
+pub struct Gaze {
+    yaw: f32
+    pitch: f32
+    sneaking: bool = false
+    operator: bool = false
+    box: minecraft.phys.Aabb
+    viewer: minecraft.shapes.Viewer
+}
+
+@derive(Copy)
+struct Spot { item: u32, hit: minecraft.phys.Hit, at: minecraft.pos.Pos, replaces: bool, gaze: Gaze }
+
+fn Gaze.sides(g: Gaze) -> [minecraft.block.Side; 6] {
+    let turn = 0.017453292519943295f64.to_f32()
+    let pitch = g.pitch * turn
+    let yaw = -g.yaw * turn
+    let pitch_sin = minecraft.mth.sin(pitch.to_f64())
+    let pitch_cos = minecraft.mth.cos(pitch.to_f64())
+    let yaw_sin = minecraft.mth.sin(yaw.to_f64())
+    let yaw_cos = minecraft.mth.cos(yaw.to_f64())
+    let x: minecraft.block.Side = if yaw_sin > 0.0 { .East } else { .West }
+    let y: minecraft.block.Side = if pitch_sin < 0.0 { .Up } else { .Down }
+    let z: minecraft.block.Side = if yaw_cos > 0.0 { .South } else { .North }
+    let across = if yaw_sin > 0.0 { yaw_sin } else { -yaw_sin }
+    let high = if pitch_sin < 0.0 { -pitch_sin } else { pitch_sin }
+    let along = if yaw_cos > 0.0 { yaw_cos } else { -yaw_cos }
+    let wide = across * pitch_cos
+    let deep = along * pitch_cos
+    if across > along {
+        if high > wide { return ranked(y, x, z) }
+        return if deep > high { ranked(x, z, y) } else { ranked(x, y, z) }
+    }
+    if high > deep { return ranked(y, z, x) }
+    if wide > high { ranked(z, x, y) } else { ranked(z, y, x) }
+}
+
+fn ranked(a: minecraft.block.Side, b: minecraft.block.Side, c: minecraft.block.Side) -> [minecraft.block.Side; 6] {
+    [a, b, c, minecraft.survival.opposite(c), minecraft.survival.opposite(b), minecraft.survival.opposite(a)]
+}
+
+pub fn Gaze.direction(g: Gaze) -> minecraft.block.Side {
+    match (g.yaw.to_f64() / 90.0 + 0.5).floor().to_i32() & 3 {
+        0 => .South,
+        1 => .West,
+        2 => .North,
+        _ => .East,
+    }
+}
+
+fn segment(degrees: f32) -> i32 { ((degrees * (16.0f32 / 360.0)).to_f64() + 0.5).floor().to_i32() & 15 }
+
+fn level_side(side: minecraft.block.Side) -> bool { side != .Up && side != .Down }
+
+fn Spot.sides(s: Spot) -> [minecraft.block.Side; 6] {
+    let sides = s.gaze.sides()
+    if s.replaces { return sides }
+    let first = minecraft.survival.opposite(s.hit.side)
+    let i: u64 = 0
+    while sides[i] != first { i += 1 }
+    while i > 0 {
+        sides[i] = sides[i - 1]
+        i -= 1
+    }
+    sides[0] = first
+    sides
+}
+
+fn Spot.height(s: Spot, p: minecraft.pos.Pos) -> f64 { s.hit.at.y - p.y.to_f64() }
+
+fn Spot.in_upper_half(s: Spot) -> bool {
+    s.hit.side == .Down || (s.hit.side != .Up && s.height(s.at) > 0.5)
+}
+
+fn World.family(w: World, state: minecraft.block.State) -> str {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    s.kinds[s.blocks[s.block(state)].kind].family.clone()
+}
+
+fn World.short_name(w: World, state: minecraft.block.State) -> str {
+    let name = w.level.terrain.generator.states.name(state)
+    name[10..name.len()].clone()
+}
+
+fn World.named(w: World, name: str) -> minecraft.block.State { w.level.terrain.generator.states.intern(name) }
+
+fn World.has(w: World, state: minecraft.block.State, property: str) -> bool {
+    w.level.terrain.generator.states.get(state, property).is_some()
+}
+
+fn World.toward(w: World, state: minecraft.block.State, side: minecraft.block.Side) -> minecraft.block.State {
+    w.with(state, "facing", minecraft.survival.side_name(side))
+}
+
+fn World.supports(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
+    w.level.terrain.generator.states.sturdy(w.get(p), side, .Full)
+}
+
+fn World.attaches(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
+    minecraft.survival.attaches(w.level, w.get(p.plus(minecraft.survival.step(side))), minecraft.survival.opposite(side))
+}
+
+fn World.is_full_water(w: World, p: minecraft.pos.Pos) -> bool { w.is_water(w.fluid(p)) && w.fluid(p).amount == 8 }
+
+fn counted_by(family: str) -> Option<str> {
+    match family {
+        "candle" => .Some("candles"),
+        "sea_pickle" => .Some("pickles"),
+        "turtle_egg" => .Some("eggs"),
+        "flower_bed" => .Some("flower_amount"),
+        "leaf_litter" => .Some("segment_amount"),
+        _ => .None,
+    }
+}
+
+fn World.gives_way_to(w: World, p: minecraft.pos.Pos, s: Spot) -> bool {
+    let state = w.get(p)
+    let block = w.block_of(state)
+    let own = s.item != 0 && w.items.of_block[block] == s.item
+    let family = w.family(state)
+    let plain = w.level.terrain.generator.states.replaceable(state) && !own
+    if counted_by(family) is .Some(property) {
+        return plain || (!s.gaze.sneaking && own && w.number(state, property) < 4)
+    }
+    match family {
+        "slab" => {
+            if !own || w.is(state, "type", "double") { return false }
+            if !s.replaces { return true }
+            let above = s.height(s.at) > 0.5
+            if w.is(state, "type", "bottom") { s.hit.side == .Up || (above && level_side(s.hit.side)) } else {
+                s.hit.side == .Down || (!above && level_side(s.hit.side))
+            }
+        },
+        "snow" => {
+            let layers = w.number(state, "layers")
+            if !own || layers >= 8 { return layers == 1 }
+            !s.replaces || s.hit.side == .Up
+        },
+        "vine" => {
+            if !w.same(w.get(s.at), state) { return plain }
+            let faces: i32 = 0
+            for side in ["up", "north", "east", "south", "west"] {
+                if w.on(state, side) { faces += 1 }
+            }
+            faces < 5
+        },
+        "glow_lichen" | "multiface" => {
+            if !own { return true }
+            for side in minecraft.survival.SIDES {
+                if !w.on(state, minecraft.survival.side_name(side)) { return true }
+            }
+            false
+        },
+        "scaffolding" => own,
+        "pitcher_crop" => false,
+        _ => {
+            let name = w.short_name(state)
+            if name.ends_with("_plant") && plain { return w.items.of_block[w.block_of(w.named(name[0..name.len() - 6].clone()))] != s.item }
+            plain
+        },
+    }
+}
+
+fn World.wall_name(w: World, name: str) -> Option<str> {
+    let words: Vec<str> = []
+    for word in name.split("_") { words.push(word.clone()) }
+    let last = words[words.len() - 1].clone()
+    let fits = last == "torch" || last == "sign" || last == "banner" || last == "skull" || last == "head" || (last == "fan" && name.contains("coral"))
+    if !fits { return .None }
+    let split = words.len() - (if name.ends_with("hanging_sign") { 2 } else { 1 })
+    let out = ""
+    for i in 0..words.len() {
+        if i == split { out = "${out}wall_" }
+        out = "$out${words[i]}"
+        if i + 1 < words.len() { out = "${out}_" }
+    }
+    .Some(out)
+}
+
+fn World.beside(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side) -> minecraft.block.State {
+    w.updated(state, p, side, w.get(p.plus(minecraft.survival.step(side))))
+}
+
+fn World.joined_up(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let found = state
+    for side in minecraft.survival.HORIZONTAL { found = w.beside(found, p, side) }
+    found
+}
+
+fn World.on_a_wall(mut w: World, state: minecraft.block.State, s: Spot, away: bool) -> Option<minecraft.block.State> {
+    for side in s.sides() {
+        if !level_side(side) { continue }
+        let turned = w.toward(state, if away { minecraft.survival.opposite(side) } else { side })
+        if w.survives(turned, s.at) { return .Some(turned) }
+    }
+    .None
+}
+
+fn World.state_for(mut w: World, state: minecraft.block.State, s: Spot) -> Option<minecraft.block.State> {
+    let family = w.family(state)
+    let wet = w.fluid(s.at).kind == .Water
+    if family == "coral" || family == "coral_wall_fan" || family == "conduit" { wet = w.is_full_water(s.at) }
+    let old = w.get(s.at)
+    let more = w.same(old, state)
+    if counted_by(family) is .Some(property) && more {
+        let count = std.num.min(4, w.number(old, property) + 1)
+        return .Some(w.with(old, property, "$count"))
+    }
+    if family == "slab" && more { return .Some(w.switched(w.with(old, "type", "double"), "waterlogged", false)) }
+    if family == "snow" && more {
+        let layers = std.num.min(8, w.number(old, "layers") + 1)
+        return .Some(w.with(old, "layers", "$layers"))
+    }
+    if family == "glow_lichen" || family == "multiface" {
+        for side in s.sides() {
+            if (more && w.on(old, minecraft.survival.side_name(side))) || !w.attaches(s.at, side) { continue }
+            let base = if more { old } else { w.switched(state, "waterlogged", wet) }
+            return .Some(w.switched(base, minecraft.survival.side_name(side), true))
+        }
+        return .None
+    }
+    let found = w.shape_for(state, family, s)?
+    if family == "light" || family == "small_dripleaf" || !w.has(found, "waterlogged") { return .Some(found) }
+    .Some(w.switched(found, "waterlogged", wet))
+}
+
+fn World.shape_for(mut w: World, state: minecraft.block.State, family: str, s: Spot) -> Option<minecraft.block.State> {
+    let p = s.at
+    let ahead = s.gaze.direction()
+    let back = minecraft.survival.opposite(ahead)
+    let sides = s.sides()
+    let looked = s.gaze.sides()[0]
+    if w.has(state, "axis") {
+        let axis = if s.hit.side == .Up || s.hit.side == .Down { "y" } else if minecraft.neighbors.on_x(s.hit.side) { "x" } else { "z" }
+        let turned = w.with(state, "axis", axis)
+        if family == "creaking_heart" {
+            w.missing(state)
+            return .Some(w.beside(turned, p, .Up))
+        }
+        return .Some(turned)
+    }
+    match family {
+        "horizontal_cube" | "furnace" | "lectern" | "stonecutter" | "loom" | "ender_chest" | "end_portal_frame" | "beehive" | "chiseled_bookshelf"
+            | "vault" | "comparator" | "copper_golem_statue" | "dried_ghast" | "flower_bed" | "leaf_litter" => .Some(w.toward(state, back)),
+        "shelf" => .Some(w.switched(w.toward(state, back), "powered", w.has_signal(p))),
+        "repeater" => {
+            let turned = w.toward(state, back)
+            .Some(w.switched(turned, "locked", w.is_locked(p, turned)))
+        },
+        "decorated_pot" | "calibrated_sculk_sensor" => .Some(w.toward(state, ahead)),
+        "campfire" | "soul_campfire" => {
+            let dry = w.fluid(p).kind != .Water
+            let smoky = w.short_name(w.get(p.below())) == "hay_block"
+            .Some(w.switched(w.switched(w.toward(state, ahead), "lit", dry), "signal_fire", smoky))
+        },
+        "anvil" => .Some(w.toward(state, minecraft.neighbors.clockwise(ahead))),
+        "barrel" | "dispenser" | "command_block" | "piston" => .Some(w.toward(state, minecraft.survival.opposite(looked))),
+        "observer" => .Some(w.toward(state, looked)),
+        "shulker_box" | "amethyst_cluster" | "lightning_rod" => .Some(w.toward(state, s.hit.side)),
+        "rod" => {
+            let behind = w.get(p.plus(minecraft.survival.step(minecraft.survival.opposite(s.hit.side))))
+            let flips = w.same(behind, state) && w.facing(behind) == s.hit.side
+            .Some(w.toward(state, if flips { minecraft.survival.opposite(s.hit.side) } else { s.hit.side }))
+        },
+        "hopper" => .Some(w.toward(state, if level_side(s.hit.side) { minecraft.survival.opposite(s.hit.side) } else { .Down })),
+        "crafter" | "jigsaw" => {
+            let front = if family == "jigsaw" { s.hit.side } else { minecraft.survival.opposite(looked) }
+            let top: minecraft.block.Side = if level_side(front) { .Up } else if front == .Up && family == "crafter" { ahead } else { back }
+            let turned = w.with(state, "orientation", "${minecraft.survival.side_name(front)}_${minecraft.survival.side_name(top)}")
+            .Some(if family == "crafter" { w.switched(turned, "triggered", w.has_signal(p)) } else { turned })
+        },
+        "slab" => .Some(w.with(state, "type", if s.in_upper_half() { "top" } else { "bottom" })),
+        "stairs" => {
+            let turned = w.with(w.toward(state, ahead), "half", if s.in_upper_half() { "top" } else { "bottom" })
+            .Some(w.beside(turned, p, .North))
+        },
+        "trapdoor" => {
+            let beside = !s.replaces && level_side(s.hit.side)
+            let top = if beside { s.height(p) > 0.5 } else { s.hit.side != .Up }
+            let turned = w.with(w.toward(state, if beside { s.hit.side } else { back }), "half", if top { "top" } else { "bottom" })
+            let signal = w.has_signal(p)
+            .Some(w.switched(w.switched(turned, "open", signal), "powered", signal))
+        },
+        "fence_gate" => {
+            let signal = w.has_signal(p)
+            let turned = w.switched(w.switched(w.toward(state, ahead), "open", signal), "powered", signal)
+            .Some(w.beside(turned, p, minecraft.neighbors.clockwise(ahead)))
+        },
+        "door" => {
+            if p.y >= w.top() || !w.gives_way_to(p.above(), s) { return .None }
+            let signal = w.has_signal(p) || w.has_signal(p.above())
+            let turned = w.switched(w.switched(w.toward(state, ahead), "open", signal), "powered", signal)
+            .Some(w.with(turned, "hinge", if w.hinge_is_right(s) { "right" } else { "left" }))
+        },
+        "bed" | "straw_bed" => if w.gives_way_to(p.plus(minecraft.survival.step(ahead)), s) { .Some(w.toward(state, ahead)) } else { .None },
+        "double_plant" | "tall_grass" => if p.y < w.top() && w.gives_way_to(p.above(), s) { .Some(state) } else { .None },
+        "small_dripleaf" => {
+            if p.y >= w.top() || !w.gives_way_to(p.above(), s) { return .None }
+            .Some(w.switched(w.toward(state, back), "waterlogged", w.is_water(w.fluid(p))))
+        },
+        "big_dripleaf" => {
+            let below = w.get(p.below())
+            let stacked = w.short_name(below).starts_with("big_dripleaf")
+            .Some(w.toward(state, if stacked { w.facing(below) } else { back }))
+        },
+        "fence" => .Some(w.joined_up(state, p)),
+        "wall" => {
+            let joined = w.joined_up(state, p)
+            .Some(w.beside(joined, p, .Up))
+        },
+        "huge_mushroom" | "chorus_plant" => if w.survives(state, p) { .Some(w.shaped(state, p)) } else { .None },
+        "tripwire" => .Some(w.joined_up(state, p)),
+        "snowy" | "note_block" => .Some(w.beside(state, p, .Up)),
+        "redstone_wire" => {
+            let cross = state
+            for side in minecraft.survival.HORIZONTAL { cross = w.with(cross, minecraft.survival.side_name(side), "side") }
+            .Some(w.beside(cross, p, .Up))
+        },
+        "redstone_lamp" => .Some(w.switched(state, "lit", w.has_signal(p))),
+        "skull" => .Some(w.with(w.switched(state, "powered", w.has_signal(p)), "rotation", "${segment(s.gaze.yaw)}")),
+        "wall_skull" => {
+            let base = w.switched(state, "powered", w.has_signal(p))
+            for side in sides {
+                if level_side(side) && !w.gives_way_to(p.plus(minecraft.survival.step(side)), s) {
+                    return .Some(w.toward(base, minecraft.survival.opposite(side)))
+                }
+            }
+            .None
+        },
+        "banner" | "sign" => .Some(w.with(state, "rotation", "${segment(s.gaze.yaw + 180.0)}")),
+        "hanging_sign" => .Some(w.hung(state, s)),
+        "wall_hanging_sign" => {
+            for side in sides {
+                if !level_side(side) || minecraft.neighbors.on_x(side) == minecraft.neighbors.on_x(s.hit.side) && level_side(s.hit.side) { continue }
+                let turned = w.toward(state, minecraft.survival.opposite(side))
+                if w.survives(turned, p) && w.can_hang(turned, p) { return .Some(turned) }
+            }
+            .None
+        },
+        "ladder" => {
+            if !s.replaces {
+                let clicked = w.get(p.plus(minecraft.survival.step(minecraft.survival.opposite(s.hit.side))))
+                if w.same(clicked, state) && w.facing(clicked) == s.hit.side { return .None }
+            }
+            w.on_a_wall(state, s, true)
+        },
+        "wall_sign" | "wall_banner" | "wall_torch" | "redstone_wall_torch" | "tripwire_hook" | "coral_wall_fan" | "shelf_mushroom" => w.on_a_wall(state, s, true),
+        "cocoa" => w.on_a_wall(state, s, false),
+        "lantern" => {
+            for side in sides {
+                if level_side(side) { continue }
+                let hung = w.switched(state, "hanging", side == .Up)
+                if w.survives(hung, p) { return .Some(hung) }
+            }
+            .None
+        },
+        "button" | "grindstone" => {
+            for side in sides {
+                let turned = if level_side(side) { w.toward(w.with(state, "face", "wall"), minecraft.survival.opposite(side)) } else {
+                    w.toward(w.with(state, "face", if side == .Up { "ceiling" } else { "floor" }), ahead)
+                }
+                if w.survives(turned, p) { return .Some(turned) }
+            }
+            .None
+        },
+        "bell" => w.bell_for(state, s),
+        "rail" | "straight_rail" => .Some(w.with(state, "shape", if minecraft.neighbors.on_x(ahead) { "east_west" } else { "north_south" })),
+        "leaves" => {
+            let distance: i32 = 7
+            for d in minecraft.pos.DIRECTIONS {
+                distance = std.num.min(distance, (minecraft.neighbors.distance_at(w.level, w.get(p.plus(d))) ?? 7) + 1)
+            }
+            .Some(w.with(w.switched(state, "persistent", true), "distance", "$distance"))
+        },
+        "scaffolding" => {
+            let distance = minecraft.survival.scaffolding_distance(w.level, state, p)
+            .Some(w.switched(w.with(state, "distance", "$distance"), "bottom", distance > 0 && !w.same(w.get(p.below()), state)))
+        },
+        "mangrove_propagule" => .Some(w.with(state, "age", "4")),
+        "farmland" => .Some(if w.survives(state, p) { state } else { w.named("dirt") }),
+        "low_block" => {
+            if w.short_name(state) != "dirt_path" || w.survives(state, p) { return .Some(state) }
+            if s.lifts() { w.events.push(.Lifted { to: p.y.to_f64() + 1.0 }) }
+            .Some(w.named("dirt"))
+        },
+        "seagrass" => if w.is_full_water(p) { .Some(state) } else { .None },
+        "kelp" | "growing_tip" | "cave_vines" => {
+            if family == "kelp" && !w.is_full_water(p) { return .None }
+            let name = w.short_name(state)
+            let body = w.named("${name}_plant")
+            let next = w.get(p.plus(if minecraft.survival.grows_up(w.level.terrain.generator.states, state) { minecraft.pos.UP } else { minecraft.pos.DOWN }))
+            if w.same(next, state) || w.same(next, body) { return .Some(body) }
+            let age = w.level.random.next_int_bounded(25)
+            .Some(w.with(state, "age", "$age"))
+        },
+        "bamboo" => w.bamboo_for(state, p),
+        "vine" => {
+            let old = w.get(p)
+            let more = w.same(old, state)
+            let base = if more { old } else { state }
+            for side in sides {
+                let name = minecraft.survival.side_name(side)
+                if side == .Down || (more && w.on(old, name)) { continue }
+                let above = w.get(p.above())
+                if w.attaches(p, side) || (side != .Up && w.same(above, state) && w.on(above, name)) { return .Some(w.switched(base, name, true)) }
+            }
+            if more { .Some(base) } else { .None }
+        },
+        "speleothem" => w.speleothem_for(state, s),
+        "chest" => .Some(w.chest_for(state, s)),
+        "mossy_carpet" => .Some(w.draped(state, p)),
+        "potent_sulfur" => {
+            w.missing(state)
+            .Some(state)
+        },
+        "coral" => {
+            let name = w.short_name(state)
+            if name.ends_with("_wall_fan") { return w.on_a_wall(state, s, true) }
+            .Some(state)
+        },
+        _ => {
+            let name = w.short_name(state)
+            if name.ends_with("_wall_fan") || name.ends_with("wall_torch") || name.ends_with("_wall_banner") { return w.on_a_wall(state, s, true) }
+            if name.ends_with("_concrete_powder") && (w.is_water(w.fluid(p)) || w.powder_is_wet(p)) {
+                return .Some(w.named(name[0..name.len() - 7].clone()))
+            }
+            if w.act(state) is .Coral { .. } && name.ends_with("_block") && !w.beside_water(p) {
+                let delay = 60 + w.level.random.next_int_bounded(40)
+                w.ask(p, state, delay)
+            }
+            .Some(state)
+        },
+    }
+}
+
+fn World.top(w: World) -> i32 { w.level.terrain.generator.world_min_y + w.level.terrain.generator.world_height - 1 }
+
+fn World.beside_water(w: World, p: minecraft.pos.Pos) -> bool {
+    for d in minecraft.pos.DIRECTIONS {
+        if w.is_water(w.fluid(p.plus(d))) { return true }
+    }
+    false
+}
+
+fn World.powder_is_wet(w: World, p: minecraft.pos.Pos) -> bool {
+    for side in minecraft.survival.SIDES {
+        if side == .Down { continue }
+        let state = w.get(p.plus(minecraft.survival.step(side)))
+        if w.is_water(w.level.terrain.generator.states.fluid(state)) && !w.level.terrain.generator.states.sturdy(state, minecraft.survival.opposite(side), .Full) {
+            return true
+        }
+    }
+    false
+}
+
+fn World.hinge_is_right(w: World, s: Spot) -> bool {
+    let ahead = s.gaze.direction()
+    let right = s.at.plus(minecraft.survival.step(minecraft.neighbors.clockwise(ahead)))
+    let left = s.at.plus(minecraft.survival.step(minecraft.survival.opposite(minecraft.neighbors.clockwise(ahead))))
+    let balance: i32 = 0
+    for p in [left, left.above()] {
+        if w.shapes.is_full(w.get(p)) { balance -= 1 }
+    }
+    for p in [right, right.above()] {
+        if w.shapes.is_full(w.get(p)) { balance += 1 }
+    }
+    let door_left = w.act(w.get(left)) is .Door { .. } && w.is(w.get(left), "half", "lower")
+    let door_right = w.act(w.get(right)) is .Door { .. } && w.is(w.get(right), "half", "lower")
+    if (door_left && !door_right) || balance > 0 { return true }
+    if (door_right && !door_left) || balance < 0 { return false }
+    let x = s.hit.at.x - s.at.x.to_f64()
+    let z = s.hit.at.z - s.at.z.to_f64()
+    match ahead {
+        .West => z < 0.5,
+        .East => z > 0.5,
+        .North => x > 0.5,
+        _ => x < 0.5,
+    }
+}
+
+fn World.hung(w: World, state: minecraft.block.State, s: Spot) -> minecraft.block.State {
+    let above = w.get(s.at.above())
+    let toward = s.gaze.direction()
+    let middle = s.gaze.sneaking || !w.covers_below(above, s.at.above())
+    let name = w.short_name(above)
+    if name.ends_with("hanging_sign") && !s.gaze.sneaking {
+        if w.has(above, "facing") {
+            if minecraft.neighbors.on_x(w.facing(above)) == minecraft.neighbors.on_x(toward) { middle = false }
+        } else {
+            let turn = w.number(above, "rotation")
+            if turn % 4 == 0 && (turn % 8 == 4) == minecraft.neighbors.on_x(toward) { middle = false }
+        }
+    }
+    let turn: i32 = if middle { segment(s.gaze.yaw + 180.0) } else {
+        match toward {
+            .North => 0,
+            .East => 4,
+            .South => 8,
+            _ => 12,
+        }
+    }
+    w.with(w.switched(state, "attached", middle), "rotation", "$turn")
+}
+
+fn World.covers_below(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let shape = w.shapes.collision(state, minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }, minecraft.shapes.Viewer.nobody())
+    if shape.shape == minecraft.shapes.EMPTY { return false }
+    w.seals(shape.shape.to_u64(), minecraft.shapes.EMPTY.to_u64(), .Down)
+}
+
+fn World.can_hang(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let side = minecraft.neighbors.clockwise(w.facing(state))
+    for toward in [side, minecraft.survival.opposite(side)] {
+        let at = p.plus(minecraft.survival.step(toward))
+        let holder = w.get(at)
+        if w.short_name(holder).ends_with("_wall_hanging_sign") {
+            if minecraft.neighbors.on_x(w.facing(holder)) == minecraft.neighbors.on_x(w.facing(state)) { return true }
+        } else if w.supports(at, minecraft.survival.opposite(toward)) { return true }
+    }
+    false
+}
+
+fn World.bell_for(mut w: World, state: minecraft.block.State, s: Spot) -> Option<minecraft.block.State> {
+    let p = s.at
+    let side = s.hit.side
+    if !level_side(side) {
+        let hung = w.toward(w.with(state, "attachment", if side == .Down { "ceiling" } else { "floor" }), s.gaze.direction())
+        return if w.survives(hung, p) { .Some(hung) } else { .None }
+    }
+    let behind = minecraft.survival.opposite(side)
+    let double = w.supports(p.plus(minecraft.survival.step(side)), behind) && w.supports(p.plus(minecraft.survival.step(behind)), side)
+    let held = w.with(w.toward(state, behind), "attachment", if double { "double_wall" } else { "single_wall" })
+    if w.survives(held, p) { return .Some(held) }
+    let loose = w.with(held, "attachment", if w.supports(p.below(), .Up) { "floor" } else { "ceiling" })
+    if w.survives(loose, p) { .Some(loose) } else { .None }
+}
+
+fn World.bamboo_for(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Option<minecraft.block.State> {
+    if w.fluid(p).kind != .Empty { return .None }
+    let below = w.get(p.below())
+    let sapling = w.named("bamboo_sapling")
+    if w.same(below, sapling) { return .Some(w.with(state, "age", "0")) }
+    if w.same(below, state) { return .Some(w.with(state, "age", if w.is(below, "age", "0") { "0" } else { "1" })) }
+    if !w.survives(state, p) { return .None }
+    let above = w.get(p.above())
+    .Some(if w.same(above, state) { w.with(state, "age", w.level.terrain.generator.states.get(above, "age") ?? "0") } else { sapling })
+}
+
+fn World.speleothem_for(mut w: World, state: minecraft.block.State, s: Spot) -> Option<minecraft.block.State> {
+    let p = s.at
+    let tip: minecraft.block.Side = if s.gaze.pitch < 0.0 { .Down } else { .Up }
+    let found = w.with(state, "vertical_direction", minecraft.survival.side_name(tip))
+    if !w.survives(found, p) {
+        tip = minecraft.survival.opposite(tip)
+        found = w.with(state, "vertical_direction", minecraft.survival.side_name(tip))
+        if !w.survives(found, p) { return .None }
+    }
+    let base = minecraft.survival.opposite(tip)
+    let front = w.get(p.plus(minecraft.survival.step(tip)))
+    let thickness = if w.same(front, state) && minecraft.neighbors.points(w.level, front, base) {
+        if s.gaze.sneaking && !w.is(front, "thickness", "tip_merge") { "tip" } else { "tip_merge" }
+    } else if !minecraft.neighbors.points(w.level, front, tip) {
+        "tip"
+    } else if w.is(front, "thickness", "tip") || w.is(front, "thickness", "tip_merge") {
+        "frustum"
+    } else if minecraft.neighbors.points(w.level, w.get(p.plus(minecraft.survival.step(base))), tip) {
+        "middle"
+    } else {
+        "base"
+    }
+    .Some(w.with(found, "thickness", thickness))
+}
+
+fn World.partner_facing(w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side) -> Option<minecraft.block.Side> {
+    let other = w.get(p.plus(minecraft.survival.step(side)))
+    let copper = w.short_name(state).ends_with("copper_chest")
+    let joins = if copper { w.short_name(other).ends_with("copper_chest") } else { w.same(other, state) }
+    if joins && w.is(other, "type", "single") { .Some(w.facing(other)) } else { .None }
+}
+
+fn rust_of(name: str) -> i32 {
+    if name.contains("exposed") { return 1 }
+    if name.contains("weathered") { return 2 }
+    if name.contains("oxidized") { 3 } else { 0 }
+}
+
+fn World.chest_for(w: World, state: minecraft.block.State, s: Spot) -> minecraft.block.State {
+    let kind = "single"
+    let facing = minecraft.survival.opposite(s.gaze.direction())
+    if level_side(s.hit.side) && s.gaze.sneaking {
+        let toward = minecraft.survival.opposite(s.hit.side)
+        if w.partner_facing(state, s.at, toward) is .Some(other) && minecraft.neighbors.on_x(other) != minecraft.neighbors.on_x(s.hit.side) {
+            facing = other
+            kind = if minecraft.survival.opposite(minecraft.neighbors.clockwise(other)) == toward { "right" } else { "left" }
+        }
+    }
+    let right = minecraft.neighbors.clockwise(facing)
+    if kind == "single" && !s.gaze.sneaking {
+        if w.partner_facing(state, s.at, right) == .Some(facing) { kind = "left" } else if w.partner_facing(state, s.at, minecraft.survival.opposite(right)) == .Some(facing) {
+            kind = "right"
+        }
+    }
+    let found = w.with(w.toward(state, facing), "type", kind)
+    let name = w.short_name(state)
+    if kind == "single" || !name.ends_with("copper_chest") { return found }
+    let other = w.short_name(w.get(s.at.plus(minecraft.survival.step(if kind == "left" { right } else { minecraft.survival.opposite(right) }))))
+    let bare = name.starts_with("waxed_") != other.starts_with("waxed_")
+    let own = if bare { name.replace("waxed_", "") } else { name.clone() }
+    let theirs = if bare { other.replace("waxed_", "") } else { other.clone() }
+    let kept = if rust_of(name) <= rust_of(other) { own } else { theirs }
+    minecraft.recipes.copied(w.level.terrain.generator.states, found, w.named(kept))
+}
+
+fn World.draped(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let based = w.on(state, "bottom")
+    let above = w.get(p.above())
+    let below = w.get(p.below())
+    let found = state
+    for side in minecraft.survival.HORIZONTAL {
+        let name = minecraft.survival.side_name(side)
+        let height = if w.attaches(p, side) { "low" } else { "none" }
+        if height == "low" {
+            if w.same(above, state) && !w.is(above, name, "none") && !w.on(above, "bottom") { height = "tall" }
+            if !based && w.same(below, state) && w.is(below, name, "none") { height = "none" }
+        }
+        found = w.with(found, name, height)
+    }
+    found
+}
+
+fn World.drape_above(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let old = w.get(p)
+    let own = w.same(old, state)
+    if if own { w.on(old, "bottom") } else { !w.level.terrain.generator.states.replaceable(old) } { return }
+    let found = w.draped(w.switched(w.level.terrain.generator.states.default_of(state), "bottom", false), p)
+    let any = false
+    for side in minecraft.survival.HORIZONTAL {
+        let name = minecraft.survival.side_name(side)
+        if w.is(found, name, "none") { continue }
+        if w.level.random.next_boolean() { any = true } else { found = w.with(found, name, "none") }
+    }
+    if any && found != old { let _ = w.set(p, found) }
+}
+
+fn Spot.lifts(s: Spot) -> bool {
+    let block = minecraft.phys.Aabb { x0: 0.0, y0: 0.9375, z0: 0.0, x1: 1.0, y1: 1.0, z1: 1.0 }
+    s.gaze.box.y0 >= s.at.y.to_f64() && s.gaze.box.intersects(block.offset(s.at.x.to_f64(), s.at.y.to_f64(), s.at.z.to_f64()))
+}
+
+fn World.is_clear(w: World, state: minecraft.block.State, s: Spot) -> bool {
+    if w.short_name(state) == "dirt" && w.items.name(s.item) == "dirt_path" && s.lifts() { return true }
+    if w.act(state) is .Scaffold { return true }
+    let shape = w.shapes.collision(state, minecraft.phys.Pos { x: s.at.x, y: s.at.y, z: s.at.z }, s.gaze.viewer)
+    shape.shape == minecraft.shapes.EMPTY || !w.shapes.meets(shape, s.gaze.box)
+}
+
+fn World.scaffold_spot(w: World, s: Spot, block: minecraft.block.State) -> Option<Spot> {
+    if !w.same(w.get(s.at), block) { return if minecraft.survival.scaffolding_distance(w.level, block, s.at) == 7 { .None } else { .Some(s) } }
+    let side: minecraft.block.Side = if s.gaze.sneaking {
+        if s.hit.inside { minecraft.survival.opposite(s.hit.side) } else { s.hit.side }
+    } else if s.hit.side == .Up { s.gaze.direction() } else { .Up }
+    let p = s.at.plus(minecraft.survival.step(side))
+    let across: i32 = 0
+    while across < 7 {
+        if !w.level.inside(p.y) { return .None }
+        if !w.same(w.get(p), block) {
+            if !w.gives_way_to(p, s) { return .None }
+            let d = minecraft.survival.step(side)
+            let at = minecraft.phys.Vec3 {
+                x: p.x.to_f64() + 0.5 + d.x.to_f64() * 0.5, y: p.y.to_f64() + 0.5 + d.y.to_f64() * 0.5, z: p.z.to_f64() + 0.5 + d.z.to_f64() * 0.5
+            }
+            let hit = minecraft.phys.Hit { side: side, at: at, pos: minecraft.phys.Pos { x: p.x, y: p.y, z: p.z } }
+            return .Some(Spot { hit: hit, at: p, replaces: true, ..s })
+        }
+        p = p.plus(minecraft.survival.step(side))
+        if level_side(side) { across += 1 }
+    }
+    .None
+}
+
+fn World.spot_at(w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze) -> Option<Spot> {
+    let clicked = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
+    let s = Spot { item: item, hit: hit, at: clicked, replaces: true, gaze: gaze }
+    if w.gives_way_to(clicked, s) { return .Some(s) }
+    let next = Spot { at: clicked.plus(minecraft.survival.step(hit.side)), replaces: false, ..s }
+    if w.gives_way_to(next.at, next) { .Some(next) } else { .None }
+}
+
+fn World.choose(mut w: World, block: minecraft.block.State, name: str, s: Spot) -> Option<minecraft.block.State> {
+    if w.wall_name(name) is .Some(wall) {
+        let on_wall = w.state_for(w.named(wall), s)
+        let attached: minecraft.block.Side = if name.ends_with("hanging_sign") { .Up } else { .Down }
+        for side in s.sides() {
+            if side == minecraft.survival.opposite(attached) { continue }
+            let state = (if side == attached { w.state_for(block, s) } else { on_wall }) ?? continue
+            if side != attached && attached == .Up && !w.can_hang(state, s.at) { continue }
+            if !w.survives(state, s.at) { continue }
+            return if w.is_clear(state, s) { .Some(state) } else { .None }
+        }
+        return .None
+    }
+    let state = w.state_for(block, s)?
+    if !(w.act(block) is .Scaffold) && !w.survives(state, s.at) { return .None }
+    if w.is_clear(state, s) { .Some(state) } else { .None }
+}
+
+pub fn World.place(mut w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze) -> bool {
+    let .Some(block) = w.items.block(item) else { return false }
+    let .Some(first) = w.spot_at(item, hit, gaze) else { return false }
+    let s = first
+    let name = w.short_name(block)
+    if w.act(block) is .Scaffold { s = w.scaffold_spot(first, block) ?? return false }
+    let family = w.family(block)
+    if (family == "command_block" || family == "structure_block" || family == "jigsaw" || name.starts_with("test_")) && !gaze.operator { return false }
+    let state = w.choose(block, name, s) ?? return false
+    if family == "door" || family == "double_plant" || family == "tall_grass" || family == "small_dripleaf" {
+        let above = s.at.above()
+        let _ = w.set(above, if w.is_water(w.fluid(above)) { minecraft.block.WATER } else { minecraft.block.AIR }, 27)
+    }
+    if !w.set(s.at, state, 11) { return false }
+    let placed = w.get(s.at)
+    if w.same(placed, state) { w.finish(placed, s.at) }
+    true
+}
+
+fn World.finish(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let family = w.family(state)
+    match family {
+        "bed" | "straw_bed" => { let _ = w.set(p.plus(minecraft.survival.step(w.facing(state))), w.with(state, "part", "head")) },
+        "door" => { let _ = w.set(p.above(), w.with(state, "half", "upper")) },
+        "double_plant" | "tall_grass" => { let _ = w.set(p.above(), w.with(w.level.terrain.generator.states.default_of(state), "half", "upper")) },
+        "small_dripleaf" => {
+            let upper = w.toward(w.with(w.level.terrain.generator.states.default_of(state), "half", "upper"), w.facing(state))
+            let _ = w.set(p.above(), w.switched(upper, "waterlogged", w.is_water(w.fluid(p.above()))))
+        },
+        "mossy_carpet" => w.drape_above(state, p.above()),
+        "repeater" => if w.repeats(state, p) { w.ask(p, state, 1) },
+        "comparator" | "piston" | "tripwire_hook" | "crafter" | "command_block" => w.missing(state),
+        _ => if w.short_name(state).starts_with("wither_skeleton_") { w.missing(state) },
+    }
+}

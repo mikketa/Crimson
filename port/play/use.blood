@@ -1,0 +1,204 @@
+// What a right click on a block does before anything is placed: port of useItemOn and useWithoutItem of each block.
+// A block whose use isn't ported (menus, beds, signs, food, records, compost, drying racks) still takes the click, so nothing is placed
+// against it by mistake, and its name goes to `gaps`.
+namespace minecraft.living
+
+@derive(Copy, Eq)
+pub enum Outcome { Passed, Failed, Consumed, Done }
+
+@derive(Copy)
+struct Click { hit: minecraft.phys.Hit, held: u32, gaze: Gaze, creative: bool, main: bool }
+
+pub fn Outcome.consumes(o: Outcome) -> bool { o == .Consumed || o == .Done }
+
+fn World.gap(mut w: World, state: minecraft.block.State) -> Outcome {
+    w.missing(state)
+    .Done
+}
+
+fn World.cycled(w: World, state: minecraft.block.State, property: str) -> minecraft.block.State {
+    let now = w.level.terrain.generator.states.get(state, property) ?? ""
+    for p in w.level.terrain.generator.states.properties(state) {
+        if p.name != property { continue }
+        for i in 0..p.values.len() {
+            if p.values[i] == now { return w.with(state, property, p.values[(i + 1) % p.values.len()]) }
+        }
+    }
+    state
+}
+
+fn World.swing(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, flags: u32) -> Outcome {
+    let _ = w.set(p, w.switched(state, "open", !w.on(state, "open")), flags)
+    if flags == 2 && w.on(state, "waterlogged") { w.wet_tick(p) }
+    let _ = w.level.random.next_float()
+    .Done
+}
+
+fn World.pot_for(w: World, item: u32) -> Option<minecraft.block.State> {
+    let block = w.items.block(item)?
+    let name = w.short_name(block)
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    if s.find("minecraft:potted_$name") is .Some(found) { return .Some(found) }
+    s.find("minecraft:potted_${name}_bush")
+}
+
+pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: minecraft.inventory.Inventory) -> Outcome {
+    let state = w.get(p)
+    let name = w.short_name(state)
+    let family = w.family(state)
+    if !c.main && name != "flower_pot" && family != "redstone_ore" { return .Passed }
+    let empty = c.held == 0
+    let held = w.items.name(c.held)
+    match w.act(state) {
+        .Door { by_hand } => return if by_hand { w.swing(state, p, 10) } else { .Passed },
+        .Trapdoor { by_hand } => return if by_hand { w.swing(state, p, 2) } else { .Passed },
+        .Gate => {
+            let ahead = c.gaze.direction()
+            let turned = if !w.on(state, "open") && w.facing(state) == minecraft.survival.opposite(ahead) { w.toward(state, ahead) } else { state }
+            return w.swing(turned, p, 10)
+        },
+        .Lever => {
+            let pulled = w.switched(state, "powered", !w.on(state, "powered"))
+            let _ = w.set(p, pulled)
+            w.update_held(pulled, p)
+            return .Done
+        },
+        .Button { ticks } => {
+            if w.on(state, "powered") { return .Consumed }
+            let _ = w.set(p, w.switched(state, "powered", true))
+            w.update_held(state, p)
+            w.ask(p, state, ticks)
+            return .Done
+        },
+        .Repeater => {
+            let _ = w.set(p, w.cycled(state, "delay"))
+            return .Done
+        },
+        .Note => {
+            let block = w.items.block(c.held)
+            if c.hit.side == .Up && block is .Some(top) && minecraft.hardness.is_head(w.items.hardness.instruments[w.block_of(top)]) { return .Passed }
+            let _ = w.set(p, w.cycled(state, "note"))
+            return .Done
+        },
+        .Wire => return w.toggle_wire(state, p),
+        .Bell => return if w.rings(state, p, c.hit) { .Done } else { .Passed },
+        _ => (),
+    }
+    if name == "flower_pot" {
+        let potted = w.pot_for(c.held) ?? return if c.main { .Consumed } else { .Passed }
+        let _ = w.set(p, potted)
+        let slot = if c.main { hand.selected } else { minecraft.inventory.OFFHAND }
+        let stack = hand.get(slot)
+        if !c.creative { hand.put(slot, minecraft.items.Stack { count: stack.count - 1, ..stack }) }
+        return .Done
+    }
+    if name.starts_with("potted_") {
+        if w.pot_for(c.held).is_some() { return .Consumed }
+        let whole = name[7..name.len()].clone()
+        let short = whole.replace("_bush", "")
+        let plant = w.items.find(whole) ?? w.items.find(short) ?? 0
+        let rest = hand.add(w.items, minecraft.items.Stack { item: plant, count: 1 }, c.creative)
+        if !rest.is_empty() { w.events.push(.Thrown(rest)) }
+        let _ = w.set(p, w.named("flower_pot"))
+        return .Done
+    }
+    match family {
+        "redstone_ore" => {
+            if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) }
+            return if w.items.block(c.held).is_some() && w.spot_at(c.held, c.hit, c.gaze).is_some() { .Passed } else { .Done }
+        },
+        "light" => {
+            if !c.gaze.operator { return .Consumed }
+            let _ = w.set(p, w.cycled(state, "level"), 2)
+            return .Done
+        },
+        "candle" => {
+            if !empty || !w.on(state, "lit") { return .Passed }
+            let _ = w.set(p, w.switched(state, "lit", false), 11)
+            return .Done
+        },
+        "campfire" | "soul_campfire" => {
+            if held == "potato" || held == "kelp" { return w.gap(state) }
+            if !held.ends_with("_shovel") || !w.on(state, "lit") { return .Passed }
+            let _ = w.set(p, w.switched(state, "lit", false))
+            if !c.creative { hand.replace_held(w.items.worn(hand.held(), true)) }
+            return .Done
+        },
+        "furnace" | "anvil" | "barrel" | "brewing_stand" | "chest" | "crafter" | "dispenser" | "ender_chest" | "grindstone" | "hopper"
+            | "loom" | "shulker_box" | "stonecutter" | "dragon_egg" | "daylight_detector" | "comparator" | "decorated_pot" | "bed" | "straw_bed" =>
+            return w.gap(state),
+        "copper_golem_statue" => return if held.ends_with("_axe") {
+            w.missing(state)
+            .Passed
+        } else { w.gap(state) },
+        "chiseled_bookshelf" => return if c.hit.side == w.facing(state) { w.gap(state) } else { .Passed },
+        "shelf" => return if c.hit.side == w.facing(state) && !empty { w.gap(state) } else { .Passed },
+        "lectern" => return if empty && !w.on(state, "has_book") { .Passed } else { w.gap(state) },
+        "command_block" | "structure_block" | "jigsaw" | "test_block" => return if c.gaze.operator { w.gap(state) } else { .Passed },
+        "jukebox" => return if w.on(state, "has_record") { w.gap(state) } else { .Passed },
+        "respawn_anchor" => return if held == "glowstone" || !w.is(state, "charges", "0") { w.gap(state) } else { .Passed },
+        "cave_vines" | "cave_vines_plant" => return if w.on(state, "berries") { w.gap(state) } else { .Passed },
+        "sign" | "wall_sign" => return w.gap(state),
+        "hanging_sign" | "wall_hanging_sign" => {
+            let chains = held.ends_with("hanging_sign") && (if family == "hanging_sign" { c.hit.side == .Down } else {
+                !level_side(c.hit.side) || minecraft.neighbors.on_x(c.hit.side) != minecraft.neighbors.on_x(w.facing(state))
+            })
+            return if chains { .Passed } else { w.gap(state) }
+        },
+        "cake" => {
+            let decorated = w.is(state, "bites", "0") && held.ends_with("candle")
+            return if decorated || c.creative { w.gap(state) } else { .Passed }
+        },
+        "composter" => {
+            if w.is(state, "level", "8") { return w.gap(state) }
+            if !empty { w.missing(state) }
+            return .Passed
+        },
+        _ => (),
+    }
+    match name {
+        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" => w.gap(state),
+        "test_instance_block" => if c.gaze.operator { w.gap(state) } else { .Passed },
+        "sweet_berry_bush" => if w.number(state, "age") > 1 { w.gap(state) } else { .Passed },
+        "pumpkin" => if held == "shears" { w.gap(state) } else { .Passed },
+        "cauldron" | "water_cauldron" | "powder_snow_cauldron" | "lava_cauldron" => {
+            if held == "powder_snow_bucket" { return w.gap(state) }
+            if name == "water_cauldron" && (held.ends_with("shulker_box") || held.ends_with("banner")) { w.missing(state) }
+            .Passed
+        },
+        _ => {
+            if name.ends_with("candle_cake") { return if c.creative || (empty && w.on(state, "lit") && c.hit.at.y - p.y.to_f64() > 0.5) { w.gap(state) } else { .Passed } }
+            .Passed
+        },
+    }
+}
+
+fn World.rings(w: World, state: minecraft.block.State, p: minecraft.pos.Pos, hit: minecraft.phys.Hit) -> bool {
+    if !level_side(hit.side) || hit.at.y - p.y.to_f64() > 0.8124f32.to_f64() { return false }
+    let along = minecraft.neighbors.on_x(w.facing(state)) == minecraft.neighbors.on_x(hit.side)
+    match w.level.terrain.generator.states.get(state, "attachment") ?? "" {
+        "floor" => along,
+        "ceiling" => true,
+        _ => !along,
+    }
+}
+
+fn World.toggle_wire(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Outcome {
+    let joined: i32 = 0
+    for side in minecraft.survival.HORIZONTAL {
+        if !w.is(state, minecraft.survival.side_name(side), "none") { joined += 1 }
+    }
+    if joined != 0 && joined != 4 { return .Passed }
+    let wanted = state
+    for side in minecraft.survival.HORIZONTAL { wanted = w.with(wanted, minecraft.survival.side_name(side), if joined == 4 { "none" } else { "side" }) }
+    wanted = w.beside(wanted, p, .Up)
+    if wanted == state { return .Passed }
+    let _ = w.set(p, wanted)
+    let block = w.block_of(state)
+    for side in minecraft.survival.HORIZONTAL {
+        let name = minecraft.survival.side_name(side)
+        let at = p.plus(minecraft.survival.step(side))
+        if w.is(state, name, "none") != w.is(wanted, name, "none") && w.conducts(at) { w.update_around(at, block, .Some(minecraft.survival.opposite(side))) }
+    }
+    .Done
+}

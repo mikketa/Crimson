@@ -1,0 +1,304 @@
+// How water and lava flow: port of FlowingFluid, WaterFluid and LavaFluid, of what LiquidBlock does beside other blocks, and of bubble columns.
+// Lava flows as in the Overworld, slowly. The game rules are the default ones: only water makes new sources.
+namespace minecraft.living
+
+const FAR: i32 = 1000
+
+@derive(Copy)
+struct Flow { at: minecraft.pos.Pos, side: minecraft.block.Side, fluid: minecraft.block.Fluid }
+
+fn hot(kind: minecraft.block.FluidKind) -> bool { kind == .Lava || kind == .FlowingLava }
+
+fn alike(a: minecraft.block.FluidKind, b: minecraft.block.FluidKind) -> bool { a != .Empty && b != .Empty && hot(a) == hot(b) }
+
+fn still(kind: minecraft.block.FluidKind) -> bool { kind == .Water || kind == .Lava }
+
+const DRY: minecraft.block.Fluid = minecraft.block.Fluid { kind: minecraft.block.FluidKind.Empty, amount: 0, falling: false }
+
+fn World.fluid_delay(w: World, kind: minecraft.block.FluidKind) -> i32 { if hot(kind) { 30 } else { 5 } }
+
+fn World.liquid_changed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let kind = w.level.terrain.generator.states.fluid(state).kind
+    if !(hot(kind) && w.hardens(p)) { w.ask_fluid(p, kind, w.fluid_delay(kind)) }
+    if w.holds_bubbles(state) && w.stirs(w.get(p.below())) { w.ask(p, state, 20) }
+}
+
+fn World.hardens(mut w: World, p: minecraft.pos.Pos) -> bool {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    let on_soul = s.name(w.get(p.below())) == "minecraft:soul_soil"
+    for side in [minecraft.block.Side.Up, minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West, minecraft.block.Side.East] {
+        let at = p.plus(minecraft.survival.step(side))
+        let made = if w.is_water(w.fluid(at)) {
+            if w.fluid(p).kind == .Lava { "obsidian" } else { "cobblestone" }
+        } else if on_soul && s.name(w.get(at)) == "minecraft:blue_ice" { "basalt" } else { continue }
+        let _ = w.set(p, w.level.terrain.generator.states.intern(made))
+        return true
+    }
+    false
+}
+
+fn World.holds_bubbles(w: World, state: minecraft.block.State) -> bool { w.level.terrain.generator.states.fluid(state).kind == .Water }
+
+fn World.stirs(w: World, below: minecraft.block.State) -> bool {
+    w.level.traits.has(w.sets.sinks, below) || w.level.traits.has(w.sets.rises, below)
+}
+
+fn World.takes_bubbles(w: World, state: minecraft.block.State) -> bool { w.act(state) is .Column || state == minecraft.block.WATER }
+
+fn World.raise_column(mut w: World, p: minecraft.pos.Pos, below: minecraft.block.State) {
+    let now = w.get(p)
+    if !w.takes_bubbles(now) { return }
+    let bubbles = w.level.terrain.generator.states.intern("bubble_column")
+    let column = if w.act(below) is .Column {
+        below
+    } else if w.level.traits.has(w.sets.rises, below) {
+        w.switched(bubbles, "drag", false)
+    } else if w.level.traits.has(w.sets.sinks, below) {
+        w.switched(bubbles, "drag", true)
+    } else {
+        minecraft.block.WATER
+    }
+    let _ = w.set(p, column, 2)
+    let at = p.above()
+    while w.takes_bubbles(w.get(at)) {
+        if !w.set(at, column, 2) { return }
+        at = at.above()
+    }
+}
+
+fn World.tick_fluid(mut w: World, p: minecraft.pos.Pos, fluid: minecraft.block.Fluid) {
+    let state = w.get(p)
+    let now = fluid
+    if !still(fluid.kind) {
+        let next = w.new_liquid(p, state, fluid.kind)
+        let delay = w.fluid_delay(fluid.kind)
+        if hot(fluid.kind) && next.kind != .Empty && !fluid.falling && !next.falling && w.surface(next, p) > w.surface(fluid, p)
+            && w.level.random.next_int_bounded(4) != 0 {
+            delay *= 4
+        }
+        if next.kind == .Empty {
+            now = next
+            state = minecraft.block.AIR
+            let _ = w.set(p, state)
+        } else if next != fluid {
+            now = next
+            state = w.liquid(next)
+            let _ = w.set(p, state)
+            w.ask_fluid(p, next.kind, delay)
+        }
+    }
+    w.spread(p, state, now)
+}
+
+fn World.surface(w: World, fluid: minecraft.block.Fluid, p: minecraft.pos.Pos) -> f32 {
+    if alike(w.fluid(p.above()).kind, fluid.kind) { 1.0 } else { fluid.amount.to_f32() / 9.0 }
+}
+
+fn World.spread(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: minecraft.block.Fluid) {
+    if fluid.kind == .Empty { return }
+    let below = w.get(p.below())
+    if w.may_enter(p, state, .Down, p.below(), below, fluid.kind) {
+        let next = w.new_liquid(p.below(), below, fluid.kind)
+        if w.gives_way(p.below(), next.kind, .Down) && w.can_hold(below, next.kind) {
+            w.spread_to(Flow { at: p.below(), side: .Down, fluid: next }, fluid.kind)
+            let sources: i32 = 0
+            for side in minecraft.survival.HORIZONTAL {
+                if w.is_source(w.get(p.plus(minecraft.survival.step(side))), fluid.kind) { sources += 1 }
+            }
+            if sources >= 3 { w.spread_aside(p, state, fluid) }
+            return
+        }
+    }
+    if still(fluid.kind) || !w.is_hole(p, state, fluid.kind) { w.spread_aside(p, state, fluid) }
+}
+
+fn World.spread_aside(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: minecraft.block.Fluid) {
+    let drop: i32 = if hot(fluid.kind) { 2 } else { 1 }
+    if !fluid.falling && fluid.amount.to_i32() - drop <= 0 { return }
+    let flows = w.ways(p, state, fluid.kind)
+    for side in [minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West, minecraft.block.Side.East] {
+        for flow in flows {
+            if flow.side == side { w.spread_to(flow, fluid.kind) }
+        }
+    }
+}
+
+fn World.new_liquid(w: World, p: minecraft.pos.Pos, state: minecraft.block.State, kind: minecraft.block.FluidKind) -> minecraft.block.Fluid {
+    let highest: i32 = 0
+    let sources: i32 = 0
+    for side in minecraft.survival.HORIZONTAL {
+        let at = p.plus(minecraft.survival.step(side))
+        let other = w.get(at)
+        let fluid = w.level.terrain.generator.states.fluid(other)
+        if !alike(fluid.kind, kind) || !w.passes(side, state, other) { continue }
+        if still(fluid.kind) { sources += 1 }
+        highest = std.num.max(highest, fluid.amount.to_i32())
+    }
+    if sources >= 2 && !hot(kind) {
+        let below = w.get(p.below())
+        if w.level.terrain.generator.states.legacy_solid(below) || w.is_source(below, kind) {
+            return minecraft.block.Fluid { kind: .Water, amount: 8, falling: false }
+        }
+    }
+    let flowing: minecraft.block.FluidKind = if hot(kind) { .FlowingLava } else { .FlowingWater }
+    let above = w.get(p.above())
+    if alike(w.level.terrain.generator.states.fluid(above).kind, kind) && w.passes(.Up, state, above) {
+        return minecraft.block.Fluid { kind: flowing, amount: 8, falling: true }
+    }
+    let amount = highest - (if hot(kind) { 2 } else { 1 })
+    if amount <= 0 { DRY } else { minecraft.block.Fluid { kind: flowing, amount: amount.to_u32(), falling: false } }
+}
+
+fn World.passes(w: World, side: minecraft.block.Side, from: minecraft.block.State, to: minecraft.block.State) -> bool {
+    let nowhere = minecraft.phys.Pos { x: 0, y: 0, z: 0 }
+    let target = w.shapes.collision(to, nowhere, minecraft.shapes.Viewer.nobody()).shape
+    if target == minecraft.shapes.FULL { return false }
+    let source = w.shapes.collision(from, nowhere, minecraft.shapes.Viewer.nobody()).shape
+    if source == minecraft.shapes.FULL { return false }
+    if source == minecraft.shapes.EMPTY && target == minecraft.shapes.EMPTY { return true }
+    !w.seals(source.to_u64(), target.to_u64(), side)
+}
+
+fn close(a: f64, b: f64) -> bool { (a - b).abs() <= 1.0e-7 }
+
+fn World.seals(w: World, from: u64, to: u64, side: minecraft.block.Side) -> bool {
+    let axis: minecraft.phys.Axis = if side == .Down || side == .Up { .Y } else if minecraft.neighbors.on_x(side) { .X } else { .Z }
+    let onward = side == .Up || side == .South || side == .East
+    let across: minecraft.phys.Axis = if axis is .X { .Y } else { .X }
+    let along: minecraft.phys.Axis = if axis is .Z { .Y } else { .Z }
+    let panes: Vec<minecraft.phys.Aabb> = []
+    for box in w.shapes.list[if onward { from } else { to }].boxes {
+        if close(box.high(axis), 1.0) { panes.push(box) }
+    }
+    for box in w.shapes.list[if onward { to } else { from }].boxes {
+        if close(box.low(axis), 0.0) { panes.push(box) }
+    }
+    let u: Vec<f64> = [0.0, 1.0]
+    let v: Vec<f64> = [0.0, 1.0]
+    for pane in panes {
+        u.push(pane.low(across))
+        u.push(pane.high(across))
+        v.push(pane.low(along))
+        v.push(pane.high(along))
+    }
+    let us = minecraft.shapes.sorted(u)
+    let vs = minecraft.shapes.sorted(v)
+    for i in 1..us.len() {
+        for j in 1..vs.len() {
+            if us[i] - us[i - 1] <= 1.0e-7 || vs[j] - vs[j - 1] <= 1.0e-7 { continue }
+            let a = (us[i] + us[i - 1]) / 2.0
+            let b = (vs[j] + vs[j - 1]) / 2.0
+            let covered = a < 0.0 || a > 1.0 || b < 0.0 || b > 1.0
+            for pane in panes {
+                covered = covered || (a > pane.low(across) && a < pane.high(across) && b > pane.low(along) && b < pane.high(along))
+            }
+            if !covered { return false }
+        }
+    }
+    true
+}
+
+fn World.is_source(w: World, state: minecraft.block.State, kind: minecraft.block.FluidKind) -> bool {
+    let fluid = w.level.terrain.generator.states.fluid(state)
+    alike(fluid.kind, kind) && still(fluid.kind)
+}
+
+fn World.is_container(w: World, state: minecraft.block.State) -> bool {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    s.get(state, "waterlogged").is_some() || w.is_soaked_plant(state)
+}
+
+fn World.is_soaked_plant(w: World, state: minecraft.block.State) -> bool {
+    match w.level.terrain.generator.states.name(state) {
+        "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:seagrass" | "minecraft:tall_seagrass" => true,
+        _ => false,
+    }
+}
+
+fn World.can_hold(w: World, state: minecraft.block.State, kind: minecraft.block.FluidKind) -> bool {
+    if !w.is_container(state) { return true }
+    if w.is_soaked_plant(state) || w.is(state, "type", "double") { return false }
+    kind == .Water && w.level.terrain.generator.states.name(state) != "minecraft:barrier"
+}
+
+fn World.may_enter(
+    w: World, p: minecraft.pos.Pos, state: minecraft.block.State, side: minecraft.block.Side, at: minecraft.pos.Pos, other: minecraft.block.State,
+    kind: minecraft.block.FluidKind,
+) -> bool {
+    !w.is_source(other, kind) && (w.is_container(other) || w.level.traits.has(w.sets.washed, other)) && w.passes(side, state, other)
+}
+
+fn World.is_hole(w: World, p: minecraft.pos.Pos, state: minecraft.block.State, kind: minecraft.block.FluidKind) -> bool {
+    let below = w.get(p.below())
+    if !w.passes(.Down, state, below) { return false }
+    if alike(w.level.terrain.generator.states.fluid(below).kind, kind) { return true }
+    (w.is_container(below) || w.level.traits.has(w.sets.washed, below)) && w.can_hold(below, if hot(kind) { .FlowingLava } else { .FlowingWater })
+}
+
+fn World.gives_way(w: World, p: minecraft.pos.Pos, by: minecraft.block.FluidKind, side: minecraft.block.Side) -> bool {
+    let fluid = w.fluid(p)
+    if fluid.kind == .Empty { return true }
+    let wet = by == .Water || by == .FlowingWater
+    if hot(fluid.kind) { w.surface(fluid, p) >= 0.44444445 && wet } else { side == .Down && !wet }
+}
+
+fn World.ways(w: World, p: minecraft.pos.Pos, state: minecraft.block.State, kind: minecraft.block.FluidKind) -> Vec<Flow> {
+    let lowest = FAR
+    let found: Vec<Flow> = []
+    for side in minecraft.survival.HORIZONTAL {
+        let at = p.plus(minecraft.survival.step(side))
+        let other = w.get(at)
+        if !w.may_enter(p, state, side, at, other, kind) { continue }
+        let next = w.new_liquid(at, other, kind)
+        if !w.can_hold(other, next.kind) { continue }
+        let distance = if w.is_hole(at, other, kind) { 0 } else { w.slope(at, 1, minecraft.survival.opposite(side), other, kind) }
+        if distance < lowest { found.clear() }
+        if distance <= lowest {
+            if w.gives_way(at, next.kind, side) { found.push(Flow { at: at, side: side, fluid: next }) }
+            lowest = distance
+        }
+    }
+    found
+}
+
+fn World.slope(
+    w: World, p: minecraft.pos.Pos, pass: i32, from: minecraft.block.Side, state: minecraft.block.State, kind: minecraft.block.FluidKind,
+) -> i32 {
+    let lowest = FAR
+    let flowing: minecraft.block.FluidKind = if hot(kind) { .FlowingLava } else { .FlowingWater }
+    for side in minecraft.survival.HORIZONTAL {
+        if side == from { continue }
+        let at = p.plus(minecraft.survival.step(side))
+        let other = w.get(at)
+        if !w.may_enter(p, state, side, at, other, kind) || !w.can_hold(other, flowing) { continue }
+        if w.is_hole(at, other, kind) { return pass }
+        if pass < (if hot(kind) { 2 } else { 4 }) {
+            lowest = std.num.min(lowest, w.slope(at, pass + 1, minecraft.survival.opposite(side), other, kind))
+        }
+    }
+    lowest
+}
+
+fn World.spread_to(mut w: World, flow: Flow, kind: minecraft.block.FluidKind) {
+    let state = w.get(flow.at)
+    if flow.side == .Down && hot(kind) && w.is_water(w.fluid(flow.at)) {
+        if w.act(state) is .Liquid { let _ = w.set(flow.at, minecraft.block.STONE) }
+        return
+    }
+    if w.is_container(state) {
+        w.fill(flow.at, state, flow.fluid.kind)
+        return
+    }
+    if !state.is_air() && !hot(kind) { w.drop(state, flow.at, minecraft.items.NONE) }
+    let _ = w.set(flow.at, w.liquid(flow.fluid))
+}
+
+fn World.fill(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, kind: minecraft.block.FluidKind) {
+    if kind != .Water || !w.is(state, "waterlogged", "false") { return }
+    let wet = w.switched(state, "waterlogged", true)
+    let lit = w.level.terrain.generator.states.kinds[w.level.terrain.generator.states.blocks[w.block_of(state)].kind].family.contains("camp")
+        || w.level.terrain.generator.states.name(state).ends_with("candle")
+    if lit && w.on(state, "lit") { wet = w.switched(wet, "lit", false) }
+    let _ = w.set(p, wet)
+    w.wet_tick(p)
+}

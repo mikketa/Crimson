@@ -1,0 +1,205 @@
+// How rails join, climb, turn and carry power: port of RailState, BaseRailBlock, RailBlock and PoweredRailBlock.
+// Minecarts aren't ported, so detector rails never notice one.
+namespace minecraft.living
+
+struct Rail { at: minecraft.pos.Pos, state: minecraft.block.State, straight: bool, ends: Vec<minecraft.pos.Pos> }
+
+fn World.is_rail(w: World, p: minecraft.pos.Pos) -> bool { w.act(w.get(p)) is .Rail(_) }
+
+fn ends_of(shape: str, p: minecraft.pos.Pos) -> Vec<minecraft.pos.Pos> {
+    let north = p.plus(minecraft.pos.NORTH)
+    let south = p.plus(minecraft.pos.SOUTH)
+    let west = p.plus(minecraft.pos.WEST)
+    let east = p.plus(minecraft.pos.EAST)
+    match shape {
+        "north_south" => [north, south],
+        "east_west" => [west, east],
+        "ascending_east" => [west, east.above()],
+        "ascending_west" => [west.above(), east],
+        "ascending_north" => [north.above(), south],
+        "ascending_south" => [north, south.above()],
+        "south_east" => [east, south],
+        "south_west" => [west, south],
+        "north_west" => [west, north],
+        _ => [east, north],
+    }
+}
+
+fn World.rail_shape(w: World, state: minecraft.block.State) -> str { w.level.terrain.generator.states.get(state, "shape") ?? "north_south" }
+
+fn World.rail_at(w: World, p: minecraft.pos.Pos, state: minecraft.block.State) -> Rail {
+    let straight = !(w.act(state) is .Rail(.Plain))
+    Rail { at: p, state: state, straight: straight, ends: ends_of(w.rail_shape(state), p) }
+}
+
+fn World.find_rail(w: World, p: minecraft.pos.Pos) -> Option<Rail> {
+    for at in [p, p.above(), p.below()] {
+        if w.is_rail(at) { return .Some(w.rail_at(at, w.get(at))) }
+    }
+    .None
+}
+
+fn Rail.reaches(r: Rail, p: minecraft.pos.Pos) -> bool {
+    for end in r.ends {
+        if end.x == p.x && end.z == p.z { return true }
+    }
+    false
+}
+
+fn World.loosen(w: World, mut r: Rail) {
+    let kept: Vec<minecraft.pos.Pos> = []
+    for end in r.ends {
+        if w.find_rail(end) is .Some(other) && other.reaches(r.at) { kept.push(other.at) }
+    }
+    r.ends = move kept
+}
+
+fn World.welcomes(w: World, p: minecraft.pos.Pos, from: minecraft.pos.Pos) -> bool {
+    match w.find_rail(p) {
+        .Some(found) => {
+            let other = found
+            w.loosen(mut other)
+            other.reaches(from) || other.ends.len() != 2
+        },
+        .None => false,
+    }
+}
+
+fn World.climbing(w: World, shape: str, p: minecraft.pos.Pos) -> str {
+    let found = shape.clone()
+    if shape == "north_south" {
+        if w.is_rail(p.plus(minecraft.pos.NORTH).above()) { found = "ascending_north" }
+        if w.is_rail(p.plus(minecraft.pos.SOUTH).above()) { found = "ascending_south" }
+    } else if shape == "east_west" {
+        if w.is_rail(p.plus(minecraft.pos.EAST).above()) { found = "ascending_east" }
+        if w.is_rail(p.plus(minecraft.pos.WEST).above()) { found = "ascending_west" }
+    }
+    found
+}
+
+fn World.join(mut w: World, mut r: Rail, other: minecraft.pos.Pos) {
+    r.ends.push(other)
+    let n = r.reaches(r.at.plus(minecraft.pos.NORTH))
+    let s = r.reaches(r.at.plus(minecraft.pos.SOUTH))
+    let e = r.reaches(r.at.plus(minecraft.pos.EAST))
+    let west = r.reaches(r.at.plus(minecraft.pos.WEST))
+    let shape = if west || e { "east_west" } else { "north_south" }
+    if !r.straight {
+        if s && e && !n && !west { shape = "south_east" }
+        if s && west && !n && !e { shape = "south_west" }
+        if n && west && !s && !e { shape = "north_west" }
+        if n && e && !s && !west { shape = "north_east" }
+    }
+    r.state = w.with(r.state, "shape", w.climbing(shape, r.at))
+    let _ = w.set(r.at, r.state)
+}
+
+fn World.lay(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, first: bool) -> minecraft.block.State {
+    let signal = w.has_signal(p)
+    let fallback = w.rail_shape(state)
+    let r = w.rail_at(p, state)
+    let n = w.welcomes(p.plus(minecraft.pos.NORTH), p)
+    let s = w.welcomes(p.plus(minecraft.pos.SOUTH), p)
+    let west = w.welcomes(p.plus(minecraft.pos.WEST), p)
+    let e = w.welcomes(p.plus(minecraft.pos.EAST), p)
+    let shape = if (n || s) && !(west || e) { "north_south" } else if (west || e) && !(n || s) { "east_west" } else { "" }
+    if !r.straight {
+        if s && e && !n && !west { shape = "south_east" }
+        if s && west && !n && !e { shape = "south_west" }
+        if n && west && !s && !e { shape = "north_west" }
+        if n && e && !s && !west { shape = "north_east" }
+    }
+    if shape.is_empty() {
+        shape = fallback
+        if !r.straight {
+            if n && west && !signal { shape = "north_west" }
+            if n && e && !signal { shape = "north_east" }
+            if s && west && !signal { shape = "south_west" }
+            if s && e { shape = "south_east" }
+            if s && west && signal { shape = "south_west" }
+            if n && e && signal { shape = "north_east" }
+            if n && west && signal { shape = "north_west" }
+        }
+    }
+    shape = w.climbing(shape, p)
+    let laid = w.with(state, "shape", shape)
+    if !first && w.get(p) == laid { return laid }
+    let _ = w.set(p, laid)
+    for end in ends_of(shape, p) {
+        if w.find_rail(end) is .Some(found) {
+            let other = found
+            w.loosen(mut other)
+            if other.reaches(p) || other.ends.len() != 2 { w.join(mut other, p) }
+        }
+    }
+    laid
+}
+
+fn World.rail_placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, track: Track, moved: bool) {
+    let laid = w.lay(state, p, true)
+    if track != .Plain { w.update_given(laid, p, w.block_of(laid), moved) }
+}
+
+fn World.rail_changed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, track: Track, by: u64, moved: bool) {
+    if !w.same(w.get(p), state) { return }
+    let shape = w.rail_shape(state)
+    let held = match shape {
+        "ascending_east" => w.holds_rail(p.plus(minecraft.pos.EAST)),
+        "ascending_west" => w.holds_rail(p.plus(minecraft.pos.WEST)),
+        "ascending_north" => w.holds_rail(p.plus(minecraft.pos.NORTH)),
+        "ascending_south" => w.holds_rail(p.plus(minecraft.pos.SOUTH)),
+        _ => true,
+    }
+    if !held || !w.holds_rail(p.below()) {
+        w.drop(state, p, minecraft.items.NONE)
+        let _ = w.remove(p, moved)
+        return
+    }
+    match track {
+        .Detector => (),
+        .Plain => {
+            let near: i32 = 0
+            for side in minecraft.survival.HORIZONTAL {
+                if w.find_rail(p.plus(minecraft.survival.step(side))).is_some() { near += 1 }
+            }
+            if gives(w.sources[by]) && near == 3 { let _ = w.lay(state, p, false) }
+        },
+        .Powered => {
+            let powered = w.has_signal(p) || w.carried(p, state, true, 0) || w.carried(p, state, false, 0)
+            if powered == w.on(state, "powered") { return }
+            let _ = w.set(p, w.switched(state, "powered", powered))
+            w.update_around(p.below(), w.block_of(state))
+            if shape.starts_with("ascending") { w.update_around(p.above(), w.block_of(state)) }
+        },
+    }
+}
+
+fn gives(source: Source) -> bool {
+    match source {
+        .Nothing => false,
+        _ => true,
+    }
+}
+
+fn World.holds_rail(w: World, p: minecraft.pos.Pos) -> bool { w.level.terrain.generator.states.sturdy(w.get(p), .Up, .Rigid) }
+
+fn World.carried(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, forward: bool, depth: i32) -> bool {
+    if depth >= 8 { return false }
+    let shape = w.rail_shape(state)
+    let along_x = shape == "east_west" || shape == "ascending_east" || shape == "ascending_west"
+    let rises = (shape == "ascending_east" && !forward) || (shape == "ascending_west" && forward) || (shape == "ascending_north" && !forward)
+        || (shape == "ascending_south" && forward)
+    let step = if along_x { if forward { minecraft.pos.WEST } else { minecraft.pos.EAST } } else {
+        if forward { minecraft.pos.SOUTH } else { minecraft.pos.NORTH }
+    }
+    let next = p.plus(step).above(if rises { 1 } else { 0 })
+    w.carries(next, state, forward, depth, along_x) || (!rises && w.carries(next.below(), state, forward, depth, along_x))
+}
+
+fn World.carries(mut w: World, p: minecraft.pos.Pos, from: minecraft.block.State, forward: bool, depth: i32, along_x: bool) -> bool {
+    let state = w.get(p)
+    if !w.same(state, from) { return false }
+    let shape = w.rail_shape(state)
+    if along_x != (shape == "east_west" || shape == "ascending_east" || shape == "ascending_west") || !w.on(state, "powered") { return false }
+    w.has_signal(p) || w.carried(p, state, forward, depth + 1)
+}

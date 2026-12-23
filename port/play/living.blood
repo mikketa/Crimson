@@ -1,0 +1,398 @@
+// A world whose blocks live: Level.setBlock with its flags, the neighbor updates of CollectingNeighborUpdater in their exact order,
+// heightmaps, light, and the ticks that blocks and fluids ask for. minecraft.play is the way in for a window.
+// It lives on the storage of minecraft.level and never makes chunks: writes outside loaded chunks do nothing, and reads give air.
+// Light follows once per action or tick, when `settle` is called: in the game it follows later too, on its own thread.
+// What a block does when something changes is in reactions.blood, and what isn't ported there is noted in `gaps`, by block name.
+namespace minecraft.living
+
+pub const NEIGHBORS: u32 = 1
+pub const CLIENTS: u32 = 2
+pub const KNOWN_SHAPE: u32 = 16
+pub const NO_DROPS: u32 = 32
+pub const MOVED: u32 = 64
+const SKIP_WIRES: u32 = 128
+const NO_SIDE_EFFECTS: u32 = 256
+const SKIP_PLACED: u32 = 512
+const LIMIT: i32 = 512
+const NOTHING: u64 = std.u64.MAX
+
+const SHAPE_ORDER: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.West, minecraft.block.Side.East, minecraft.block.Side.North, minecraft.block.Side.South,
+    minecraft.block.Side.Down, minecraft.block.Side.Up,
+]
+const NEIGHBOR_ORDER: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.West, minecraft.block.Side.East, minecraft.block.Side.Down, minecraft.block.Side.Up,
+    minecraft.block.Side.North, minecraft.block.Side.South,
+]
+
+@derive(Copy)
+enum Update {
+    Shape { side: minecraft.block.Side, state: minecraft.block.State, at: minecraft.pos.Pos, flags: u32, limit: i32 }
+    One { at: minecraft.pos.Pos, block: u64 }
+    Given { state: minecraft.block.State, at: minecraft.pos.Pos, block: u64, moved: bool }
+    Around { source: minecraft.pos.Pos, block: u64, skipped: Option<minecraft.block.Side>, next: u64 }
+}
+
+@derive(Copy)
+pub enum Event {
+    Broken { at: minecraft.pos.Pos, state: minecraft.block.State }
+    Dropped(minecraft.items.Drop)
+    Experience { at: minecraft.pos.Pos, amount: i32 }
+    Falling { at: minecraft.pos.Pos, state: minecraft.block.State }
+    Thrown(minecraft.items.Stack)
+    Lifted { to: f64 }
+}
+
+@derive(Copy)
+struct Toggle { at: minecraft.pos.Pos, when: i64 }
+
+pub struct World {
+    level: minecraft.level.Level
+    light: minecraft.light.Light
+    unlit: Vec<(i32, i32)>
+    shapes: minecraft.shapes.Shapes
+    items: minecraft.items.Items
+    loot: minecraft.loot.Loot
+    experience: Map<u64, (i32, i32)>
+    boxes: Vec<i32>
+    acts: Vec<Act>
+    sources: Vec<Source>
+    conductors: Vec<bool>
+    sets: Sets
+    blocks: minecraft.ticks.Ticks
+    fluids: minecraft.ticks.Ticks
+    time: i64
+    asked: i64
+    stack: Vec<Update>
+    added: Vec<Update>
+    running: u64
+    wiring: bool
+    toggles: Vec<Toggle>
+    changed: Vec<minecraft.pos.Pos>
+    events: Vec<Event>
+    gaps: Vec<str>
+}
+
+pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, seed: i64) -> World
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = move level
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let light = minecraft.light.Light.new(s, l.terrain.generator.world_min_y, l.terrain.generator.world_height, has_sky)
+    let shapes = minecraft.shapes.Shapes.new(s)
+    let items = minecraft.items.Items.new(root, s)?
+    let loot = minecraft.loot.Loot.new(root, s, mut items, seed)?
+    let experience = experience_of(s)
+    let conductors: Vec<bool> = []
+    for id in 0..s.len() { conductors.push(minecraft.neighbors.conducts(l, s.at(id))) }
+    let acts = acts_of(s)
+    let sources = sources_of(s)
+    let sets = Sets.new(mut l.traits, l.terrain.generator.states)?
+    l.random = minecraft.random.RandomSource.legacy(seed)
+    World {
+        level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
+        conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
+        asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], changed: [], events: [], gaps: []
+    }
+}
+
+impl minecraft.collision.Level for World {
+    fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State { s.get(minecraft.pos.at(pos.x, pos.y, pos.z)) }
+    fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.level.slot(x >> 4, z >> 4) != minecraft.level.UNLOADED }
+    fn min_y(s: Self) -> i32 { s.level.terrain.generator.world_min_y }
+}
+
+pub fn World.add(mut w: World, move chunk: minecraft.chunk.Chunk, move biomes: Vec<u32>) {
+    w.light.load(chunk)
+    w.unlit.push((chunk.x, chunk.z))
+    w.level.near = [minecraft.level.UNLOADED; 9]
+    let _ = w.level.keep(move chunk, move biomes)
+}
+
+pub fn World.settle(mut w: World) {
+    for (x, z) in std.mem.replace(mut w.unlit, []) { w.light.spread(x, z) }
+    w.light.run()
+}
+
+pub fn World.get(w: World, p: minecraft.pos.Pos) -> minecraft.block.State { w.level.get(p) }
+
+pub fn World.fluid(w: World, p: minecraft.pos.Pos) -> minecraft.block.Fluid { w.level.terrain.generator.states.fluid(w.level.get(p)) }
+
+pub fn World.brightness(w: World, p: minecraft.pos.Pos) -> i32 { w.light.brightness(p.x, p.y, p.z, 0).to_i32() }
+
+fn World.block_of(w: World, state: minecraft.block.State) -> u64 { w.level.terrain.generator.states.block(state) }
+
+fn World.act(w: World, state: minecraft.block.State) -> Act { w.acts[w.block_of(state)] }
+
+fn World.same(w: World, a: minecraft.block.State, b: minecraft.block.State) -> bool { w.block_of(a) == w.block_of(b) }
+
+fn World.is(w: World, state: minecraft.block.State, property: str, value: str) -> bool { minecraft.neighbors.is(w.level, state, property, value) }
+
+fn World.on(w: World, state: minecraft.block.State, property: str) -> bool { w.is(state, property, "true") }
+
+fn World.with(w: World, state: minecraft.block.State, property: str, value: str) -> minecraft.block.State {
+    w.level.terrain.generator.states.with(state, property, value)
+}
+
+fn World.switched(w: World, state: minecraft.block.State, property: str, on: bool) -> minecraft.block.State {
+    w.with(state, property, if on { "true" } else { "false" })
+}
+
+fn World.number(w: World, state: minecraft.block.State, property: str) -> i32 {
+    minecraft.survival.number_in(w.level.terrain.generator.states, state, property)
+}
+
+fn World.facing(w: World, state: minecraft.block.State) -> minecraft.block.Side { minecraft.neighbors.facing(w.level, state) }
+
+fn World.missing(mut w: World, state: minecraft.block.State) { w.note(w.level.terrain.generator.states.name(state)) }
+
+pub fn World.lack(mut w: World, item: str) { w.note("minecraft:$item") }
+
+fn World.note(mut w: World, name: str) {
+    if !w.gaps.contains(name) { w.gaps.push(name.clone()) }
+}
+
+fn World.focus(mut w: World, p: minecraft.pos.Pos) {
+    let x = p.x >> 4
+    let z = p.z >> 4
+    if w.level.center_x == x && w.level.center_z == z && w.level.near[4] != minecraft.level.UNLOADED { return }
+    for i in 0..9i32 {
+        let key = minecraft.level.place_key(x - 1 + i % 3, z - 1 + i / 3)
+        w.level.near[i.to_u64()] = w.level.places.lookup(key) ?? minecraft.level.UNLOADED
+    }
+    w.level.center_x = x
+    w.level.center_z = z
+}
+
+pub fn World.survives(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    w.see(state, p)
+    minecraft.survival.survives(w.level, state, p)
+}
+
+fn World.see(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    match w.level.survival.rules[w.block_of(state)] {
+        .Crop(_) | .TallCrop(_) | .Mushroom(_) => { w.level.sky = w.brightness(p) },
+        _ => (),
+    }
+}
+
+fn World.next_order(mut w: World) -> i64 {
+    w.asked += 1
+    w.asked - 1
+}
+
+fn World.ask(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, delay: i32, rank: i32 = 0) {
+    let order = w.next_order()
+    if w.level.slot(p.x >> 4, p.z >> 4) == minecraft.level.UNLOADED { return }
+    let _ = w.blocks.ask(minecraft.ticks.Due { at: p, kind: w.block_of(state), when: w.time + delay.to_i64(), rank: rank, order: order })
+}
+
+fn fluid_number(kind: minecraft.block.FluidKind) -> u64 {
+    match kind {
+        .Empty => 0,
+        .Water => 1,
+        .FlowingWater => 2,
+        .Lava => 3,
+        .FlowingLava => 4,
+    }
+}
+
+fn World.ask_fluid(mut w: World, p: minecraft.pos.Pos, kind: minecraft.block.FluidKind, delay: i32) {
+    let order = w.next_order()
+    if w.level.slot(p.x >> 4, p.z >> 4) == minecraft.level.UNLOADED { return }
+    let _ = w.fluids.ask(minecraft.ticks.Due { at: p, kind: fluid_number(kind), when: w.time + delay.to_i64(), rank: 0, order: order })
+}
+
+fn World.wet_tick(mut w: World, p: minecraft.pos.Pos) { w.ask_fluid(p, .Water, 5) }
+
+fn World.updated(
+    mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    if w.act(state) is .Repeater && side != .Down && side != .Up && minecraft.neighbors.on_x(side) != minecraft.neighbors.on_x(w.facing(state)) {
+        return w.switched(state, "locked", w.is_locked(p, state))
+    }
+    if w.act(state) is .Note && (side == .Down || side == .Up) { return w.tuned(state, p) }
+    w.focus(p)
+    w.see(state, p)
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot == minecraft.level.UNLOADED { return state }
+    if w.act(state) is .Speleothem && w.blocks.is_waiting(p, w.block_of(state)) {
+        let _ = w.level.slots[slot].ticked.insert(w.level.tick_key(p, state, false))
+    }
+    let before = w.level.random.clone()
+    let next = minecraft.neighbors.updated(mut w.level, state, p, side, other)
+    let ticks = std.mem.replace(mut w.level.slots[slot].ticks, [])
+    w.level.slots[slot].ticked = Set.new()
+    for t in ticks {
+        if t.fluid {
+            let kind = w.level.terrain.generator.states.fluid(t.state).kind
+            w.ask_fluid(t.at, kind, w.fluid_delay(kind))
+            continue
+        }
+        w.ask(t.at, t.state, match w.act(t.state) {
+            .Falls { delay } => delay,
+            .Dust | .Observer => 2,
+            .Liquid => 20,
+            .Column => 5,
+            .Coral { .. } => 60 + before.next_int_bounded(40),
+            .Speleothem => if w.is(state, "vertical_direction", "down") { 2 } else { 1 },
+            _ => 1,
+        })
+    }
+    next
+}
+
+fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, flags: u32) -> Option<minecraft.block.State> {
+    w.focus(p)
+    if w.level.near[4] == minecraft.level.UNLOADED { return .None }
+    let old = w.level.get(p)
+    if old == state || (state.is_air() && w.level.empty_section(w.level.near[4], p.y)) { return .None }
+    let _ = w.level.set(p, state, false)
+    w.light.set_block(p.x, p.y, p.z, state)
+    w.changed.push(p)
+    let moved = flags & MOVED != 0
+    if !w.same(old, state) && flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state) }
+    if (!w.same(old, state) || w.act(state) is .Rail { .. }) && (flags & NEIGHBORS != 0 || moved) { w.removed(old, p, moved) }
+    if !w.same(w.get(p), state) { return .None }
+    if flags & SKIP_PLACED == 0 { w.placed(state, p, old, moved) }
+    .Some(old)
+}
+
+pub fn World.set(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, flags: u32 = 3, limit: i32 = LIMIT) -> bool {
+    if !w.level.inside(p.y) { return false }
+    let old = w.put(p, state, flags) ?? return false
+    if w.get(p) != state { return true }
+    if flags & NEIGHBORS != 0 { w.update_around(p, w.block_of(old)) }
+    if flags & KNOWN_SHAPE == 0 && limit > 0 {
+        let rest = flags & 0xFFFF_FFDE
+        w.reshape_corners(old, p, rest, limit - 1)
+        for side in SHAPE_ORDER {
+            w.add_update(.Shape {
+                side: minecraft.survival.opposite(side), state: state, at: p.plus(minecraft.survival.step(side)), flags: rest, limit: limit - 1
+            })
+        }
+        w.reshape_corners(state, p, rest, limit - 1)
+    }
+    true
+}
+
+pub fn World.remove(mut w: World, p: minecraft.pos.Pos, moved: bool = false) -> bool {
+    w.set(p, w.left_by(w.get(p)), if moved { 67 } else { 3 })
+}
+
+pub fn World.destroy(mut w: World, p: minecraft.pos.Pos, drops: bool, limit: i32 = LIMIT) -> bool {
+    let state = w.get(p)
+    if state.is_air() { return false }
+    let left = w.left_by(state)
+    if !(w.act(state) is .Fire) && !(w.act(state) is .SoulFire) { w.events.push(.Broken { at: p, state: state }) }
+    if drops { w.drop(state, p, minecraft.items.NONE) }
+    w.set(p, left, 3, limit)
+}
+
+fn World.update_or_destroy(
+    mut w: World, state: minecraft.block.State, next: minecraft.block.State, p: minecraft.pos.Pos, flags: u32, limit: i32 = LIMIT,
+) {
+    if next == state { return }
+    if next.is_air() {
+        let _ = w.destroy(p, flags & NO_DROPS == 0, limit)
+    } else {
+        let _ = w.set(p, next, flags & 0xFFFF_FFDF, limit)
+    }
+}
+
+pub fn World.shaped(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let found = state
+    for side in SHAPE_ORDER { found = w.updated(found, p, side, w.get(p.plus(minecraft.survival.step(side)))) }
+    found
+}
+
+fn World.update_around(mut w: World, p: minecraft.pos.Pos, block: u64, skipped: Option<minecraft.block.Side> = .None) {
+    let first: u64 = if skipped is .Some(side) && side == NEIGHBOR_ORDER[0] { 1 } else { 0 }
+    w.add_update(.Around { source: p, block: block, skipped: skipped, next: first })
+}
+
+fn World.update_one(mut w: World, p: minecraft.pos.Pos, block: u64) { w.add_update(.One { at: p, block: block }) }
+
+fn World.update_given(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, block: u64, moved: bool = false) {
+    w.add_update(.Given { state: state, at: p, block: block, moved: moved })
+}
+
+fn World.add_update(mut w: World, update: Update) {
+    let nested = w.running > 0
+    w.running += 1
+    if nested {
+        w.added.push(update)
+        return
+    }
+    w.stack.push(update)
+    while !w.stack.is_empty() || !w.added.is_empty() {
+        for i in 0..w.added.len() { w.stack.push(w.added[w.added.len() - 1 - i]) }
+        w.added.clear()
+        let top = w.stack.len() - 1
+        while w.added.is_empty() {
+            if w.run_update(top) { continue }
+            let _ = try w.stack.pop()
+            break
+        }
+    }
+    w.running = 0
+}
+
+fn World.run_update(mut w: World, index: u64) -> bool {
+    match w.stack[index] {
+        .Shape { side, state, at, flags, limit } => {
+            let now = w.get(at)
+            if flags & SKIP_WIRES != 0 && w.act(now) is .Wire { return false }
+            let next = w.updated(now, at, side, state)
+            w.update_or_destroy(now, next, at, flags, limit)
+            false
+        },
+        .One { at, block } => {
+            w.neighbor_changed(w.get(at), at, block, false)
+            false
+        },
+        .Given { state, at, block, moved } => {
+            w.neighbor_changed(state, at, block, moved)
+            false
+        },
+        .Around { source, block, skipped, next } => {
+            let at = source.plus(minecraft.survival.step(NEIGHBOR_ORDER[next]))
+            let after = next + 1
+            if after < 6 && skipped is .Some(side) && side == NEIGHBOR_ORDER[after] { after += 1 }
+            w.stack[index] = .Around { source: source, block: block, skipped: skipped, next: after }
+            w.neighbor_changed(w.get(at), at, block, false)
+            after < 6
+        },
+    }
+}
+
+fn World.left_by(w: World, state: minecraft.block.State) -> minecraft.block.State {
+    w.liquid(w.level.terrain.generator.states.fluid(state))
+}
+
+fn World.liquid(w: World, fluid: minecraft.block.Fluid) -> minecraft.block.State {
+    let source = match fluid.kind {
+        .Empty => return minecraft.block.AIR,
+        .Water | .FlowingWater => minecraft.block.WATER,
+        .Lava | .FlowingLava => minecraft.block.LAVA,
+    }
+    let still = fluid.kind == .Water || fluid.kind == .Lava
+    let level: u64 = if still { 0 } else { 8 - std.num.min(fluid.amount, 8).to_u64() + (if fluid.falling { 8 } else { 0 }) }
+    w.level.terrain.generator.states.at(source.id.to_u64() + level)
+}
+
+pub fn World.tick(mut w: World) {
+    w.time += 1
+    w.blocks.collect(w.time)
+    while w.blocks.take() is .Some(due) {
+        let state = w.get(due.at)
+        if w.block_of(state) == due.kind { w.tick_block(state, due.at) }
+    }
+    w.fluids.collect(w.time)
+    while w.fluids.take() is .Some(due) {
+        let fluid = w.fluid(due.at)
+        if fluid_number(fluid.kind) == due.kind { w.tick_fluid(due.at, fluid) }
+    }
+    w.settle()
+}

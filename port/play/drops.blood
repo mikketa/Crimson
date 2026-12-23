@@ -1,0 +1,88 @@
+// What comes out of a block that breaks: its loot, thrown a little to the side, and experience.
+namespace minecraft.living
+
+const EXPERIENCE: str = """
+    coal_ore:0:2 deepslate_coal_ore:0:2 nether_gold_ore:0:1 lapis_ore:2:5 deepslate_lapis_ore:2:5 diamond_ore:3:7 deepslate_diamond_ore:3:7
+    emerald_ore:3:7 deepslate_emerald_ore:3:7 nether_quartz_ore:2:5 redstone_ore:1:5 deepslate_redstone_ore:1:5 sculk:1:1
+    sculk_catalyst:5:5 sculk_sensor:5:5 calibrated_sculk_sensor:5:5 sculk_shrieker:5:5 spawner:-1:-1
+    """
+
+const BOXES: str = """
+    *chest:27 ender_chest:0 barrel:27 dispenser:9 dropper:9 crafter:9 chiseled_bookshelf:6 hopper:5 brewing_stand:5 *campfire:4
+    furnace:3 smoker:3 blast_furnace:3 *_shelf:3 decorated_pot:1
+    """
+
+const ORBS: [i32; 11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1]
+
+fn experience_of(s: minecraft.block.States) -> Map<u64, (i32, i32)> {
+    let found: Map<u64, (i32, i32)> = Map.new()
+    for line in EXPERIENCE.lines() {
+        for word in line.trim().split(" ") {
+            let parts: Vec<str> = []
+            for part in word.split(":") { parts.push(part.clone()) }
+            if parts.len() != 3 { continue }
+            let low = (try std.num.parse_i32(parts[1])).ok() ?? 0
+            let high = (try std.num.parse_i32(parts[2])).ok() ?? 0
+            let _ = found.insert(s.block(s.intern(parts[0])), (low, high))
+        }
+    }
+    found
+}
+
+fn boxes_of(s: minecraft.block.States) -> Vec<i32> {
+    let sizes = Vec.filled(s.blocks.len(), 0i32)
+    for word in BOXES.replace("\n", " ").split(" ") {
+        let cut = word.find(":") ?? continue
+        let size = (try std.num.parse_i32(word[cut + 1..word.len()])).ok() ?? 0
+        for b in 0..s.blocks.len() {
+            let name = s.blocks[b].name[10..s.blocks[b].name.len()].clone()
+            if minecraft.hardness.matches(word[0..cut].clone(), name) { sizes[b] = size }
+        }
+    }
+    sizes
+}
+
+fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.block.State) {
+    let size = w.boxes[w.block_of(old)]
+    if size == 0 { return }
+    let s = w.level.terrain.generator.states
+    if s.name(old).ends_with("copper_chest") && s.name(state).ends_with("copper_chest") { return }
+    for _ in 0..size * 3 { let _ = w.level.random.next_double() }
+}
+
+fn World.scatter(mut w: World) -> f64 { w.level.random.next_double() * 0.5 + -0.25 }
+
+pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack, breaker: bool = false) {
+    let block = w.block_of(state)
+    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.item, breaker: breaker }
+    for stack in w.loot.roll(w.items, block, broken) {
+        let x = p.x.to_f64() + 0.5 + w.scatter()
+        let y = p.y.to_f64() + 0.5 + w.scatter() - 0.125
+        let z = p.z.to_f64() + 0.5 + w.scatter()
+        if stack.is_empty() { continue }
+        w.events.push(.Dropped(minecraft.items.Drop { at: minecraft.phys.Vec3 { x: x, y: y, z: z }, stack: stack }))
+    }
+    let name = w.level.terrain.generator.states.name(state)
+    if name.starts_with("minecraft:infested_") { w.missing(state) }
+    if w.experience.lookup(block) is .Some(range) {
+        let amount = if range.0 < 0 {
+            15 + w.level.random.next_int_bounded(15) + w.level.random.next_int_bounded(15)
+        } else if range.0 == range.1 { range.0 } else { w.level.random.next_int_bounded(range.1 - range.0 + 1) + range.0 }
+        w.give_experience(p, amount)
+    }
+}
+
+fn World.give_experience(mut w: World, p: minecraft.pos.Pos, amount: i32) {
+    if amount <= 0 { return }
+    w.events.push(.Experience { at: p, amount: amount })
+    let left = amount
+    while left > 0 {
+        for orb in ORBS {
+            if left >= orb {
+                left -= orb
+                break
+            }
+        }
+        let _ = w.level.random.next_int_bounded(40)
+    }
+}

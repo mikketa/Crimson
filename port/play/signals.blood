@@ -1,0 +1,270 @@
+// Redstone: port of SignalGetter, of the default wire evaluator, and of torches, repeaters, levers and buttons.
+// Signals that need a block entity, such as those of comparators and jukeboxes, count as none.
+namespace minecraft.living
+
+const BURNOUT: i64 = 60
+
+fn sources_of(s: minecraft.block.States) -> Vec<Source> {
+    let sources: Vec<Source> = []
+    for block in s.blocks {
+        let source: Source = match s.kinds[block.kind].family {
+            "button" => .Held,
+            "pressure_plate" | "weighted_pressure_plate" | "lectern" => .Below,
+            "redstone_torch" => .Torch,
+            "redstone_wall_torch" => .WallTorch,
+            "redstone_wire" => .Wire,
+            "repeater" | "observer" => .Diode,
+            "lightning_rod" | "tripwire_hook" => .Behind,
+            "target" | "daylight_detector" => .Level,
+            "sculk_sensor" | "calibrated_sculk_sensor" => .Sculk,
+            _ => match block.name {
+                "minecraft:redstone_block" => .Always,
+                "minecraft:detector_rail" => .Below,
+                _ => .Nothing,
+            },
+        }
+        sources.push(source)
+    }
+    sources
+}
+
+fn World.source(w: World, state: minecraft.block.State) -> Source { w.sources[w.block_of(state)] }
+
+fn World.own_signal(w: World, state: minecraft.block.State) -> i32 {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    match w.source(state) {
+        .Nothing | .Gap => 0,
+        .Always => 15,
+        .Torch | .WallTorch => if w.on(state, "lit") { 15 } else { 0 },
+        .Wire | .Level | .Sculk => w.number(state, "power"),
+        _ => if s.get(state, "power").is_some() { w.number(state, "power") } else if w.on(state, "powered") { 15 } else { 0 },
+    }
+}
+
+fn World.weak_signal(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side) -> i32 {
+    match w.source(state) {
+        .Nothing => 0,
+        .Torch => if side == .Up { 0 } else { w.own_signal(state) },
+        .WallTorch => if side == w.facing(state) { 0 } else { w.own_signal(state) },
+        .Diode => if side == w.facing(state) { w.own_signal(state) } else { 0 },
+        .Sculk => if side == w.facing(state) && w.level.terrain.generator.states.get(state, "facing").is_some() { 0 } else { w.own_signal(state) },
+        .Wire => {
+            if !w.wiring || side == .Down { return 0 }
+            let power = w.own_signal(state)
+            if power == 0 || side == .Up { return power }
+            let joined = w.joined(state, p)
+            if w.is(joined, minecraft.survival.side_name(minecraft.survival.opposite(side)), "none") { 0 } else { power }
+        },
+        _ => w.own_signal(state),
+    }
+}
+
+fn World.joined(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    minecraft.neighbors.updated(mut w.level, state, p, .Up, w.get(p.above()))
+}
+
+fn held_on(w: World, state: minecraft.block.State) -> minecraft.block.Side {
+    minecraft.survival.opposite(minecraft.neighbors.support(w.level, state))
+}
+
+fn World.direct_signal(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> i32 {
+    let state = w.get(p)
+    let given = match w.source(state) {
+        .Nothing | .Always | .Level | .Gap => false,
+        .Held => side == held_on(w, state),
+        .Below | .BelowRail | .Sculk => side == .Up,
+        .Torch | .WallTorch => side == .Down,
+        .Behind => side == w.facing(state),
+        .Wire | .Diode => true,
+    }
+    if given { w.weak_signal(state, p, side) } else { 0 }
+}
+
+pub fn World.signal(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> i32 {
+    let state = w.get(p)
+    let best = w.weak_signal(state, p, side)
+    if !w.conductors[state.id.to_u64()] { return best }
+    for from in minecraft.survival.SIDES {
+        best = std.num.max(best, w.direct_signal(p.plus(minecraft.survival.step(from)), from))
+        if best >= 15 { return best }
+    }
+    best
+}
+
+pub fn World.best_signal(mut w: World, p: minecraft.pos.Pos) -> i32 {
+    let best: i32 = 0
+    for side in minecraft.survival.SIDES {
+        best = std.num.max(best, w.signal(p.plus(minecraft.survival.step(side)), side))
+        if best >= 15 { return 15 }
+    }
+    best
+}
+
+pub fn World.has_signal(mut w: World, p: minecraft.pos.Pos) -> bool {
+    for side in minecraft.survival.SIDES {
+        if w.signal(p.plus(minecraft.survival.step(side)), side) > 0 { return true }
+    }
+    false
+}
+
+fn World.notify_all(mut w: World, p: minecraft.pos.Pos, block: u64) {
+    for d in minecraft.pos.DIRECTIONS { w.update_around(p.plus(d), block) }
+}
+
+fn World.update_held(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let block = w.block_of(state)
+    w.update_around(p, block)
+    w.update_around(p.plus(minecraft.survival.step(minecraft.survival.opposite(held_on(w, state)))), block)
+}
+
+fn World.update_behind(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    w.update_around(p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(state)))), w.block_of(state))
+}
+
+fn World.update_front(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let facing = w.facing(state)
+    let front = p.plus(minecraft.survival.step(minecraft.survival.opposite(facing)))
+    w.update_one(front, w.block_of(state))
+    w.update_around(front, w.block_of(state), .Some(facing))
+}
+
+fn World.torch_signal(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let side: minecraft.block.Side = if w.act(state) is .WallTorch { minecraft.survival.opposite(w.facing(state)) } else { .Down }
+    w.signal(p.plus(minecraft.survival.step(side)), side) > 0
+}
+
+fn World.burnt_out(mut w: World, p: minecraft.pos.Pos, add: bool) -> bool {
+    if add { w.toggles.push(Toggle { at: p, when: w.time }) }
+    let count: i32 = 0
+    for t in w.toggles {
+        if t.at == p { count += 1 }
+    }
+    count >= 8
+}
+
+fn World.tick_torch(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let signal = w.torch_signal(state, p)
+    while !w.toggles.is_empty() && w.time - w.toggles[0].when > BURNOUT { let _ = try w.toggles.remove(0) }
+    if w.on(state, "lit") {
+        if !signal { return }
+        let _ = w.set(p, w.switched(state, "lit", false))
+        if w.burnt_out(p, true) { w.ask(p, w.get(p), 160) }
+    } else if !signal && !w.burnt_out(p, false) {
+        let _ = w.set(p, w.switched(state, "lit", true))
+    }
+}
+
+fn World.wire_power(w: World, p: minecraft.pos.Pos) -> i32 {
+    let state = w.get(p)
+    if w.act(state) is .Wire { w.number(state, "power") } else { 0 }
+}
+
+fn World.conducts(w: World, p: minecraft.pos.Pos) -> bool { w.conductors[w.get(p).id.to_u64()] }
+
+fn World.power_wire(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    w.wiring = false
+    let power = w.best_signal(p)
+    w.wiring = true
+    if power < 15 {
+        let covered = w.conducts(p.above())
+        let near: i32 = 0
+        for side in minecraft.survival.HORIZONTAL {
+            let at = p.plus(minecraft.survival.step(side))
+            near = std.num.max(near, w.wire_power(at))
+            if w.conducts(at) {
+                if !covered { near = std.num.max(near, w.wire_power(at.above())) }
+            } else {
+                near = std.num.max(near, w.wire_power(at.below()))
+            }
+        }
+        power = std.num.max(power, near - 1)
+    }
+    if w.number(state, "power") == power { return }
+    if w.get(p) == state { let _ = w.set(p, w.with(state, "power", "$power"), 2) }
+    let around = minecraft.pos_set.PosSet.new()
+    around.insert(p)
+    for d in minecraft.pos.DIRECTIONS { around.insert(p.plus(d)) }
+    for at in around.list() { w.update_around(at, w.block_of(state)) }
+}
+
+fn World.update_corner(mut w: World, p: minecraft.pos.Pos, block: u64) {
+    if w.block_of(w.get(p)) != block { return }
+    w.update_around(p, block)
+    w.notify_all(p, block)
+}
+
+fn World.update_corners(mut w: World, p: minecraft.pos.Pos, block: u64) {
+    for side in minecraft.survival.HORIZONTAL { w.update_corner(p.plus(minecraft.survival.step(side)), block) }
+    for side in minecraft.survival.HORIZONTAL {
+        let at = p.plus(minecraft.survival.step(side))
+        w.update_corner(if w.conducts(at) { at.above() } else { at.below() }, block)
+    }
+}
+
+fn World.wire_placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let block = w.block_of(state)
+    w.power_wire(state, p)
+    w.update_around(p.above(), block)
+    w.update_around(p.below(), block)
+    w.update_corners(p, block)
+}
+
+fn World.wire_removed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    w.notify_all(p, w.block_of(state))
+    w.power_wire(state, p)
+    w.update_corners(p, w.block_of(state))
+}
+
+fn World.reshape_corners(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, flags: u32, limit: i32) {
+    if !(w.act(state) is .Wire) { return }
+    for side in minecraft.survival.HORIZONTAL {
+        let at = p.plus(minecraft.survival.step(side))
+        if w.is(state, minecraft.survival.side_name(side), "none") || w.act(w.get(at)) is .Wire { continue }
+        for corner in [at.below(), at.above()] {
+            if !(w.act(w.get(corner)) is .Wire) { continue }
+            let back = minecraft.survival.opposite(side)
+            w.add_update(.Shape {
+                side: back, state: w.get(corner.plus(minecraft.survival.step(back))), at: corner, flags: flags, limit: limit
+            })
+        }
+    }
+}
+
+fn World.is_locked(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State) -> bool {
+    let right = minecraft.neighbors.clockwise(w.facing(state))
+    for side in [right, minecraft.survival.opposite(right)] {
+        let at = p.plus(minecraft.survival.step(side))
+        let other = w.get(at)
+        let family = w.level.terrain.generator.states.kinds[w.level.terrain.generator.states.blocks[w.block_of(other)].kind].family.clone()
+        if (family == "repeater" || family == "comparator") && w.direct_signal(at, side) > 0 { return true }
+    }
+    false
+}
+
+fn World.repeats(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let side = w.facing(state)
+    let at = p.plus(minecraft.survival.step(side))
+    w.signal(at, side) > 0 || w.wire_power(at) > 0
+}
+
+fn World.check_repeater(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.is_locked(p, state) { return }
+    let on = w.on(state, "powered")
+    if on == w.repeats(state, p) || w.blocks.runs_now(p, w.block_of(state)) { return }
+    let back = minecraft.survival.opposite(w.facing(state))
+    let behind = w.get(p.plus(minecraft.survival.step(back)))
+    let diode = w.act(behind) is .Repeater || w.level.terrain.generator.states.name(behind) == "minecraft:comparator"
+    let rank: i32 = if diode && w.facing(behind) != back { -3 } else if on { -2 } else { -1 }
+    w.ask(p, state, w.number(state, "delay") * 2, rank)
+}
+
+fn World.tick_repeater(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.is_locked(p, state) { return }
+    let on = w.on(state, "powered")
+    let wanted = w.repeats(state, p)
+    if on && !wanted { let _ = w.set(p, w.switched(state, "powered", false), 2) }
+    if !on {
+        let _ = w.set(p, w.switched(state, "powered", true), 2)
+        if !wanted { w.ask(p, state, w.number(state, "delay") * 2, -2) }
+    }
+}

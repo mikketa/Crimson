@@ -1,0 +1,453 @@
+// What each block does when it is placed or removed, when a block beside it changes, and when its tick comes.
+// `acts_of` gives every block its part. A `Gap` is a block whose reaction isn't ported: it stays as it is and its name goes to `gaps`.
+// Not ported: pistons, comparators, dispensers, droppers, crafters, tripwires, sculk, shelves, frosted ice, golems, primed TNT, the spread
+// of fire, nether portals, eggs that hatch, creaking hearts, and all that entities do to blocks.
+namespace minecraft.living
+
+const HEAVY_TICKS: i32 = 2
+
+@derive(Copy, Eq)
+pub enum Track { Plain, Powered, Detector }
+
+@derive(Copy)
+pub enum Act {
+    Nothing
+    Falls { delay: i32 }
+    Dust
+    Liquid
+    Column
+    Fire
+    SoulFire
+    Scaffold
+    Wire
+    Torch
+    WallTorch
+    Lever
+    Button { ticks: i32 }
+    Plate
+    Door { by_hand: bool }
+    Trapdoor { by_hand: bool }
+    Gate
+    Lamp
+    Bulb
+    Hopper
+    Note
+    Bell
+    Dripleaf
+    Rail(Track)
+    Leaves
+    Ground
+    Fragile
+    Coral { dead: minecraft.block.State }
+    Speleothem
+    Skull
+    Repeater
+    Observer
+    Rod
+    Target
+    Composter
+    Sponge
+    Gap
+}
+
+@derive(Copy)
+pub enum Source { Nothing, Always, Held, Below, BelowRail, Torch, WallTorch, Wire, Diode, Behind, Level, Sculk, Gap }
+
+@derive(Copy)
+struct Sets { fire: u64, washed: u64, rises: u64, sinks: u64, melts: u64 }
+
+fn Sets.new(mut t: minecraft.traits.Traits, s: minecraft.block.States) -> Sets
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Sets {
+        fire: t.tag(s, "fire")?, washed: t.tag(s, "washed_away_by_fluids")?, rises: t.tag(s, "enables_bubble_column_push_up")?
+        sinks: t.tag(s, "enables_bubble_column_drag_down")?, melts: t.tag(s, "ice_melts_when_destroyed_above")?
+    }
+}
+
+fn acts_of(s: minecraft.block.States) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    for block in s.blocks {
+        let name = block.name[10..block.name.len()]
+        let family = s.kinds[block.kind].family.clone()
+        let metal = name == "iron_door" || name == "iron_trapdoor"
+        let act: Act = match family {
+            "brushable" => .Dust,
+            "anvil" => .Falls { delay: 2 },
+            "dragon_egg" => .Falls { delay: 5 },
+            "liquid" => .Liquid,
+            "bubble_column" => .Column,
+            "fire" => .Fire,
+            "scaffolding" => .Scaffold,
+            "redstone_wire" => .Wire,
+            "redstone_torch" => .Torch,
+            "redstone_wall_torch" => .WallTorch,
+            "button" => if name == "lever" { .Lever } else {
+                .Button { ticks: if name == "stone_button" || name == "polished_blackstone_button" { 20 } else { 30 } }
+            },
+            "pressure_plate" | "weighted_pressure_plate" => .Plate,
+            "door" => .Door { by_hand: !metal },
+            "trapdoor" => .Trapdoor { by_hand: !metal },
+            "fence_gate" => .Gate,
+            "redstone_lamp" => .Lamp,
+            "bulb_15" | "bulb_12" | "bulb_8" | "bulb_4" => .Bulb,
+            "hopper" => .Hopper,
+            "note_block" => .Note,
+            "bell" => .Bell,
+            "big_dripleaf" => .Dripleaf,
+            "rail" => .Rail(.Plain),
+            "straight_rail" => .Rail(if name == "detector_rail" { .Detector } else { .Powered }),
+            "leaves" => .Leaves,
+            "farmland" => .Ground,
+            "bamboo" | "cactus" | "sugar_cane" | "chorus_plant" | "chorus_flower" | "kelp" | "kelp_plant" | "growing_tip" | "cave_vines"
+                | "cave_vines_plant" | "hanging_moss" => .Fragile,
+            "speleothem" => .Speleothem,
+            "skull" | "wall_skull" => .Skull,
+            "repeater" => .Repeater,
+            "observer" => .Observer,
+            "lightning_rod" => .Rod,
+            "target" => .Target,
+            "composter" => .Composter,
+            "comparator" | "piston" | "piston_head" | "moving_piston" | "dispenser" | "crafter" | "tripwire" | "tripwire_hook" | "shelf"
+                | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" | "frosted_ice" | "creaking_heart" | "tnt" | "command_block"
+                | "structure_block" | "test_block" | "sniffer_egg" | "dried_ghast" | "nether_portal" | "potent_sulfur" => .Gap,
+            _ => match name {
+                "sand" | "red_sand" | "gravel" => .Falls { delay: HEAVY_TICKS },
+                "soul_fire" => .SoulFire,
+                "dirt_path" => .Ground,
+                "sponge" => .Sponge,
+                "big_dripleaf_stem" | "twisting_vines_plant" | "weeping_vines_plant" => .Fragile,
+                "frogspawn" | "carved_pumpkin" | "jack_o_lantern" => .Gap,
+                _ => if name.ends_with("_concrete_powder") { .Falls { delay: HEAVY_TICKS } } else if name.contains("coral") && !name.starts_with("dead_") {
+                    .Coral { dead: s.intern("dead_$name") }
+                } else { .Nothing },
+            },
+        }
+        acts.push(act)
+    }
+    acts
+}
+
+fn World.placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, old: minecraft.block.State, moved: bool) {
+    let block = w.block_of(state)
+    let fresh = !w.same(old, state)
+    match w.act(state) {
+        .Falls { delay } => w.ask(p, state, delay),
+        .Dust => w.ask(p, state, 2),
+        .Liquid => w.liquid_changed(state, p),
+        .Fire => {
+            if fresh && !w.survives(state, p) { let _ = w.remove(p) }
+            let delay = 30 + w.level.random.next_int_bounded(10)
+            w.ask(p, state, delay)
+        },
+        .SoulFire => if fresh && !w.survives(state, p) { let _ = w.remove(p) },
+        .Scaffold => w.ask(p, state, 1),
+        .Wire => if fresh { w.wire_placed(state, p) },
+        .Torch | .WallTorch => w.notify_all(p, block),
+        .Bulb => if fresh { w.flip_bulb(state, p) },
+        .Hopper => if fresh { w.set_hopper(state, p) },
+        .Rail(track) => if fresh { w.rail_placed(state, p, track, moved) },
+        .Coral { dead } => if w.level.terrain.generator.states.name(dead).ends_with("_block") == false { w.start_dying(state, p) },
+        .Repeater => w.update_front(state, p),
+        .Observer => if fresh && w.on(state, "powered") && !w.blocks.is_waiting(p, block) {
+            let quiet = w.switched(state, "powered", false)
+            let _ = w.set(p, quiet, 18)
+            w.update_front(quiet, p)
+        },
+        .Rod => if fresh && w.on(state, "powered") && !w.blocks.is_waiting(p, block) { w.ask(p, state, 8) },
+        .Target => if fresh && w.number(state, "power") > 0 && !w.blocks.is_waiting(p, block) { let _ = w.set(p, w.with(state, "power", "0"), 18) },
+        .Composter => if w.is(state, "level", "7") { w.ask(p, state, 20) },
+        .Sponge => if fresh { w.soak(p) },
+        .Gap => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.removed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, moved: bool) {
+    let block = w.block_of(state)
+    match w.act(state) {
+        .Lever | .Button { .. } => if !moved && w.on(state, "powered") { w.update_held(state, p) },
+        .Plate => if !moved && w.own_signal(state) > 0 {
+            w.update_around(p, block)
+            w.update_around(p.below(), block)
+        },
+        .Torch | .WallTorch => if !moved { w.notify_all(p, block) },
+        .Wire => if !moved { w.wire_removed(state, p) },
+        .Rail(track) => if !moved {
+            if (w.level.terrain.generator.states.get(state, "shape") ?? "").starts_with("ascending") { w.update_around(p.above(), block) }
+            if track != .Plain {
+                w.update_around(p, block)
+                w.update_around(p.below(), block)
+            }
+        },
+        .Repeater => if !moved { w.update_front(state, p) },
+        .Rod => if w.on(state, "powered") { w.update_behind(state, p) },
+        .Observer => if w.on(state, "powered") && w.blocks.is_waiting(p, block) { w.update_front(state, p) },
+        .Gap => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, by: u64, moved: bool) {
+    match w.act(state) {
+        .Liquid => w.liquid_changed(state, p),
+        .Door { .. } => {
+            let other = if w.is(state, "half", "lower") { p.above() } else { p.below() }
+            let signal = w.has_signal(p) || w.has_signal(other)
+            if by == w.block_of(state) || signal == w.on(state, "powered") { return }
+            if signal != w.on(state, "open") { let _ = w.level.random.next_float() }
+            let _ = w.set(p, w.switched(w.switched(state, "powered", signal), "open", signal), 2)
+        },
+        .Trapdoor { .. } => {
+            let signal = w.has_signal(p)
+            if signal == w.on(state, "powered") { return }
+            if signal != w.on(state, "open") { let _ = w.level.random.next_float() }
+            let _ = w.set(p, w.switched(w.switched(state, "open", signal), "powered", signal), 2)
+            if w.on(state, "waterlogged") { w.wet_tick(p) }
+        },
+        .Gate => {
+            let signal = w.has_signal(p)
+            if signal == w.on(state, "powered") { return }
+            let _ = w.set(p, w.switched(w.switched(state, "powered", signal), "open", signal), 2)
+            if signal != w.on(state, "open") { let _ = w.level.random.next_float() }
+        },
+        .Skull => {
+            let signal = w.has_signal(p)
+            if signal != w.on(state, "powered") { let _ = w.set(p, w.switched(state, "powered", signal), 2) }
+        },
+        .Bell | .Note => {
+            let signal = w.has_signal(p)
+            if signal != w.on(state, "powered") { let _ = w.set(p, w.switched(state, "powered", signal)) }
+        },
+        .Hopper => w.set_hopper(state, p),
+        .Lamp => {
+            let lit = w.on(state, "lit")
+            if lit == w.has_signal(p) { return }
+            if lit { w.ask(p, state, 4) } else { let _ = w.set(p, w.switched(state, "lit", true), 2) }
+        },
+        .Bulb => w.flip_bulb(state, p),
+        .Torch | .WallTorch => {
+            if w.on(state, "lit") == w.torch_signal(state, p) && !w.blocks.runs_now(p, w.block_of(state)) { w.ask(p, state, 2) }
+        },
+        .Dripleaf => if w.has_signal(p) { w.level_leaf(state, p) },
+        .Wire => {
+            if w.survives(state, p) { w.power_wire(state, p) } else {
+                w.drop(state, p, minecraft.items.NONE)
+                let _ = w.remove(p)
+            }
+        },
+        .Rail(track) => w.rail_changed(state, p, track, by, moved),
+        .Repeater => {
+            if !w.same(w.get(p), state) { return }
+            if w.survives(state, p) { w.check_repeater(state, p) } else {
+                w.drop(state, p, minecraft.items.NONE)
+                let _ = w.remove(p)
+                w.notify_all(p, w.block_of(state))
+            }
+        },
+        .Sponge => w.soak(p),
+        .Gap => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    match w.act(state) {
+        .Falls { .. } | .Dust => if w.is_free(w.get(p.below())) && p.y >= w.level.terrain.generator.world_min_y { w.fall(state, p) },
+        .Liquid => if w.holds_bubbles(state) { w.raise_column(p, w.get(p.below())) },
+        .Column => w.raise_column(p, w.get(p.below())),
+        .Fire => w.burn(state, p),
+        .Scaffold => {
+            let distance = minecraft.survival.scaffolding_distance(w.level, state, p)
+            let bottom = distance > 0 && !w.same(w.get(p.below()), state)
+            let next = w.switched(w.with(state, "distance", "$distance"), "bottom", bottom)
+            if distance == 7 {
+                if w.is(state, "distance", "7") { w.fall(next, p) } else { let _ = w.destroy(p, true) }
+            } else if next != state { let _ = w.set(p, next) }
+        },
+        .Torch | .WallTorch => w.tick_torch(state, p),
+        .Button { .. } => if w.on(state, "powered") {
+            let _ = w.set(p, w.switched(state, "powered", false))
+            w.update_held(state, p)
+        },
+        .Lamp => if w.on(state, "lit") && !w.has_signal(p) { let _ = w.set(p, w.switched(state, "lit", false), 2) },
+        .Dripleaf => {
+            if w.has_signal(p) {
+                w.level_leaf(state, p)
+                return
+            }
+            let tilt = w.level.terrain.generator.states.get(state, "tilt") ?? "none"
+            if tilt == "none" { return }
+            let next = match tilt {
+                "unstable" => "partial",
+                "partial" => "full",
+                _ => "none",
+            }
+            let tilted = w.with(state, "tilt", next)
+            let _ = w.set(p, tilted, 2)
+            let _ = w.level.random.next_float()
+            if next != "none" { w.ask(p, tilted, if next == "partial" { 10 } else { 100 }) }
+        },
+        .Leaves => {
+            let distance: i32 = 7
+            for d in minecraft.pos.DIRECTIONS {
+                distance = std.num.min(distance, (minecraft.neighbors.distance_at(w.level, w.get(p.plus(d))) ?? 7) + 1)
+            }
+            let _ = w.set(p, w.with(state, "distance", "$distance"))
+        },
+        .Ground => {
+            if w.level.terrain.generator.states.name(state) == "minecraft:farmland" && w.survives(state, p) { return }
+            let _ = w.set(p, w.level.terrain.generator.states.intern("dirt"))
+        },
+        .Fragile => if !w.survives(state, p) { let _ = w.destroy(p, true) },
+        .Coral { dead } => {
+            if w.touches_water(state, p) { return }
+            let next = if w.level.terrain.generator.states.get(dead, "facing").is_some() {
+                w.with(dead, "facing", w.level.terrain.generator.states.get(state, "facing") ?? "north")
+            } else { dead }
+            let dry = w.level.terrain.generator.states.try_with(next, "waterlogged", "false") ?? next
+            let _ = w.set(p, dry, 2)
+        },
+        .Speleothem => w.tick_speleothem(state, p),
+        .Repeater => w.tick_repeater(state, p),
+        .Rod => {
+            let _ = w.set(p, w.switched(state, "powered", false))
+            w.update_behind(state, p)
+        },
+        .Target => if w.number(state, "power") != 0 { let _ = w.set(p, w.with(state, "power", "0")) },
+        .Observer => {
+            let on = w.on(state, "powered")
+            let _ = w.set(p, w.switched(state, "powered", !on), 2)
+            if !on { w.ask(p, state, 2) }
+            w.update_front(state, p)
+        },
+        .Composter => if w.is(state, "level", "7") { let _ = w.set(p, w.with(state, "level", "8")) },
+        .Gap => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.level_leaf(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let _ = w.set(p, w.with(state, "tilt", "none"), 2)
+    if !w.is(state, "tilt", "none") { let _ = w.level.random.next_float() }
+}
+
+fn World.is_free(w: World, state: minecraft.block.State) -> bool {
+    state.is_air() || w.level.traits.has(w.sets.fire, state) || w.is_liquid(state) || w.level.terrain.generator.states.replaceable(state)
+}
+
+fn World.is_liquid(w: World, state: minecraft.block.State) -> bool {
+    match w.act(state) {
+        .Liquid | .Column => true,
+        _ => false,
+    }
+}
+
+fn World.fall(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let dry = w.level.terrain.generator.states.try_with(state, "waterlogged", "false") ?? state
+    w.events.push(.Falling { at: p, state: dry })
+    let _ = w.set(p, w.left_by(state))
+}
+
+fn World.touches_water(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    if w.on(state, "waterlogged") { return true }
+    for d in minecraft.pos.DIRECTIONS {
+        if w.is_water(w.fluid(p.plus(d))) { return true }
+    }
+    false
+}
+
+fn World.is_water(w: World, fluid: minecraft.block.Fluid) -> bool { fluid.kind == .Water || fluid.kind == .FlowingWater }
+
+fn World.start_dying(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.touches_water(state, p) { return }
+    let delay = 60 + w.level.random.next_int_bounded(40)
+    w.ask(p, state, delay)
+}
+
+fn World.flip_bulb(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let signal = w.has_signal(p)
+    let was = w.on(state, "powered")
+    if signal == was { return }
+    let next = if was { state } else { w.switched(state, "lit", !w.on(state, "lit")) }
+    let _ = w.set(p, w.switched(next, "powered", signal))
+}
+
+fn World.set_hopper(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let enabled = !w.has_signal(p)
+    if enabled != w.on(state, "enabled") { let _ = w.set(p, w.switched(state, "enabled", enabled), 2) }
+}
+
+fn World.tuned(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let above: view str = w.items.hardness.instruments[w.block_of(w.get(p.above()))]
+    if minecraft.hardness.is_head(above) { return w.with(state, "instrument", above) }
+    let below: view str = w.items.hardness.instruments[w.block_of(w.get(p.below()))]
+    if minecraft.hardness.is_head(below) { return w.with(state, "instrument", "harp") }
+    w.with(state, "instrument", below)
+}
+
+fn World.tick_speleothem(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.is(state, "vertical_direction", "up") && !w.survives(state, p) {
+        let _ = w.destroy(p, true)
+        return
+    }
+    let at = p
+    let now = state
+    while minecraft.neighbors.points(w.level, now, .Down) {
+        w.fall(now, at)
+        if w.is(now, "thickness", "tip") || w.is(now, "thickness", "tip_merge") { return }
+        at = at.below()
+        now = w.get(at)
+    }
+}
+
+fn World.burn(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let delay = 30 + w.level.random.next_int_bounded(10)
+    w.ask(p, state, delay)
+    w.missing(state)
+}
+
+fn World.soak(mut w: World, start: minecraft.pos.Pos) {
+    let queue: Vec<(minecraft.pos.Pos, i32)> = [(start, 0)]
+    let seen: Set<minecraft.phys.Pos> = Set.new()
+    let count: i32 = 0
+    let i: u64 = 0
+    while i < queue.len() && count < 65 {
+        let (p, depth) = queue[i]
+        i += 1
+        if !seen.insert(minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }) { continue }
+        if p != start && !w.dry_up(p) { continue }
+        count += 1
+        if depth < 6 {
+            for d in minecraft.pos.DIRECTIONS { queue.push((p.plus(d), depth + 1)) }
+        }
+    }
+    if count > 1 { let _ = w.set(start, w.level.terrain.generator.states.intern("wet_sponge"), 2) }
+}
+
+fn World.dry_up(mut w: World, p: minecraft.pos.Pos) -> bool {
+    let state = w.get(p)
+    if !w.is_water(w.fluid(p)) { return false }
+    if w.on(state, "waterlogged") {
+        if w.level.terrain.generator.states.name(state) == "minecraft:barrier" { return false }
+        let dry = w.switched(state, "waterlogged", false)
+        let _ = w.set(p, dry)
+        if !w.survives(dry, p) { let _ = w.destroy(p, true) }
+        return true
+    }
+    match w.level.terrain.generator.states.name(state) {
+        "minecraft:water" => if w.fluid(p).kind == .Water {
+            let _ = w.set(p, minecraft.block.AIR, 11)
+            return true
+        },
+        "minecraft:bubble_column" => {
+            let _ = w.set(p, minecraft.block.AIR, 11)
+            return true
+        },
+        "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:seagrass" | "minecraft:tall_seagrass" => w.drop(state, p, minecraft.items.NONE),
+        _ => return false,
+    }
+    let _ = w.set(p, minecraft.block.AIR)
+    true
+}

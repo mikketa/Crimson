@@ -1,0 +1,72 @@
+// What happens around a block that a player hits or breaks: port of attack, playerWillDestroy and playerDestroy of each block.
+namespace minecraft.living
+
+pub fn World.hit(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    match w.family(state) {
+        "redstone_ore" => if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) },
+        "dragon_egg" => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.is_masters(w: World, state: minecraft.block.State) -> bool {
+    let family = w.family(state)
+    family == "command_block" || family == "structure_block" || family == "jigsaw" || w.short_name(state).starts_with("test_")
+}
+
+fn World.spare_bottom(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let below = w.get(p.below())
+    if !w.is(state, "half", "upper") || !w.same(below, state) || !w.is(below, "half", "lower") { return }
+    w.events.push(.Broken { at: p.below(), state: below })
+    let _ = w.set(p.below(), if w.fluid(p.below()).kind == .Water { minecraft.block.WATER } else { minecraft.block.AIR }, 35)
+}
+
+pub fn World.break_block(
+    mut w: World, p: minecraft.pos.Pos, held: minecraft.items.Stack, creative: bool, operator: bool,
+) -> minecraft.items.Stack {
+    let state = w.get(p)
+    if (creative && !w.items.breaks_in_creative(held)) || (w.is_masters(state) && !operator) { return held }
+    let family = w.family(state)
+    let shears = w.items.name(held.item) == "shears"
+    let right = w.items.is_right(w.level.terrain.generator.states, held, state)
+    match family {
+        "bed" | "straw_bed" => if creative && w.is(state, "part", "foot") {
+            let at = p.plus(minecraft.survival.step(w.facing(state)))
+            let head = w.get(at)
+            if w.same(head, state) && w.is(head, "part", "head") {
+                let _ = w.set(at, minecraft.block.AIR, 35)
+                w.events.push(.Broken { at: at, state: head })
+            }
+        },
+        "door" => if creative || !right { w.spare_bottom(state, p) },
+        "double_plant" | "tall_grass" | "small_dripleaf" | "pitcher_crop" => {
+            if creative { w.spare_bottom(state, p) } else { w.drop(state, p, held, true) }
+        },
+        "decorated_pot" => if w.items.is_tool(held) && !shears {
+            state = w.switched(state, "cracked", true)
+            let _ = w.set(p, state, 260)
+        },
+        "tripwire" => if shears { let _ = w.set(p, w.switched(state, "disarmed", true), 260) },
+        "piston_head" | "creaking_heart" => w.missing(state),
+        "tnt" => if !creative && w.on(state, "unstable") { w.missing(state) },
+        _ => (),
+    }
+    if !state.is_air() { w.events.push(.Broken { at: p, state: state }) }
+    let changed = w.remove(p)
+    if creative { return held }
+    let resisted = if shears { !w.level.traits.has(w.sets.fire, state) } else { w.items.hardness.hardness[w.block_of(state)] != 0.0 }
+    let left = w.items.worn(held, resisted)
+    if !changed || !right { return left }
+    if family != "double_plant" && family != "tall_grass" && family != "small_dripleaf" && family != "pitcher_crop" { w.drop(state, p, held, true) }
+    let name = w.short_name(state)
+    if name == "ice" || name == "frosted_ice" {
+        let below = w.get(p.below())
+        if w.level.traits.has(w.sets.melts, below) || w.is_liquid(below) { let _ = w.set(p, minecraft.block.WATER) }
+    }
+    if name == "turtle_egg" {
+        let _ = w.level.random.next_float()
+        let eggs = w.number(state, "eggs")
+        if eggs <= 1 { let _ = w.destroy(p, false) } else { let _ = w.set(p, w.with(state, "eggs", "${eggs - 1}"), 2) }
+    }
+    left
+}
