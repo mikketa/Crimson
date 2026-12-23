@@ -40,7 +40,7 @@ mkdir -p "$out/saves" "$out/sizes"
     || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
 if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
     echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
-    grep -o 'server: .*' "$out/world.log"
+    grep -oE '(generated|server): .*' "$out/world.log"
 else
     echo "the game reads the saved world differently:"
     { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12

@@ -86,6 +86,12 @@ fn dump_packed(mut b: std.bytes.Bytes, count: i32, biomes: bool) {
     for v in p.data { minecraft.parity.line(mut b, "palette_data", v) }
 }
 
+fn plains(c: minecraft.chunk.Chunk) -> minecraft.save.BiomeCells {
+    let cells: Vec<u32> = []
+    for _ in 0..c.height.to_u64() * 4 { cells.push(0) }
+    minecraft.save.BiomeCells { names: ["minecraft:plains"], cells: move cells }
+}
+
 fn dump_chunks(mut b: std.bytes.Bytes, root: str, seed: i64)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -93,7 +99,7 @@ fn dump_chunks(mut b: std.bytes.Bytes, root: str, seed: i64)
     let g = minecraft.generator.Generator.load(root, "minecraft:overworld", seed)?
     for n in 0..6u64 {
         let c = g.fill(CHUNK_X[n], CHUNK_Z[n])
-        if minecraft.save.chunk_tag(c, g.states, minecraft.save.biome_cells(c)) is .Compound(t) {
+        if minecraft.save.chunk_tag(c, g.states, plains(c)) is .Compound(t) {
             minecraft.parity.line(mut b, "chunk_fields", t.entries.len())
             let names: Vec<str> = []
             for e in t.entries { names.push(e.name.clone()) }
@@ -121,12 +127,14 @@ fn top(c: minecraft.chunk.Chunk, x: i32, z: i32, fluids: bool) -> u64 {
     let found = c.min_y
     for y in c.min_y..c.min_y + c.height {
         let s = c.get(x, y, z)
-        if s.is_solid() || (fluids && s.is_fluid()) { found = y + 1 }
+        if s.blocks_motion() || (fluids && s.is_fluid()) { found = y + 1 }
     }
     found.to_i64().to_u64()
 }
 
-fn print_chunk(mut b: std.bytes.Bytes, c: minecraft.chunk.Chunk, states: minecraft.block.States) {
+fn print_chunk(mut b: std.bytes.Bytes, column: minecraft.terrain.Column, t: minecraft.terrain.Terrain) {
+    let c: view minecraft.chunk.Chunk = column.chunk
+    let states: view minecraft.block.States = t.generator.states
     let hashes: Vec<u64> = []
     for name in states.names { hashes.push(text_hash(name)) }
     let updates: Vec<u64> = []
@@ -141,19 +149,17 @@ fn print_chunk(mut b: std.bytes.Bytes, c: minecraft.chunk.Chunk, states: minecra
             minecraft.parity.line(mut b, "saved_world_surface_wg", c.world_surface[i].to_i64().to_u64())
             minecraft.parity.line(mut b, "saved_ocean_floor", top(c, x, z, false))
             minecraft.parity.line(mut b, "saved_motion_blocking", top(c, x, z, true))
-            for down in 1..=c.height {
-                let y = c.min_y + c.height - down
-                if !c.fluid_updates.contains(c.index(x, y, z)) { continue }
-                let s = ((y - c.min_y) / 16).to_u64()
-                updates[s] = minecraft.parity.mix(updates[s], ((z * 256) + ((y & 15) * 16) + x).to_u64())
-            }
         }
     }
+    for i in c.fluid_order {
+        let y = i % c.height.to_u64()
+        let place = i / c.height.to_u64()
+        updates[y / 16] = minecraft.parity.mix(updates[y / 16], (place / 16) * 256 + (y % 16) * 16 + place % 16)
+    }
     for u in updates { minecraft.parity.line(mut b, "saved_fluid_updates", u) }
-    let biomes = minecraft.save.biome_cells(c)
     let hash: u64 = 0
-    for i in 0..biomes.cells.len() {
-        hash = minecraft.parity.mix(hash, text_hash(biomes.names[biomes.cells[i].to_u64()]))
+    for i in 0..column.biomes.len() {
+        hash = minecraft.parity.mix(hash, text_hash(t.biomes.list[column.biomes[i].to_u64()].name))
         if i % 64 == 63 {
             minecraft.parity.line(mut b, "saved_biomes", hash)
             hash = 0
@@ -189,11 +195,11 @@ pub fn run(args: Vec<str>)
 {
     let seed = minecraft.slice.option(args, 1, 0)?
     let radius = minecraft.slice.option(args, 2, 0)?.to_i32()
-    let g = minecraft.generator.Generator.load(args[0], "minecraft:overworld", seed)?
+    let t = minecraft.terrain.Terrain.load(args[0], "minecraft:overworld", seed)?
     let b = std.bytes.Bytes.new()
     minecraft.parity.line(mut b, "saved_seed", seed.to_u64())
     for z in -radius..radius + 1 {
-        for x in -radius..radius + 1 { print_chunk(mut b, g.fill(x, z), g.states) }
+        for x in -radius..radius + 1 { print_chunk(mut b, t.generate(x, z), t) }
     }
     write_sizes(args[3])?
     std.sys.Stdio.write_out(b)?

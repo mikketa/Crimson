@@ -1,0 +1,46 @@
+// The whole "terrain" step of the Overworld: filling, surface, then carvers, on the real biome map.
+// Structures aren't ported: the ground isn't adapted around villages and other buildings yet.
+namespace minecraft.terrain
+
+pub struct Terrain {
+    generator: minecraft.generator.Generator
+    biomes: minecraft.biome.Biomes
+    carvers: minecraft.carver.Carvers
+    stored: Map<u64, Vec<u32>>
+}
+
+pub struct Column { chunk: minecraft.chunk.Chunk, biomes: Vec<u32> }
+
+pub fn Terrain.load(root: str, settings: str, seed: i64) -> Terrain
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let text = l.read("noise_settings", settings)?
+    let g = minecraft.generator.Generator.assemble(mut l, text)?
+    let biomes = minecraft.biome.Biomes.overworld(mut l, settings, seed)?
+    let carvers = minecraft.carver.Carvers.load(l, mut g.states, biomes.list, seed)?
+    let minecraft.density_json.Loader { graph, .. } = move l
+    g.graph = move graph
+    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, stored: Map.new() }
+}
+
+pub fn Terrain.generate(mut t: Terrain, chunk_x: i32, chunk_z: i32) -> Column {
+    let n = t.generator.noise_chunk(chunk_x, chunk_z)
+    n.context.biomes.chunks = std.mem.replace(mut t.stored, Map.new())
+    let chunk = t.generator.fill_from(mut n)
+    t.generator.build_surface(mut n, t.biomes, mut chunk)
+    t.carvers.carve(t.generator, mut n, t.biomes, mut chunk) { at, mut own, x, y, z, under =>
+        t.generator.top_material(mut own, t.biomes, at, x, y, z, under)
+    }
+    let cells: Vec<u32> = []
+    for y in chunk.min_y >> 2..(chunk.min_y + chunk.height) >> 2 {
+        for z in 0..4i32 {
+            for x in 0..4i32 {
+                cells.push(t.biomes.at_quart(t.generator.graph, mut n.context, chunk_x * 4 + x, y, chunk_z * 4 + z).to_u32())
+            }
+        }
+    }
+    t.stored = std.mem.replace(mut n.context.biomes.chunks, Map.new())
+    Column { chunk: move chunk, biomes: move cells }
+}

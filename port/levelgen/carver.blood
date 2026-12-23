@@ -467,7 +467,6 @@ pub fn Carvers.carve(
     top_material: (minecraft.chunk.Chunk, mut minecraft.density.Context, i32, i32, i32, bool) -> Option<minecraft.block.State>,
 ) {
     let w = minecraft.provider.World { min_y: g.min_y, height: g.height, sea_level: g.sea.level }
-    let free = minecraft.density.Context.new(false)
-    let mask = c.mask(w, chunk.x, chunk.z, { x, z => biomes.sample_quart(g.graph, mut free, x * 4, 0, z * 4) })
+    let mask = c.mask(w, chunk.x, chunk.z, { x, z => biomes.sample_quart(g.graph, mut n.context, x * 4, 0, z * 4) })
     c.apply(g, mut n, mask, mut chunk, top_material)
 }

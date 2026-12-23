@@ -1,4 +1,5 @@
 // A chunk under generation: its blocks, the two heightmaps that world generation maintains and the fluids that must flow later.
+// `fluid_order` keeps every request in order, repeats included, because the game saves them that way.
 // Blocks are stored column by column, like minecraft.volume. Heightmaps hold the y above the highest matching block.
 namespace minecraft.chunk
 
@@ -11,6 +12,7 @@ pub struct Chunk {
     ocean_floor: Vec<i32>
     world_surface: Vec<i32>
     fluid_updates: Set<u64>
+    fluid_order: Vec<u64>
 }
 
 pub fn Chunk.new(x: i32, z: i32, min_y: i32, height: i32) -> Chunk {
@@ -25,6 +27,7 @@ pub fn Chunk.new(x: i32, z: i32, min_y: i32, height: i32) -> Chunk {
     Chunk {
         x: x, z: z, min_y: min_y, height: height, blocks: move blocks
         ocean_floor: move ocean_floor, world_surface: move world_surface, fluid_updates: Set.new()
+        fluid_order: []
     }
 }
 
@@ -59,5 +62,7 @@ pub fn Chunk.set(mut c: Chunk, x: i32, y: i32, z: i32, state: minecraft.block.St
 }
 
 pub fn Chunk.update_fluid_later(mut c: Chunk, x: i32, y: i32, z: i32) {
-    let _ = c.fluid_updates.insert(c.index(x, y, z))
+    let i = c.index(x, y, z)
+    c.fluid_order.push(i)
+    let _ = c.fluid_updates.insert(i)
 }
