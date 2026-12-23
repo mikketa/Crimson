@@ -60,6 +60,7 @@ Run it after a change to world generation, light or saves. It takes about 20 min
 
 > [!TIP]
 > `MC_JAR` and `MC_LIBS` are in the `versions/26.3` and `libraries` folders of your Minecraft installation.
+> Sounds are compared too when `MC_ASSETS` is the `assets` folder of that installation, and `MC_ASSETS_INDEX` the number of its index, 34 by default. No sound is played.
 
 ## Walking in the world
 
@@ -168,6 +169,12 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/clouds`](port/client/clouds.blood) | Fancy clouds: place, color, visible faces | Flat clouds |
 | [`client/hud`](port/client/hud.blood) | Place of the crosshair and the hotbar, wheel, line of worn items | Hearts, experience, attack indicator, 3D crosshair of `F3` |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
+| [`client/sound`](port/client/sound/sound.blood) | All that a player hears, in one call per tick, from the assets that the launcher downloaded | Records, note blocks, bells, buckets and tools, creatures, menus, subtitles |
+| [`client/sound/vorbis`](port/client/sound/vorbis.blood) | Ogg Vorbis, with the same samples as the JOrbis of the game | |
+| [`client/sound/engine`](port/client/sound/engine.blood) | [`sounds.json`](port/client/sound/library.blood), weighted choices, volumes, pitches, distances, channels, delays, loops, fades | Sounds of resource packs |
+| [`client/sound/music`](port/client/sound/music.blood) | Music and its delays, [what each biome sounds like](port/client/sound/places.blood), [loops, moods and water](port/client/sound/ambience.blood) | |
+| [`client/sound/events`](port/client/sound/events.blood) | [Sounds of every block](port/client/sound/blocks.blood), doors, levers and other changes, [steps, falls, swimming](port/client/sound/steps.blood), [fire, lava, water, rain, plants](port/client/sound/nature.blood) | Creaking hearts, dripping dripstone |
+| [`client/sound/mixer`](port/client/sound/mixer.blood) | Stereo mix like OpenAL Soft: direction, distance, pitch, fades | HRTF, the exact curve of its limiter above full scale |
 | [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, crosshair and hotbar, offline mode for developers | Account, menus, sounds, saves, the hand, particles, moving entities, other block entities |
 
 ## Blocks that don't react yet
