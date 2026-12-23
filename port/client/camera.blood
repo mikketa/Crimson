@@ -25,6 +25,7 @@ pub struct Camera {
     left: minecraft.matrix.Vector
     medium: Medium
     fov: f32
+    hud_fov: f32
     far: f32
     view: minecraft.matrix4.Matrix4
     projection: minecraft.matrix4.Matrix4
@@ -40,7 +41,7 @@ pub struct Camera {
 pub fn Camera.new(states: minecraft.block.States) -> Camera {
     Camera {
         at: minecraft.phys.ZERO, yaw: 0.0, pitch: 0.0, rotation: minecraft.matrix4.turn(PI, 0.0), forward: minecraft.matrix.vector(0.0, 0.0, -1.0)
-        up: minecraft.matrix.vector(0.0, 1.0, 0.0), left: minecraft.matrix.vector(-1.0, 0.0, 0.0), medium: .Air, fov: 0.0, far: 0.0
+        up: minecraft.matrix.vector(0.0, 1.0, 0.0), left: minecraft.matrix.vector(-1.0, 0.0, 0.0), medium: .Air, fov: 0.0, hud_fov: 0.0, far: 0.0
         view: minecraft.matrix4.IDENTITY, projection: minecraft.matrix4.IDENTITY, culling: minecraft.matrix4.IDENTITY
         eyes: 0.0, old_eyes: 0.0, zoom: 0.0, old_zoom: 0.0, ready: false, snow: states.intern("powder_snow")
     }
@@ -103,11 +104,19 @@ pub fn Camera.update<L: minecraft.collision.Level>(
     let ratio = width.to_f32() / height.to_f32()
     c.medium = c.surrounded(level, rules, s.fov, aspect)
     c.fov = s.fov.to_f32() * minecraft.mth.lerp(partial, c.old_zoom, c.zoom)
-    if c.ready && c.medium is .Water | .Lava { c.fov = c.fov * minecraft.mth.lerp(1.0, 1.0, 0.85714287) }
+    c.hud_fov = 70.0
+    if c.ready && c.medium is .Water | .Lava {
+        c.fov = c.fov * minecraft.mth.lerp(1.0, 1.0, 0.85714287)
+        c.hud_fov = c.hud_fov * minecraft.mth.lerp(1.0, 1.0, 0.85714287)
+    }
     c.view = c.rotation.conjugate().matrix()
     c.culling = minecraft.matrix4.perspective(minecraft.mth.max(c.fov, s.fov.to_f32()) * RADIAN, ratio, NEAR, c.far)
     c.projection = minecraft.matrix4.perspective(c.fov * RADIAN, ratio, c.far, NEAR)
     c.ready = true
+}
+
+pub fn Camera.hud(c: Camera, width: u32, height: u32) -> minecraft.matrix4.Matrix4 {
+    minecraft.matrix4.perspective(c.hud_fov * RADIAN, width.to_f32() / height.to_f32(), c.far, NEAR)
 }
 
 pub fn Camera.swaying(c: Camera, p: minecraft.player.Player, partial: f32) -> minecraft.matrix4.Matrix4 {

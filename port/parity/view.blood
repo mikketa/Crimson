@@ -122,6 +122,7 @@ fn walk(mut b: std.bytes.Bytes, mut stage: Stage, seed: i64)
             }
             sight = minecraft.parity.mix(sight, medium)
             sight = all(all(all(sight, c.view.m), c.projection.m), c.swaying(p, partial).m)
+            sight = all(sight, c.hud(width, height).m)
             let frustum = minecraft.sections.Frustum.new(c.culling, c.view, c.at)
             for plane in frustum.planes { sight = all(sight, plane) }
             sight = mix(all(sight, frustum.forward), minecraft.fog.water_vision(p))

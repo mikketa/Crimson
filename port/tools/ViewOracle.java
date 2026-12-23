@@ -331,6 +331,9 @@ public class ViewOracle {
                 bob.invoke(client.gameRenderer, state, stack);
                 sight = all(all(sight, floats(state.viewRotationMatrix)), floats(state.projectionMatrix));
                 sight = all(sight, floats(new Matrix4f(state.projectionMatrix).mul(stack.last().pose())));
+                Projection hud = new Projection();
+                hud.setupPerspective(0.05F, state.depthFar, state.hudFov, client.getWindow().getWidth(), client.getWindow().getHeight());
+                sight = all(sight, floats(hud.getMatrix(new Matrix4f())));
                 Vector4f[] planes = (Vector4f[]) PlayerOracle.get(PlayerOracle.get(state.cullFrustum, "intersection"), "planes");
                 for (Vector4f plane : planes) sight = all(sight, plane.x, plane.y, plane.z, plane.w);
                 Vector4f forward = (Vector4f) PlayerOracle.get(state.cullFrustum, "viewVector");
