@@ -161,14 +161,25 @@ fn print_chunk(mut b: std.bytes.Bytes, c: minecraft.chunk.Chunk, states: minecra
     }
 }
 
-fn write_oversized(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn noise(mut r: minecraft.random.RandomSource, longs: u64) -> std.bytes.Bytes {
+    let values: Vec<u64> = []
+    for _ in 0..longs { values.push(r.next_long().to_u64()) }
+    minecraft.nbt.write(single("noise", .LongArray(move values)))
+}
+
+fn write_sizes(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let r = minecraft.parity.source(false, 1)
-    let noise: Vec<u64> = []
-    for _ in 0..150000u64 { noise.push(r.next_long().to_u64()) }
     let file = minecraft.region.Region.new(folder, -1, 0)
     file.put(-1, 5, minecraft.nbt.write(single("small", .Int(5))), 1)?
-    file.put(-32, 31, minecraft.nbt.write(single("noise", .LongArray(move noise))), 2)?
+    file.put(-32, 31, noise(mut r, 150000), 2)?
+    file.put(-31, 31, noise(mut r, 130800), 2)?
+    file.put(-30, 31, noise(mut r, 130400), 2)?
     file.put(-2, 0, minecraft.nbt.write(single("small", .Int(6))), 3)?
+    for i in 0..128i32 {
+        let bytes: Vec<u8> = []
+        for _ in 0..4000 + i { bytes.push(r.next_int().to_u8()) }
+        file.put(-32 + (i & 31), 10 + (i >> 5), minecraft.nbt.write(single("bytes", .ByteArray(move bytes))), 4)?
+    }
     file.save()?
 }
 
@@ -184,6 +195,6 @@ pub fn run(args: Vec<str>)
     for z in -radius..radius + 1 {
         for x in -radius..radius + 1 { print_chunk(mut b, g.fill(x, z), g.states) }
     }
-    write_oversized(args[3])?
+    write_sizes(args[3])?
     std.sys.Stdio.write_out(b)?
 }

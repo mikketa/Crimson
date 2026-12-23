@@ -1,12 +1,14 @@
 // The game's side of parity/world.blood. dump() joins the output of Oracle; main() checks a folder saved by `crimson world`:
 // the world list, the level loader and the region and chunk readers must accept it, then a server without network opens it.
-// Arguments: the world folder, its radius in chunks, the folder of the oversized region, the output file. The world folder is modified.
+// Arguments: the world folder, its radius in chunks, the folder of the region with chunks of many sizes, the output file. The world folder is modified.
 import com.mojang.serialization.*;
 import java.io.*;
 import java.net.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.Inflater;
 import net.minecraft.*;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.*;
@@ -166,15 +168,50 @@ public class WorldOracle {
         return new RegionFileStorage(new RegionStorageInfo("crimson", Level.OVERWORLD, "chunk"), folder, false);
     }
 
-    static void oversized(Path folder) throws IOException {
+    static void streams(Path folder, int expected) throws Exception {
+        int found = 0;
+        for (Path file : Files.list(folder).filter(p -> p.toString().endsWith(".mca")).toList()) {
+            ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(file));
+            same(0, b.capacity() % 4096, "size of " + file);
+            for (int i = 0; i < 1024; i++) {
+                int offset = b.getInt(i * 4);
+                same(offset == 0, b.getInt(4096 + i * 4) == 0, "timestamp " + i + " of " + file);
+                if (offset == 0) continue;
+                found++;
+                int start = (offset >>> 8) * 4096;
+                int length = b.getInt(start);
+                same((length + 4 + 4095) / 4096, offset & 255, "sectors of chunk " + i + " of " + file);
+                if (b.get(start + 4) != 2) continue;
+                Inflater inflater = new Inflater();
+                inflater.setInput(b.array(), start + 5, length - 1);
+                byte[] buffer = new byte[65536];
+                while (!inflater.finished() && !inflater.needsInput()) inflater.inflate(buffer);
+                check(inflater.finished() && inflater.getRemaining() == 0, "stream length of chunk " + i + " of " + file);
+                inflater.end();
+            }
+        }
+        same(expected, found, "chunks in " + folder);
+    }
+
+    static void sizes(Path folder) throws Exception {
+        streams(folder, 133);
         try (RegionFileStorage storage = regions(folder)) {
             RandomSource r = Oracle.source(false, 1);
-            long[] noise = new long[150000];
-            for (int i = 0; i < noise.length; i++) noise[i] = r.nextLong();
-            same(single("small", IntTag.valueOf(5)), storage.read(new ChunkPos(-1, 5)), "chunk before the oversized one");
-            same(single("noise", new LongArrayTag(noise)), storage.read(new ChunkPos(-32, 31)), "oversized chunk");
-            same(single("small", IntTag.valueOf(6)), storage.read(new ChunkPos(-2, 0)), "chunk after the oversized one");
-            check(Files.exists(folder.resolve("c.-32.31.mcc")), "the oversized chunk has no file of its own");
+            same(single("small", IntTag.valueOf(5)), storage.read(new ChunkPos(-1, 5)), "first small chunk");
+            int[] longs = {150000, 130800, 130400};
+            for (int n = 0; n < longs.length; n++) {
+                long[] noise = new long[longs[n]];
+                for (int i = 0; i < noise.length; i++) noise[i] = r.nextLong();
+                ChunkPos pos = new ChunkPos(-32 + n, 31);
+                check(single("noise", new LongArrayTag(noise)).equals(storage.read(pos)), "large chunk " + pos);
+                same(n < 2, Files.exists(folder.resolve("c." + pos.x() + "." + pos.z() + ".mcc")), "own file of the large chunk " + pos);
+            }
+            same(single("small", IntTag.valueOf(6)), storage.read(new ChunkPos(-2, 0)), "second small chunk");
+            for (int i = 0; i < 128; i++) {
+                byte[] bytes = new byte[4000 + i];
+                for (int k = 0; k < bytes.length; k++) bytes[k] = (byte) r.nextInt();
+                check(single("bytes", new ByteArrayTag(bytes)).equals(storage.read(new ChunkPos(-32 + (i & 31), 10 + (i >> 5)))), "chunk of " + bytes.length + " bytes");
+            }
         }
     }
 
@@ -307,7 +344,7 @@ public class WorldOracle {
     static void verify(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        oversized(Path.of(args[2]));
+        sizes(Path.of(args[2]));
         Path world = Path.of(args[0]).toAbsolutePath();
         int radius = Integer.parseInt(args[1]);
         String name = world.getFileName().toString();
@@ -319,6 +356,7 @@ public class WorldOracle {
         levelData(access, stem);
         Map<ChunkPos, ProtoChunk> saved = new LinkedHashMap<>();
         Path folder = access.getDimensionPath(Level.OVERWORLD).resolve("region");
+        streams(folder, (radius * 2 + 1) * (radius * 2 + 1));
         try (RegionFileStorage storage = regions(folder)) {
             for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
                 ProtoChunk c = chunk(stem.registries().compositeAccess(), storage, new ChunkPos(x, z));

@@ -33,10 +33,10 @@ else
     exit 1
 fi
 
-mkdir -p "$out/saves" "$out/oversized"
+mkdir -p "$out/saves" "$out/sizes"
 "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
-"$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/oversized" > "$out/world_blood.txt"
-(cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" oversized world_java.txt > world.log 2>&1) \
+"$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/sizes" > "$out/world_blood.txt"
+(cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
     || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
 if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
     echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
