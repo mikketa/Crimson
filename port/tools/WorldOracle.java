@@ -1,5 +1,6 @@
-// The game's side of parity/world.blood. dump() joins the output of Oracle; main() checks a folder saved by `crimson world`:
+// The game's side of parity/world.blood. dump() joins the output of Oracle; main() checks a folder saved by `crimson world --bare`:
 // the world list, the level loader and the region and chunk readers must accept it, then a server without network opens it.
+// While it stops, the game lets other threads run the server's tasks, and now and then loses count of them and never stops: Server queues them instead.
 // Arguments: the world folder, its radius in chunks, the folder of the region with chunks of many sizes, the output file. The world folder is modified.
 // With "far" first: worlds written with radius 0, each followed by its preset and a folder of `crimson parity-far`, to compare with real servers
 // that don't place structures, so that no chunk is skipped.
@@ -502,6 +503,8 @@ public class WorldOracle {
             super(thread, access, packs, stem, Optional.empty(), Proxy.NO_PROXY, DataFixers.getDataFixer(), new Services(null, null, null, null, null),
                 LoggingLevelLoadListener.forDedicatedServer(), false, new NotificationManager());
         }
+
+        @Override public boolean scheduleExecutables() { return !isSameThread() || runningTask(); }
 
         @Override protected boolean initServer() {
             setPlayerList(new PlayerList(this, registries(), playerDataStorage, new EmptyNotificationService()) {});

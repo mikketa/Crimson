@@ -46,7 +46,17 @@ compare() {
 
 values() { compare values numbers ground structures; }
 
-decorated() { compare decorated features more_features; }
+whole() {
+    "$out/crimson" world "$out/data" "$1" "$out/saves/whole$1" 4 > /dev/null
+    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WholeOracle "saves/whole$1" 4 > "whole$1.log" 2>&1) \
+        || { grep -v WARNING "$out/whole$1.log" | tail -30; exit 1; }
+    grep -oE 'whole: .*' "$out/whole$1.log"
+}
+
+decorated() {
+    compare decorated features more_features
+    whole 25
+}
 
 world() {
     "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius" --bare
@@ -62,6 +72,7 @@ world() {
         exit 1
     fi
     MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"
+    whole 23
 }
 
 far() {
