@@ -193,6 +193,7 @@ class PlayOracle {
         long experience = 0;
         for (Entity e : added()) {
             if (e instanceof ItemEntity item) {
+                if (item.getItem().isEmpty()) continue;
                 hash = stack(hash, item.getItem());
                 hash = mix(mix(mix(hash, Double.doubleToRawLongBits(e.getX())), Double.doubleToRawLongBits(e.getY())), Double.doubleToRawLongBits(e.getZ()));
             } else if (e instanceof FallingBlockEntity falling) {

@@ -306,7 +306,9 @@ fn Stage.scene(mut t: Stage, center: minecraft.pos.Pos, own: u64, radius: i32) {
 }
 
 fn Stage.lacks(mut t: Stage) {
-    for name in std.mem.replace(mut t.g.world.gaps, []) { t.say("missing_$name", 1) }
+    for name in std.mem.replace(mut t.g.world.gaps, []) {
+        if !name.starts_with("contents of ") { t.say("missing_$name", 1) }
+    }
 }
 
 fn Stage.place(mut t: Stage) {
