@@ -718,7 +718,7 @@ pub fn World.place(mut w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze)
     let family = w.family(block)
     if (family == "command_block" || family == "structure_block" || family == "jigsaw" || name.starts_with("test_")) && !gaze.operator { return false }
     let state = w.choose(block, name, s) ?? return false
-    if family == "door" || family == "double_plant" || family == "tall_grass" || family == "small_dripleaf" {
+    if family == "door" || (family == "double_plant" && name != "pitcher_plant") || family == "tall_grass" || family == "small_dripleaf" {
         let above = s.at.above()
         let _ = w.set(above, if w.is_water(w.fluid(above)) { minecraft.block.WATER } else { minecraft.block.AIR }, 27)
     }

@@ -84,8 +84,6 @@ pub fn Ticks.take(mut t: Ticks) -> Option<Due> {
     .Some(t.running[t.next - 1])
 }
 
-pub fn Ticks.count(t: Ticks) -> u64 { t.waiting.len() }
-
 test "ticks run by time, rank and order, and only once by place" {
     let t = Ticks.new()
     let p = minecraft.pos.at(1, 2, 3)
@@ -101,5 +99,5 @@ test "ticks run by time, rank and order, and only once by place" {
     assert t.take() is .Some(first) && first.order == 2
     assert t.is_waiting(p, 7) == false && t.runs_now(p, 7)
     assert t.take() is .Some(second) && second.order == 0
-    assert t.count() == 0
+    assert t.take().is_none() && !t.is_waiting(p, 7)
 }
