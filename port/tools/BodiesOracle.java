@@ -192,7 +192,7 @@ public class BodiesOracle extends AliveOracle {
     static void step() throws Exception {
         seed();
         hour(clock + 1);
-        turn();
+        beat();
         for (int x = -2; x <= 1; x++) for (int z = -2; z <= 1; z++) level.tickChunk(level.getChunk(x, z), 0);
         ticking.forEach(e -> { if (e != stand && !e.isRemoved()) level.tickNonPassenger(e); });
         light.runLightUpdates();

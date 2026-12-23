@@ -267,11 +267,15 @@ class PlayOracle {
     }
 
     static void turn() {
+        beat();
+        light.runLightUpdates();
+    }
+
+    static void beat() {
         time++;
         ((ServerLevelData) level.getLevelData()).setGameTime(time);
         ((LevelTicks<Block>) level.getBlockTicks()).tick(time, 65536, tickBlock);
         ((LevelTicks<Fluid>) level.getFluidTicks()).tick(time, 65536, tickFluid);
-        light.runLightUpdates();
     }
 
     static BlockPos somewhere() { return ARENA.offset(random.nextInt(4) - 2, 0, random.nextInt(4) - 2); }
