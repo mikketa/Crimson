@@ -1,8 +1,9 @@
 // The world around someone who walks: chunks are decorated once, in an order that depends on where they are and never on the path that led to them.
 // A chunk writes at most one chunk away, so two chunks compete only when they are at most two apart. Every chunk has one of nine ranks, from its
 // position modulo 3, and waits for the chunks of lower rank around it. Two chunks that compete never share a rank, so the world is the same whatever
-// comes first. A feature may read further than it writes: there it finds air, as in the game when nothing further is generated yet. The game has no such rule: its threads decide, and two servers can differ where trees compete. RANKS is the arrangement of
-// a search that reaches the least far: a chunk never waits for one more than 7 away.
+// comes first. The game has no such rule: its threads decide, and two servers can differ where trees compete.
+// A feature may read further than it writes: there it finds air, as in the game when nothing further is generated yet.
+// RANKS is the arrangement of a search that reaches the least far: a chunk never waits for one more than 7 away.
 // A chunk is final when its eight neighbors are decorated too. Nothing is ever made twice: chunks out of use are packed, with the blocks they got
 // from their neighbors and their block entities, and structures keep the height they were given.
 // `needs` lists the terrain to generate elsewhere and give to `receive`. `step` decorates one more chunk that (x, z) waits for, if any is left,

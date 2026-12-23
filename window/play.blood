@@ -1,8 +1,9 @@
 // The game loop: 20 ticks per second, then a frame between two ticks, in the order of Minecraft.runTick.
 // Keys are the game's defaults: W, A, S and D, Space, left Shift, left Control, 1 to 9 and the wheel for the bar, F3 for the details and F11 for the full screen.
 // Escape gives the mouse back, a click takes it again. Closing the window ends the game.
-// The game starts on the first dry ground around the origin, or where --at says, and the player waits, frozen, until the chunks around it exist. `--shot` is the same loop without a window: it waits for the whole view,
-// walks, then keeps one picture, always the same for the same arguments.
+// The game starts on the first dry ground around the origin, or where --at says, and the player waits, frozen, until the chunks around it exist.
+// `--shot` is the same loop without a window: it waits for the whole view, walks, then keeps one picture, always the same for the same arguments.
+// That is why it ignores the date, which wraps the chests of the window at Christmas.
 namespace window.play
 
 const SETTLING: i32 = 40

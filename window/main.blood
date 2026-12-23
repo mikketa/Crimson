@@ -3,7 +3,7 @@
 // `offline` plays alone in generated terrain without a Minecraft account: it is for developers, and refused by a released build (window/edition.blood).
 namespace window
 
-const USAGE: str = "usage:\n  crimson-window offline ASSETS DATA SHADERS [--seed N] [--dimension NAME] [--preset NAME] [--chunks N] [--time TICKS] [--fly]\n    [--at X,Y,Z] [--look YAW,PITCH] [--size WIDTH,HEIGHT] [--details] [--shot FILE.bmp [--walk TICKS] [--fade SHARE]]\n"
+const USAGE: str = "usage:\n  crimson-window offline ASSETS DATA SHADERS [--seed N] [--dimension NAME] [--preset NAME] [--chunks N] [--time TICKS] [--fly] [--bare]\n    [--at X,Y,Z] [--look YAW,PITCH] [--size WIDTH,HEIGHT] [--details] [--shot FILE.bmp [--walk TICKS] [--fade SHARE]]\n"
 const REFUSED: str = "The offline mode is for developers: a released build needs a Minecraft account, and signing in isn't ported yet.\n"
 
 pub struct Refused {}

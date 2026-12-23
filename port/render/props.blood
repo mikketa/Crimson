@@ -1,6 +1,7 @@
 // Chests and bells, which block models leave out: port of ChestRenderer, BellRenderer and their models, closed and still.
 // A vertex has the 7 numbers of minecraft.mesh, with three signed bytes of a normal instead of a color. `Sheet` puts all their textures in one image.
-// The two halves of a large chest share the best light of both. `christmas` wraps wooden chests, as the game does from the 24th to the 26th of December. Lids that open and bells that ring aren't ported.
+// The two halves of a large chest share the best light of both. `christmas` wraps wooden chests, as the game does
+// from the 24th to the 26th of December. Lids that open and bells that ring aren't ported.
 namespace minecraft.props
 
 const WOODS: [str; 6] = ["normal", "trapped", "copper", "copper_exposed", "copper_weathered", "copper_oxidized"]

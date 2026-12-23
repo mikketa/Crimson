@@ -1,7 +1,8 @@
 // Draws a frame like LevelRenderer: the sky, then the solid and cutout layers from near to far, then chests and bells, then the translucent layer from far to near.
 // Sections live on the card in the slots of minecraft.sections.Grid. The quads of a translucent layer are sorted again when the camera sees them
 // from another side: close sections at once, the others a few per frame. Depth is reversed and starts at 0.
-// The clouds come last, then the crosshair, the bar and the text. The sky isn't drawn from inside lava or powder snow. Weather, entities, particles and block entities other than chests and bells aren't ported.
+// The clouds come last, then the crosshair, the bar and the text. The sky isn't drawn from inside lava or powder snow.
+// Weather, entities, particles and block entities other than chests and bells aren't ported.
 namespace window.scene
 
 const QUADS: u32 = 65536
