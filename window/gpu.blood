@@ -110,10 +110,10 @@ pub fn Gpu.pipeline(g: Gpu, folder: str, vertex: str, fragment: str, look: Look)
     pipeline
 }
 
-pub fn Gpu.sampler(g: Gpu, linear: bool, repeats: bool) -> u64 needs { window.sdl.Sdl } {
+pub fn Gpu.sampler(g: Gpu, linear: bool, repeats: bool, shrinks: bool = true) -> u64 needs { window.sdl.Sdl } {
     let filter: u32 = if linear { 1 } else { 0 }
     let edge: u32 = if repeats { 0 } else { 2 }
-    window.sdl.Sdl.sampler(g.device, [filter, filter, filter, edge, edge, edge, 0, 0, 0, 0, 1000.0f32.to_bits(), 0, 0])
+    window.sdl.Sdl.sampler(g.device, [filter, filter, filter, edge, edge, edge, 0, 0, 0, 0, (if shrinks { 1000.0f32 } else { 0.0 }).to_bits(), 0, 0])
 }
 
 pub fn Gpu.texture(g: Gpu, width: u32, height: u32, levels: u32, drawn: bool = false) -> u64 needs { window.sdl.Sdl } {
@@ -164,8 +164,8 @@ pub fn Gpu.drop(g: Gpu, buffer: u64) needs { window.sdl.Sdl } {
     if buffer != 0 { window.sdl.Sdl.drop_buffer(g.device, buffer) }
 }
 
-pub fn begin(commands: u64, t: Target, color: [f32; 3]) -> u64 needs { window.sdl.Sdl } {
-    let colors = [t.color, 0, reals(color[0], color[1]), reals(color[2], 0.0), 1, 0, 0, 0]
+pub fn begin(commands: u64, t: Target, color: [f32; 3], over: bool = false) -> u64 needs { window.sdl.Sdl } {
+    let colors = [t.color, 0, reals(color[0], color[1]), reals(color[2], 0.0), if over { 0 } else { 1 }, 0, 0, 0]
     window.sdl.Sdl.draw(commands, colors, 1, [t.depth, two(0, 1), two(1, 2), 1])
 }
 

@@ -26,7 +26,7 @@ pub enum News {
     Rested { jobs: u64 },
 }
 
-pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe }
+pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items }
 
 struct Slot { column: minecraft.terrain.Column, lit: bool }
 
@@ -161,7 +161,13 @@ fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> minecraft.crowd.Cro
     for found in level.slots[slot].entities {
         let e = found.clone()
         e.put("OnGround", .Byte(1))
-        out.add(crew.wardrobe, e, false, { x, y, z => b.light.sky_light(x, y, z) << 20 | b.light.block_light(x, y, z) << 4 }) { x, y, z =>
+        if minecraft.mobs.word(e, "id", "") == "chest_minecart" {
+            let p = minecraft.mobs.position(e)
+            let c: view minecraft.chunk.Chunk = level.slots[slot].chunk
+            let under = c.blocks[c.index(minecraft.mth.floor(p[0]) & 15, minecraft.mth.floor(p[1]), minecraft.mth.floor(p[2]) & 15)]
+            if states.name(under) == "minecraft:rail" { e.put("rail", minecraft.nbt.Tag.text(states.get(under, "shape") ?? "")) }
+        }
+        out.add(crew.wardrobe, crew.items, e, false, { x, y, z => b.light.sky_light(x, y, z) << 20 | b.light.block_light(x, y, z) << 4 }) { x, y, z =>
             let c: view minecraft.chunk.Chunk = b.slots[b.places.lookup(key(x >> 4, z >> 4)) ?? return false].column.chunk
             y >= c.min_y && y < c.min_y + c.height && states.full_collision(c.blocks[c.index(x & 15, y, z & 15)])
         }

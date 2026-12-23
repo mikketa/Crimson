@@ -37,6 +37,7 @@ struct Stage {
     frames: u64
     rate: u64
     second: i64
+    bar: Vec<str>
 }
 
 fn Input.press(mut i: Input, code: u32, down: bool, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
@@ -203,7 +204,7 @@ fn Stage.details(s: Stage) -> Vec<str> {
     ]
 }
 
-fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool, slot: i32) needs { window.sdl.Sdl } {
+fn Stage.draw(mut s: Stage, items: minecraft.item_models.Items, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool, slot: i32) needs { window.sdl.Sdl } {
     s.camera.update(s.world, s.rules, s.player, s.settings, partial, s.scene.target.width, s.scene.target.height)
     let lights: Option<[f32; 12]> = if s.lit { .None } else { .Some(s.lighting.values(mut s.probe, GAMMA)) }
     s.lit = true
@@ -220,13 +221,13 @@ fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, se
     let f = window.scene.Frame {
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
         at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
-        lines: if details { s.details() } else { [] }, slot: slot, nether: !has_sky(s.launch.dimension)
+        lines: if details { s.details() } else { [] }, slot: slot, bar: s.bar.clone(), nether: !has_sky(s.launch.dimension)
         chunks: s.settings.chunks, darkness: s.probe.environment.sky_darkness(s.clock), ambient: s.probe.environment.ambient
     }
-    s.scene.draw(commands, pass, f)
+    s.scene.draw(commands, pass, items, f)
 }
 
-fn Stage.live(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>)
+fn Stage.live(mut s: Stage, items: minecraft.item_models.Items, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>)
     needs { std.sys.Clock, window.sdl.Sdl }
 {
     let g = s.scene.gpu
@@ -257,7 +258,7 @@ fn Stage.live(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers
             s.frames = 0
             s.second = now
         }
-        s.draw(commands, pass, timer.partial, now, .None, input.details, input.slot)
+        s.draw(items, commands, pass, timer.partial, now, .None, input.details, input.slot)
         let visible = g.show(commands, s.scene.target)
         let _ = window.sdl.Sdl.submit(commands)
         if !visible { std.sys.Clock.sleep(std.time.millis(20)) }
@@ -277,7 +278,7 @@ fn Stage.fill(mut s: Stage, news: std.sync.Channel<window.builder.News>) needs {
     while s.expected != .Some(s.received) { s.step(news) }
 }
 
-fn Stage.shoot(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>) -> Vec<u32>
+fn Stage.shoot(mut s: Stage, items: minecraft.item_models.Items, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>) -> Vec<u32>
     needs { std.sys.Clock, window.sdl.Sdl, std.Unsafe }
 {
     let g = s.scene.gpu
@@ -294,7 +295,7 @@ fn Stage.shoot(mut s: Stage, news: std.sync.Channel<window.builder.News>, center
     s.fill(news)
     let commands = window.sdl.Sdl.commands(g.device)
     let pass = window.sdl.Sdl.copy(commands)
-    s.draw(commands, pass, 0.5, 0, .Some(s.launch.fade), s.launch.details, 0)
+    s.draw(items, commands, pass, 0.5, 0, .Some(s.launch.fade), s.launch.details, 0)
     let _ = window.sdl.Sdl.submit(commands)
     g.read(s.scene.target)
 }
@@ -309,7 +310,7 @@ fn is_christmas() -> bool needs { window.sdl.Sdl } {
 
 fn has_sky(id: str) -> bool { id != "minecraft:the_nether" }
 
-fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, coats: minecraft.png.Image, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
+fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, coats: minecraft.png.Image, goods: minecraft.png.Image, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
     needs { window.sdl.Sdl, std.sys.Fs }
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
@@ -320,15 +321,16 @@ fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.
     let at = l.at ?? minecraft.phys.ZERO
     let block = at.block()
     let center = window.builder.Center { x: block.x >> 4, z: block.z >> 4 }
-    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, coats, l.chunks, d.min_y, d.height)?
+    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, coats, goods, l.chunks, d.min_y, d.height)?
     scene.follow(minecraft.sections.place(center.x, block.y >> 4, center.z))
     let environment = minecraft.environment.Environment.load(l.data, d.id, names)?
     let clock = l.time
+    let bar = l.bar.clone()
     let settings = minecraft.camera.Settings { chunks: l.chunks }
     let s = Stage {
         launch: move l, settings: settings, rules: move rules, names: move names, world: window.world.World.new(d.min_y), scene: move scene, camera: camera
         probe: minecraft.environment.Probe.new(move environment), lighting: minecraft.fog.Lighting {}, flicker: minecraft.random.RandomSource.legacy(0)
-        player: minecraft.player.Player.new(at), center: center, spawned: false, tries: 0, lit: false, clock: clock, received: 0, expected: .None, frames: 0, rate: 0, second: 0
+        player: minecraft.player.Player.new(at), center: center, spawned: false, tries: 0, lit: false, clock: clock, received: 0, expected: .None, frames: 0, rate: 0, second: 0, bar: move bar
     }
     s.probe.ticks = clock
     s
@@ -356,13 +358,16 @@ pub fn run(move l: window.launch.Launch)
 {
     let d = minecraft.dimension.Dimension.read(l.data, l.preset, l.dimension)?
     let decorator = minecraft.decoration.Decorator.open(l.data, d, l.seed)?
-    let crew = window.builder.Crew { spawner: minecraft.spawn.Spawner.new(l.data, mut decorator.level)?, wardrobe: minecraft.mobs.Wardrobe.new() }
-    crew.wardrobe.read_hats(l.assets)
-    let coats = crew.wardrobe.sheet(l.assets)?
+    let spawner = minecraft.spawn.Spawner.new(l.data, mut decorator.level)?
+    let wardrobe = minecraft.mobs.Wardrobe.new()
+    wardrobe.read_hats(l.assets)
+    let coats = wardrobe.sheet(l.assets)?
     let explorer = minecraft.explorer.Explorer.new(move decorator, l.bare)
     let names: Vec<str> = []
     for biome in explorer.decorator.level.terrain.biomes.list { names.push(biome.name.clone()) }
     let mesher = minecraft.mesh.Mesher.load(l.assets, l.data, minecraft.block.States.new(), names)?
+    let (items, stock) = minecraft.item_models.Items.load(l.assets, mesher.atlas, minecraft.atlas.Atlas.new(l.assets, 0, "items")?)?
+    let crew = window.builder.Crew { spawner: move spawner, wardrobe: move wardrobe, items: move items }
     let sheet = minecraft.props.Sheet.load(l.assets)?
     let shop = minecraft.props.Shop.new(minecraft.block.States.new(), sheet.places)
     let g = window.gpu.Gpu.open(l.width, l.height, l.shot.is_some())?
@@ -375,7 +380,7 @@ pub fn run(move l: window.launch.Launch)
     let height = l.height.to_u64()
     let near_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
     let far_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
-    let s = Stage.new(move l, g, mesher, sheet, coats, move names, d)?
+    let s = Stage.new(move l, g, mesher, sheet, coats, stock.pixels(0), move names, d)?
     let explorers: std.sync.Channel<minecraft.explorer.Explorer> = std.sync.Channel.new(1)
     let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(2)
     let supply = window.builder.Supply { wanted: std.sync.Channel.unbounded(), columns: std.sync.Channel.unbounded() }
@@ -393,7 +398,7 @@ pub fn run(move l: window.launch.Launch)
         let away = fork { window.builder.generate(terrains, supply) }
         let first = fork { window.builder.mesh(mesher, shop, jobs, news) }
         let second = fork { window.builder.mesh(mesher, shop, jobs, news) }
-        if output.is_some() { pixels = s.shoot(news, centers) } else { s.live(news, centers) }
+        if output.is_some() { pixels = s.shoot(crew.items, news, centers) } else { s.live(crew.items, news, centers) }
         std.sync.Channel.close(centers)
         std.sync.Channel.close(supply.wanted)
         std.sync.Channel.close(supply.columns)

@@ -46,6 +46,11 @@ PROPS = (
     "#define Light0_Direction normalize(vec3(0.2, 1.0, -0.7))\n#define Light1_Direction normalize(vec3(-0.2, lower, 0.7))\n"
 )
 MOBS = PROPS.replace("#define Color vec4(1.0)\n", "layout(location = 4) in vec4 Color;\n")
+ICONS = (
+    MOBS.replace("vec3 corner; float lower; };", "vec3 corner; float unused; vec3 lamp; vec3 other; };")
+    .replace("normalize(vec3(0.2, 1.0, -0.7))", "lamp")
+    .replace("normalize(vec3(-0.2, lower, 0.7))", "other")
+)
 
 
 def paint(binding):
@@ -68,7 +73,9 @@ def build(jar, path, values, out, defines=()):
     text = re.sub(r"texelFetch\(CloudFaces, ([^)]+)\)\.r", r"face_byte(\1)", text).replace("uniform isamplerBuffer CloudFaces;", "")
     if values == FRAMES:
         text = re.sub(r"uniform sampler2D \w+;", "", text).replace("textureLod(", "texel(")
-    if PROPS in values or MOBS in values:
+    if path == "item.vsh":
+        text = text.replace("uniform sampler2D Sampler1;", "").replace("texelFetch(Sampler1, UV1, 0)", "vec4(1.0)")
+    if PROPS in values or MOBS in values or ICONS in values:
         text = re.sub(r"layout\(location = \d\) in \w+ \w+;", "", text)
     samplers = 0 if stage == "vert" else 2
     text = re.sub(r"uniform sampler2D", f"layout(set = {samplers}, binding = 0) uniform sampler2D", text)
@@ -100,5 +107,8 @@ with zipfile.ZipFile(jar_path) as client:
     for name, defines in [("mobs", ["PER_FACE_LIGHTING"]), ("culled", [])]:
         build(client, "entity.vsh", FRAME + MOBS, f"{folder}/{name}", ["NO_OVERLAY", *defines])
         build(client, "entity.fsh", plain, f"{folder}/{name}", ["NO_OVERLAY", "ALPHA_CUTOUT=0.1", *defines])
+    for name, values in [("items", MOBS), ("icons", ICONS)]:
+        build(client, "item.vsh", FRAME + values, f"{folder}/{name}")
+        build(client, "item.fsh", plain, f"{folder}/{name}", ["ALPHA_CUTOUT=0.1"])
     build(client, "rendertype_entity_shadow.vsh", FRAME + MOBS, f"{folder}/shadow")
     build(client, "rendertype_entity_shadow.fsh", plain, f"{folder}/shadow")

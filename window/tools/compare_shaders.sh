@@ -38,4 +38,6 @@ draw original --seed 1 --chunks 2 --dimension nether --fly --at 197,82.5,-24.5 -
 draw original --seed 3 --chunks 3 --fly --at 40.5,73,-9.5 --look 20,30
 draw original --seed 12 --chunks 3 --fly --at 129.5,76.2,62 --look 200,15
 draw original --seed 1 --chunks 3 --dimension nether --fly --at 13,34,47 --look 0,25
+draw original --seed 3 --chunks 3 --dimension end --fly --at 1731,88,1077.6 --look -65,0
+draw original --seed 42 --chunks 2 --bare --bar stone,diamond_sword,grass_block,oak_stairs,apple,red_stained_glass,torch,filled_map,slime_block
 echo "shaders: $count pictures, identical with the client's own shaders"

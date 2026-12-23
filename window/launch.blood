@@ -4,6 +4,7 @@
 // --bare for the terrain without trees, ores nor structures,
 // --at X,Y,Z and --look YAW,PITCH to choose where to start, --size WIDTH,HEIGHT.
 // --shot FILE.bmp draws one picture without any window, once everything around is built, after walking forward for --walk TICKS.
+// --bar NAME,NAME... shows these items in the bar, from the left; an empty name leaves a slot empty.
 // --fade SHARE, from 0 to 1, stops the appearance of new sections there in that picture.
 namespace window.launch
 
@@ -27,6 +28,7 @@ pub struct Launch {
     details: bool = false
     bare: bool = false
     fade: f32 = 1.0
+    bar: Vec<str> = []
 }
 
 fn whole(text: str, low: i64, high: i64) -> i64 fails { std.Malformed } {
@@ -52,7 +54,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             if name == "--fly" { l.fly = true } else { l.details = true }
             continue
         }
-        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade"]
+        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade", "--bar"]
         if !(own.any { o => o == name }) {
             rest.push(name)
             continue
@@ -66,6 +68,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             "--time" => { l.time = whole(value, 0, 1_000_000_000_000)? },
             "--walk" => { l.walk = whole(value, 0, 24000)?.to_i32() },
             "--fade" => { l.fade = std.num.parse_f32(value)? },
+            "--bar" => { for name in value.split(",") { if l.bar.len() < 9 { l.bar.push(name.clone()) } } },
             "--shot" => { l.shot = .Some(value) },
             "--at" => {
                 let v = numbers(value, 3)?
