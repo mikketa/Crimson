@@ -1,5 +1,6 @@
 // Position and boxes of the structures made without template pools: temples, huts, igloos, wrecks, ruins, portals, treasures, monuments
-// (outer box only), mineshafts, fossils, fortresses and End cities. Port of their Structure classes and of what their pieces decide before blocks are placed.
+// (outer box only), mineshafts, fossils, fortresses, End cities and mansions.
+// Port of their Structure classes and of what their pieces decide before blocks are placed.
 namespace minecraft.small_structures
 
 const GENERATION_Y: i32 = 90
@@ -51,6 +52,7 @@ pub enum Look {
     Jungle(Scattered)
     Hut(Scattered)
     Treasure
+    Mansion(minecraft.block.Mirror)
 }
 
 pub enum Shape {
@@ -65,6 +67,7 @@ pub enum Shape {
     Fossil(minecraft.provider.HeightProvider)
     Fortress
     EndCity
+    Mansion
 }
 
 pub struct Part {
@@ -113,6 +116,10 @@ pub fn Shape.read(
         "minecraft:end_city" => {
             for name in minecraft.end_city.TEMPLATES { let _ = s.template("end_city/$name")? }
             .Some(.EndCity)
+        },
+        "minecraft:woodland_mansion" => {
+            for name in minecraft.mansion.TEMPLATES { let _ = s.template("woodland_mansion/$name")? }
+            .Some(.Mansion)
         },
         "minecraft:nether_fossil" => {
             for i in 1..=14i32 { let _ = s.template("nether_fossils/fossil_$i")? }
@@ -391,6 +398,7 @@ pub fn Shape.place(
             let .Some(found) = end_city(s, mut r, ground, x + 7, z + 7) else { return .Small([]) }
             return if ground.allows(allowed, found.stub) { .Small(found.parts) } else { .Small([]) }
         },
+        .Mansion => return .Small(minecraft.mansion.place(s, ground, allowed, mut r, x + 7, z + 7)),
         .Fortress => {
             if !ground.allows(allowed, at(x, 64, z)) { return .Small([]) }
             return .Fortress(minecraft.fortress.generate(mut r, chunk_x, chunk_z))

@@ -1,0 +1,87 @@
+// Port of RedstoneWireBlock.updateShape: the sides that a redstone wire joins, and the blocks that carry or give a signal.
+namespace minecraft.neighbors
+
+priv fn family_of(l: minecraft.level.Level, state: minecraft.block.State) -> str {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    s.kinds[s.blocks[s.block(state)].kind].family.clone()
+}
+
+fn conducts(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    match family_of(l, state) {
+        "soul_sand" => return true,
+        "glass" | "grate" | "tinted_glass" | "piston" | "observer" | "leaves" | "copper_bulb" | "bulb_15" | "bulb_12" | "bulb_8" | "bulb_4" | "tnt"
+            | "chorus_flower" | "frosted_ice" => return false,
+        _ => (),
+    }
+    match l.terrain.generator.states.name(state) {
+        "minecraft:glowstone" | "minecraft:redstone_block" | "minecraft:beacon" | "minecraft:sea_lantern" | "minecraft:ice" => false,
+        _ => l.terrain.generator.states.full_collision(state),
+    }
+}
+
+fn gives_signal(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    match family_of(l, state) {
+        "button" | "pressure_plate" | "weighted_pressure_plate" | "daylight_detector" | "repeater" | "comparator" | "jukebox" | "lectern"
+            | "lightning_rod" | "observer" | "redstone_torch" | "redstone_wall_torch" | "redstone_wire" | "sculk_sensor"
+            | "calibrated_sculk_sensor" | "target" | "tripwire_hook" => true,
+        _ => {
+            let name = l.terrain.generator.states.name(state)
+            name == "minecraft:detector_rail" || name == "minecraft:redstone_block" || name.ends_with("trapped_chest")
+        },
+    }
+}
+
+priv fn joins_wire(l: minecraft.level.Level, other: minecraft.block.State, side: Option<minecraft.block.Side>) -> bool {
+    match family_of(l, other) {
+        "redstone_wire" => true,
+        "observer" => side is .Some(d) && d == facing(l, other),
+        "repeater" => side is .Some(d) && on_x(d) == on_x(facing(l, other)),
+        _ => side.is_some() && gives_signal(l, other),
+    }
+}
+
+priv fn holds_wire(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    l.terrain.generator.states.sturdy(state, .Up, .Full) || family_of(l, state) == "hopper"
+}
+
+priv fn wire_side(l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) -> str {
+    let at = p.plus(minecraft.survival.step(side))
+    let other = l.get(at)
+    let climbs = !conducts(l, l.get(p.above())) && (family_of(l, other) == "trapdoor" || holds_wire(l, other))
+    if climbs && joins_wire(l, l.get(at.above()), .None) {
+        return if l.terrain.generator.states.sturdy(other, minecraft.survival.opposite(side), .Full) { "up" } else { "side" }
+    }
+    if joins_wire(l, other, .Some(side)) || (!conducts(l, other) && joins_wire(l, l.get(at.below()), .None)) { "side" } else { "none" }
+}
+
+priv fn wire_sides(l: minecraft.level.Level, state: minecraft.block.State) -> [bool; 4] {
+    let on: [bool; 4] = [false; 4]
+    for i in 0..4u64 { on[i] = !is(l, state, minecraft.survival.side_name(minecraft.survival.HORIZONTAL[i]), "none") }
+    on
+}
+
+priv fn joined_wire(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, dot: bool) -> minecraft.block.State {
+    let found = state
+    for side in minecraft.survival.HORIZONTAL { found = put(l, found, minecraft.survival.side_name(side), wire_side(l, p, side)) }
+    let on = wire_sides(l, found)
+    let straight = !on[0] && !on[2]
+    let across = !on[1] && !on[3]
+    if dot && straight && across { return found }
+    if !on[3] && straight { found = put(l, found, "west", "side") }
+    if !on[1] && straight { found = put(l, found, "east", "side") }
+    if !on[0] && across { found = put(l, found, "north", "side") }
+    if !on[2] && across { found = put(l, found, "south", "side") }
+    found
+}
+
+priv fn wire(
+    l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    if side == .Down { return if holds_wire(l, other) { state } else { minecraft.block.AIR } }
+    let on = wire_sides(l, state)
+    if side == .Up { return joined_wire(l, state, p, !on[0] && !on[1] && !on[2] && !on[3]) }
+    let name = minecraft.survival.side_name(side)
+    let found = wire_side(l, p, side)
+    if (found == "none") == is(l, state, name, "none") && !(on[0] && on[1] && on[2] && on[3]) { return put(l, state, name, found) }
+    joined_wire(l, state, p, false)
+}

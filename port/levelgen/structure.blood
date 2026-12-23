@@ -1,7 +1,7 @@
 // Where structures start, their pieces, and the ground they reshape. Placing their blocks comes later.
 // Port of the structure steps of ChunkGenerator, of Structure and of JigsawStructure and StrongholdStructure.
-// Woodland mansions only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
-// at every launch: here they keep the order of their files. Starts of one structure keep the order of fastutil's LongOpenHashSet.
+// Java sorts the structures of a chunk by identity hash, which changes at every launch: here they keep the order of their files.
+// Starts of one structure keep the order of fastutil's LongOpenHashSet.
 // `enabled` is the "generate structures" option of a world.
 namespace minecraft.structure
 

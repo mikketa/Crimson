@@ -1,5 +1,5 @@
-// Port of the pieces made of one structure file: IglooPieces, ShipwreckPieces, OceanRuinPieces, RuinedPortalPiece, NetherFossilPieces and
-// EndCityPieces, on top of TemplateStructurePiece. What a piece learns about the ground stays with it for the next chunks.
+// Port of the pieces made of one structure file: IglooPieces, ShipwreckPieces, OceanRuinPieces, RuinedPortalPiece, NetherFossilPieces,
+// EndCityPieces and WoodlandMansionPieces, on top of TemplateStructurePiece. What a piece learns about the ground stays with it for the next chunks.
 namespace minecraft.template_pieces
 
 @derive(Copy)
@@ -12,8 +12,8 @@ struct Marker { at: minecraft.pos.Pos, text: str }
 
 fn settings(p: minecraft.small_structures.Part, area: minecraft.structure_template.Box) -> minecraft.structure_template.Settings {
     minecraft.structure_template.Settings {
-        turn: p.turn, box: area, mirror: if p.mirrored { .FrontBack } else { .None }, pivot: p.pivot, soaks: !(p.look is .Igloo)
-        guests: !(p.look is .City { .. })
+        turn: p.turn, box: area, mirror: if p.look is .Mansion(own) { own } else if p.mirrored { .FrontBack } else { .None }, pivot: p.pivot
+        soaks: !(p.look is .Igloo), guests: !(p.look is .City { .. }) && !(p.look is .Mansion(_))
     }
 }
 
@@ -30,7 +30,7 @@ fn processors(l: minecraft.level.Level, look: minecraft.small_structures.Look, s
     let bare = minecraft.processors.ignoring(l, ["air", "structure_block"])
     let full = minecraft.processors.ignoring(l, ["structure_block"])
     match look {
-        .Igloo => [move full],
+        .Igloo | .Mansion(_) => [move full],
         .City { whole } => [if whole { move full } else { move bare }],
         .Ruin { warm, integrity, .. } => {
             let found = if warm { swap(s, "sand", "suspicious_sand") } else { swap(s, "gravel", "suspicious_gravel") }
@@ -107,6 +107,32 @@ fn mark(
                 minecraft.structure_piece.spawn(mut l, "item_frame", m.at)
             }
         },
+        .Mansion(_) => {
+            if m.text.starts_with("Chest") {
+                let facing: minecraft.structure_template.Direction = match m.text {
+                    "ChestWest" => p.turn.turn(.West),
+                    "ChestEast" => p.turn.turn(.East),
+                    "ChestSouth" => p.turn.turn(.South),
+                    "ChestNorth" => p.turn.turn(.North),
+                    _ => .North,
+                }
+                let side = minecraft.survival.side_name(minecraft.structure_piece.side_of(facing))
+                let chest = minecraft.structure_piece.state(l, "chest[facing=$side]")
+                let _ = minecraft.structure_piece.chest_at(mut l, mut random, area, m.at, "minecraft:chests/woodland_mansion", .Some(chest))
+                return
+            }
+            let mob = match m.text {
+                "Mage" => "evoker",
+                "Warrior" => "vindicator",
+                "Group of Allays" => "allay",
+                _ => return,
+            }
+            let count = if mob == "allay" { l.random.next_int_bounded(3) + 1 } else { 1 }
+            for _ in 0..count {
+                minecraft.structure_piece.spawn(mut l, mob, m.at)
+                let _ = l.set(m.at, minecraft.block.AIR)
+            }
+        },
         _ => {},
     }
 }
@@ -115,10 +141,12 @@ fn lay(
     mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, bodies: Map<str, minecraft.structure_template.Body>, sets: Sets,
     mut p: minecraft.small_structures.Part, area: minecraft.structure_template.Box, reference: minecraft.structure_template.Pos,
 ) {
-    let name = if p.look is .City { .. } { "minecraft:end_city/${p.template}" } else { p.template.clone() }
+    let name = if p.look is .City { .. } { "minecraft:end_city/${p.template}" } else if p.look is .Mansion(_) {
+        "minecraft:woodland_mansion/${p.template}"
+    } else { p.template.clone() }
     let .Some(body) = bodies.get_view(name) else { return }
     let s = settings(p, area)
-    p.box = minecraft.small_structures.template_box(body.size, p.at, p.turn, p.pivot, p.mirrored)
+    p.box = s.around(body.size, p.at)
     let all = processors(l, p.look, sets)
     let chain: Vec<u64> = []
     for i in 0..all.len() { chain.push(i) }
@@ -346,6 +374,6 @@ pub fn place(
             lay(mut l, mut random, bodies, sets, mut p, area.union(box), reference)
             dry_ghast(mut l, box, area)
         },
-        .City { .. } => lay(mut l, mut random, bodies, sets, mut p, area, reference),
+        .City { .. } | .Mansion(_) => lay(mut l, mut random, bodies, sets, mut p, area, reference),
     }
 }

@@ -157,6 +157,7 @@ pub fn Placer.place_start(
             for part in mut parts {
                 if part.box.meets(box) { minecraft.template_pieces.place(mut l, mut random, p.bodies, p.sets, mut part, box, reference) }
             }
+            if !parts.is_empty() && parts[0].look is .Mansion(_) { minecraft.mansion.after_place(mut l, parts, box) }
             .Small(move parts)
         },
         .Stronghold(own) => {

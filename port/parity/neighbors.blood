@@ -2,7 +2,7 @@
 // The same order as tools/NeighborsOracle.java. Blocks that minecraft.neighbors leaves out are skipped on both sides.
 namespace minecraft.neighbors_parity
 
-const SKIPPED: [str; 4] = ["minecraft:note_block", "minecraft:redstone_wire", "minecraft:repeater", "minecraft:nether_portal"]
+const SKIPPED: [str; 3] = ["minecraft:note_block", "minecraft:repeater", "minecraft:nether_portal"]
 const EVERYWHERE: [str; 5] = ["cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves"]
 
 fn steps_aside(l: minecraft.level.Level, state: minecraft.block.State) -> bool {

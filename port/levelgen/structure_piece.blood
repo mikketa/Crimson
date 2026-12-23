@@ -186,7 +186,7 @@ pub fn reorient(l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft
     let facing = minecraft.survival.side_in(s, state)
     for turn in 0..3i32 {
         if !s.solid_render(l.get(p.plus(minecraft.survival.step(facing)))) { break }
-        facing = if turn == 1 { minecraft.neighbor_shapes.clockwise(facing) } else { minecraft.survival.opposite(facing) }
+        facing = if turn == 1 { minecraft.neighbors.clockwise(facing) } else { minecraft.survival.opposite(facing) }
     }
     s.with(state, "facing", minecraft.survival.side_name(facing))
 }

@@ -1,6 +1,6 @@
 // BlockState.updateShape for every block: what a block becomes, and the ticks it asks for, when the block on one side has changed.
 // Most rules follow minecraft.survival, because a block that can't stay turns to air or waits for a tick.
-// Not ported, as nothing places them near trees: note blocks, redstone wire, the lock of repeaters, nether portals, and walls under
+// Not ported, as nothing places them near trees: note blocks, the lock of repeaters, nether portals, and walls under
 // speleothems or bamboo, whose shape moves with their position.
 namespace minecraft.neighbors
 
@@ -49,6 +49,7 @@ pub enum Reaction {
     Observer
     Liquid
     PotentSulfur
+    Wire
 }
 
 pub struct Neighbors {
@@ -111,6 +112,7 @@ pub fn Neighbors.new(mut t: minecraft.traits.Traits, s: minecraft.block.States, 
             "observer" => .Observer,
             "liquid" => .Liquid,
             "potent_sulfur" => .PotentSulfur,
+            "redstone_wire" => .Wire,
             "candle" => .Inert,
             _ => named(s, v, i, name),
         })
@@ -396,6 +398,7 @@ pub fn updated(
             put(l, state, "in_wall", flag(inside))
         },
         .Wall => wall(l, state, p, side, other),
+        .Wire => wire(l, state, p, side, other),
         .Stairs => if level_side(side) { put(l, state, "shape", stairs_shape(l, state, p)) } else { state },
         .TripWire(hook) => {
             if !level_side(side) { return state }

@@ -59,6 +59,11 @@ fn part(p: minecraft.small_structures.Part) -> minecraft.nbt.Compound {
             c.put("OW", minecraft.nbt.Tag.bool(whole))
             c
         },
+        .Mansion(mirror) => {
+            let c = templated("wmp", p)
+            c.put("Mi", text(match mirror { .None => "NONE", .LeftRight => "LEFT_RIGHT", .FrontBack => "FRONT_BACK" }))
+            c
+        },
         .Wreck { beached, settled } => {
             let c = templated("shipwreck", p)
             c.put("isBeached", minecraft.nbt.Tag.bool(beached))

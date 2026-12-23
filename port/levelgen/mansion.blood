@@ -1,0 +1,543 @@
+// Port of WoodlandMansionStructure and WoodlandMansionPieces: the rooms of a woodland mansion on a grid of 11 by 11 cells of 8 blocks,
+// then the structure files that make its walls, roofs, corridors and rooms, and the cobblestone under it.
+// Directions are 0 to 3 clockwise from north, then UP for a room without door. Turns are clockwise quarters.
+namespace minecraft.mansion
+
+const SIZE: i32 = 11
+const CLEAR: i32 = 0
+const CORRIDOR: i32 = 1
+const ROOM: i32 = 2
+const START_ROOM: i32 = 3
+const BLOCKED: i32 = 5
+
+const SINGLE: i32 = 65536
+const DOUBLE: i32 = 131072
+const QUAD: i32 = 262144
+const ORIGIN: i32 = 1048576
+const DOOR: i32 = 2097152
+const STAIRS: i32 = 4194304
+const HALL: i32 = 8388608
+const TYPES: i32 = 983040
+const IDS: i32 = 65535
+
+const NORTH: i32 = 0
+const EAST: i32 = 1
+const SOUTH: i32 = 2
+const WEST: i32 = 3
+const UP: i32 = 4
+const NOWHERE: i32 = 5
+const STEP_X: [i32; 6] = [0, 1, 0, -1, 0, 0]
+const STEP_Y: [i32; 6] = [-1, 0, 1, 0, 0, 0]
+
+const ENTRANCE_X: i32 = 7
+const ENTRANCE_Y: i32 = 4
+const START_X: i32 = 8
+const START_Y: i32 = 5
+
+const FLAT: i32 = 0
+const LEFT_RIGHT: i32 = 1
+const FRONT_BACK: i32 = 2
+const MIRRORS: [minecraft.block.Mirror; 3] = [minecraft.block.Mirror.None, minecraft.block.Mirror.LeftRight, minecraft.block.Mirror.FrontBack]
+
+const SINGLE_AT: [[i32; 2]; 4] = [[1, 0], [7, 0], [7, 6], [1, 6]]
+const DOUBLE_AT: [[i32; 6]; 14] = [
+    [EAST, SOUTH, 1, 0, 0, FLAT], [EAST, NORTH, 1, 6, 0, LEFT_RIGHT], [WEST, NORTH, 7, 6, 2, FLAT], [WEST, SOUTH, 7, 0, 0, FRONT_BACK],
+    [SOUTH, EAST, 1, 0, 1, LEFT_RIGHT], [SOUTH, WEST, 7, 0, 1, FLAT], [NORTH, WEST, 7, 6, 1, FRONT_BACK], [NORTH, EAST, 1, 6, 3, FLAT],
+    [SOUTH, NORTH, 1, -8, 0, FLAT], [NORTH, SOUTH, 7, 14, 2, FLAT], [WEST, EAST, 15, 0, 1, FLAT], [EAST, WEST, -7, 6, 3, FLAT],
+    [UP, EAST, 15, 0, 1, FLAT], [UP, SOUTH, 1, 0, 0, FLAT],
+]
+const QUAD_AT: [[i32; 6]; 8] = [
+    [EAST, SOUTH, -7, 0, 0, FLAT], [EAST, NORTH, -7, 6, 0, LEFT_RIGHT], [NORTH, EAST, 1, 14, 3, FLAT], [NORTH, WEST, 7, 14, 3, LEFT_RIGHT],
+    [SOUTH, WEST, 7, -8, 1, FLAT], [SOUTH, EAST, 1, -8, 1, LEFT_RIGHT], [WEST, NORTH, 15, 6, 2, FLAT], [WEST, SOUTH, 15, 0, 0, FRONT_BACK],
+]
+
+pub const TEMPLATES: [str; 73] = [
+    "1x1_a1", "1x1_a2", "1x1_a3", "1x1_a4", "1x1_a5", "1x1_as1", "1x1_as2", "1x1_as3", "1x1_as4", "1x1_b1", "1x1_b2", "1x1_b3", "1x1_b4", "1x1_b5",
+    "1x2_a1", "1x2_a2", "1x2_a3", "1x2_a4", "1x2_a5", "1x2_a6", "1x2_a7", "1x2_a8", "1x2_a9", "1x2_b1", "1x2_b2", "1x2_b3", "1x2_b4", "1x2_b5",
+    "1x2_c1", "1x2_c2", "1x2_c3", "1x2_c4", "1x2_c_stairs", "1x2_d1", "1x2_d2", "1x2_d3", "1x2_d4", "1x2_d5", "1x2_d_stairs", "1x2_s1", "1x2_s2",
+    "1x2_se1", "2x2_a1", "2x2_a2", "2x2_a3", "2x2_a4", "2x2_b1", "2x2_b2", "2x2_b3", "2x2_b4", "2x2_b5", "2x2_s1", "carpet_east", "carpet_north",
+    "carpet_south_1", "carpet_south_2", "carpet_west_1", "carpet_west_2", "corridor_floor", "entrance", "indoors_door_1", "indoors_door_2",
+    "indoors_wall_1", "indoors_wall_2", "roof_corner", "roof_front", "roof_inner_corner", "roof", "small_wall_corner", "small_wall", "wall_corner",
+    "wall_flat", "wall_window",
+]
+
+struct Grid { cells: Vec<i32> }
+
+@derive(Copy, Eq)
+struct Cell { x: i32, y: i32 }
+
+struct Plan { base: Grid, third: Grid, rooms: Vec<Grid> }
+
+@derive(Copy)
+struct Walk { at: minecraft.structure_template.Pos, turn: i32, window: bool }
+
+struct Placer { store: view minecraft.structure_template.Store, turn: i32, parts: Vec<minecraft.small_structures.Part> }
+
+fn Grid.new() -> Grid { Grid { cells: Vec.filled((SIZE * SIZE).to_u64(), CLEAR) } }
+
+fn is_in(x: i32, y: i32) -> bool { x >= 0 && x < SIZE && y >= 0 && y < SIZE }
+
+fn Grid.get(g: Grid, x: i32, y: i32) -> i32 { if is_in(x, y) { g.cells[(y * SIZE + x).to_u64()] } else { BLOCKED } }
+
+fn Grid.set(mut g: Grid, x: i32, y: i32, value: i32) { if is_in(x, y) { g.cells[(y * SIZE + x).to_u64()] = value } }
+
+fn Grid.fill(mut g: Grid, x0: i32, y0: i32, x1: i32, y1: i32, value: i32) {
+    for y in y0..=y1 { for x in x0..=x1 { g.set(x, y, value) } }
+}
+
+fn Grid.claim(mut g: Grid, x: i32, y: i32, value: i32) { if g.get(x, y) == CLEAR { g.set(x, y, value) } }
+
+fn Grid.meets_corridor(g: Grid, x: i32, y: i32) -> bool {
+    g.get(x - 1, y) == CORRIDOR || g.get(x + 1, y) == CORRIDOR || g.get(x, y + 1) == CORRIDOR || g.get(x, y - 1) == CORRIDOR
+}
+
+fn Grid.is_house(g: Grid, x: i32, y: i32) -> bool {
+    let value = g.get(x, y)
+    value >= CORRIDOR && value < BLOCKED
+}
+
+fn Grid.leads(g: Grid, rooms: Grid, x: i32, y: i32) -> bool { g.get(x, y) == CORRIDOR || rooms.get(x, y) & HALL == HALL }
+
+fn Grid.has_id(rooms: Grid, x: i32, y: i32, id: i32) -> bool { rooms.get(x, y) & IDS == id }
+
+fn Grid.other_half(rooms: Grid, x: i32, y: i32, id: i32) -> i32 {
+    for d in NORTH..=WEST { if rooms.has_id(x + STEP_X[d.to_u64()], y + STEP_Y[d.to_u64()], id) { return d } }
+    NOWHERE
+}
+
+fn Grid.dig(mut g: Grid, mut r: minecraft.random.RandomSource, x: i32, y: i32, heading: i32, depth: i32) {
+    if depth <= 0 { return }
+    let dx = STEP_X[heading.to_u64()]
+    let dy = STEP_Y[heading.to_u64()]
+    g.set(x, y, CORRIDOR)
+    g.claim(x + dx, y + dy, CORRIDOR)
+    for _ in 0..8i32 {
+        let next = (r.next_int_bounded(4) + 2) % 4
+        if next == (heading + 2) % 4 || (next == EAST && r.next_boolean()) { continue }
+        let nx = STEP_X[next.to_u64()]
+        let ny = STEP_Y[next.to_u64()]
+        if g.get(x + dx + nx, y + dy + ny) == CLEAR && g.get(x + dx + nx * 2, y + dy + ny * 2) == CLEAR {
+            g.dig(mut r, x + dx + nx, y + dy + ny, next, depth - 1)
+            break
+        }
+    }
+    g.claim(x - dy, y + dx, ROOM)
+    g.claim(x + dy, y - dx, ROOM)
+    g.claim(x + dx - dy, y + dy + dx, ROOM)
+    g.claim(x + dx + dy, y + dy - dx, ROOM)
+    g.claim(x + dx * 2, y + dy * 2, ROOM)
+    g.claim(x - dy * 2, y + dx * 2, ROOM)
+    g.claim(x + dy * 2, y - dx * 2, ROOM)
+}
+
+fn Grid.count(g: Grid, cells: [[i32; 2]; 4]) -> i32 {
+    let n: i32 = 0
+    for c in cells { if g.is_house(c[0], c[1]) { n += 1 } }
+    n
+}
+
+fn Grid.clean(mut g: Grid) {
+    let touched = true
+    while touched {
+        touched = false
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if g.get(x, y) != CLEAR { continue }
+                let direct = g.count([[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]])
+                if direct < 2 { continue }
+                if direct == 2 && g.count([[x + 1, y + 1], [x - 1, y + 1], [x + 1, y - 1], [x - 1, y - 1]]) > 1 { continue }
+                g.set(x, y, ROOM)
+                touched = true
+            }
+        }
+    }
+}
+
+fn Grid.free(g: Grid, rooms: Grid, x: i32, y: i32) -> bool { rooms.get(x, y) == CLEAR && g.get(x, y) == ROOM }
+
+fn Grid.free_quad(g: Grid, rooms: Grid, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+    g.free(rooms, x + dx, y) && g.free(rooms, x, y + dy) && g.free(rooms, x + dx, y + dy)
+}
+
+fn Grid.split(g: Grid, mut r: minecraft.random.RandomSource, mut rooms: Grid) {
+    let cells: Vec<Cell> = []
+    for y in 0..SIZE { for x in 0..SIZE { if g.get(x, y) == ROOM { cells.push(Cell { x: x, y: y }) } } }
+    for left in 1..cells.len() {
+        let last = cells.len() - left
+        let picked = r.next_int_bounded((last + 1).to_i32()).to_u64()
+        let kept = cells[last]
+        cells[last] = cells[picked]
+        cells[picked] = kept
+    }
+    let id: i32 = 10
+    for c in cells {
+        if rooms.get(c.x, c.y) != CLEAR { continue }
+        let x0 = c.x
+        let x1 = c.x
+        let y0 = c.y
+        let y1 = c.y
+        let kind = SINGLE
+        if g.free_quad(rooms, c.x, c.y, 1, 1) {
+            x1 += 1
+            y1 += 1
+            kind = QUAD
+        } else if g.free_quad(rooms, c.x, c.y, -1, 1) {
+            x0 -= 1
+            y1 += 1
+            kind = QUAD
+        } else if g.free_quad(rooms, c.x, c.y, -1, -1) {
+            x0 -= 1
+            y0 -= 1
+            kind = QUAD
+        } else if g.free(rooms, c.x + 1, c.y) {
+            x1 += 1
+            kind = DOUBLE
+        } else if g.free(rooms, c.x, c.y + 1) {
+            y1 += 1
+            kind = DOUBLE
+        } else if g.free(rooms, c.x - 1, c.y) {
+            x0 -= 1
+            kind = DOUBLE
+        } else if g.free(rooms, c.x, c.y - 1) {
+            y0 -= 1
+            kind = DOUBLE
+        }
+        let first_x = if r.next_boolean() { x0 } else { x1 }
+        let first_y = if r.next_boolean() { y0 } else { y1 }
+        let far_x = x0 + x1 - first_x
+        let far_y = y0 + y1 - first_y
+        let door = Cell { x: x0, y: y0 }
+        let flag: i32 = 0
+        for tried in [Cell { x: first_x, y: first_y }, Cell { x: far_x, y: far_y }, Cell { x: far_x, y: first_y }, Cell { x: first_x, y: far_y }] {
+            if !g.meets_corridor(tried.x, tried.y) { continue }
+            door = tried
+            flag = DOOR
+            break
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 { rooms.set(x, y, if door == (Cell { x: x, y: y }) { ORIGIN | flag | kind | id } else { kind | id }) }
+        }
+        id += 1
+    }
+}
+
+fn Plan.new(mut r: minecraft.random.RandomSource) -> Plan {
+    let base = Grid.new()
+    let x = ENTRANCE_X
+    let y = ENTRANCE_Y
+    base.fill(x, y, x + 1, y + 1, START_ROOM)
+    base.fill(x - 1, y, x - 1, y + 1, ROOM)
+    base.fill(x + 2, y - 2, x + 3, y + 3, BLOCKED)
+    base.fill(x + 1, y - 2, x + 1, y - 1, CORRIDOR)
+    base.fill(x + 1, y + 2, x + 1, y + 3, CORRIDOR)
+    base.set(x - 1, y - 1, CORRIDOR)
+    base.set(x - 1, y + 2, CORRIDOR)
+    base.fill(0, 0, SIZE, 1, BLOCKED)
+    base.fill(0, 9, SIZE, SIZE, BLOCKED)
+    base.dig(mut r, x, y - 2, WEST, 6)
+    base.dig(mut r, x, y + 3, WEST, 6)
+    base.dig(mut r, x - 2, y - 1, WEST, 3)
+    base.dig(mut r, x - 2, y + 2, WEST, 3)
+    base.clean()
+    let p = Plan { base: move base, third: Grid.new(), rooms: [Grid.new(), Grid.new(), Grid.new()] }
+    for floor in 0..2u64 { p.base.split(mut r, mut p.rooms[floor]) }
+    for floor in 0..2u64 { p.rooms[floor].fill(x + 1, y, x + 1, y + 1, HALL) }
+    p.dig_third(mut r)
+    p.third.split(mut r, mut p.rooms[2])
+    p
+}
+
+fn Plan.dig_third(mut p: Plan, mut r: minecraft.random.RandomSource) {
+    let found: Vec<Cell> = []
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let data = p.rooms[1].get(x, y)
+            if data & TYPES == DOUBLE && data & DOOR == DOOR { found.push(Cell { x: x, y: y }) }
+        }
+    }
+    if found.is_empty() {
+        p.third.fill(0, 0, SIZE, SIZE, BLOCKED)
+        return
+    }
+    let room = found[r.next_int_bounded(found.len().to_i32()).to_u64()]
+    let data = p.rooms[1].get(room.x, room.y)
+    p.rooms[1].set(room.x, room.y, data | STAIRS)
+    let toward = p.rooms[1].other_half(room.x, room.y, data & IDS).to_u64()
+    let end = Cell { x: room.x + STEP_X[toward], y: room.y + STEP_Y[toward] }
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let here = Cell { x: x, y: y }
+            if !p.base.is_house(x, y) { p.third.set(x, y, BLOCKED) } else if here == room { p.third.set(x, y, START_ROOM) } else if here == end {
+                p.third.set(x, y, START_ROOM)
+                p.rooms[2].set(x, y, HALL)
+            }
+        }
+    }
+    let ways: Vec<i32> = []
+    for d in NORTH..=WEST { if p.third.get(end.x + STEP_X[d.to_u64()], end.y + STEP_Y[d.to_u64()]) == CLEAR { ways.push(d) } }
+    if ways.is_empty() {
+        p.third.fill(0, 0, SIZE, SIZE, BLOCKED)
+        p.rooms[1].set(room.x, room.y, data)
+        return
+    }
+    let way = ways[r.next_int_bounded(ways.len().to_i32()).to_u64()]
+    p.third.dig(mut r, end.x + STEP_X[way.to_u64()], end.y + STEP_Y[way.to_u64()], way, 4)
+    p.third.clean()
+}
+
+fn shifted(p: minecraft.structure_template.Pos, turn: i32, east: i32, south: i32) -> minecraft.structure_template.Pos {
+    minecraft.structure_template.ROTATIONS[(turn % 4).to_u64()].move_pos(minecraft.structure_template.Pos { x: east, y: 0, z: south }).plus(p)
+}
+
+fn Placer.add(mut p: Placer, name: str, at: minecraft.structure_template.Pos, turn: i32, mirror: i32 = 0) {
+    let size = minecraft.small_structures.size_of(p.store, "woodland_mansion/$name")
+    let kept = MIRRORS[mirror.to_u64()]
+    let turned = minecraft.structure_template.ROTATIONS[(turn % 4).to_u64()]
+    let box = minecraft.structure_template.Box.of_corners(at, at)
+    let s = minecraft.structure_template.Settings { turn: turned, box: box, mirror: kept }
+    p.parts.push(minecraft.small_structures.Part { template: name.clone(), box: s.around(size, at), at: at, turn: turned, look: .Mansion(kept) })
+}
+
+fn Placer.wall(mut p: Placer, mut w: Walk) {
+    p.add(if w.window { "wall_window" } else { "wall_flat" }, shifted(w.at, w.turn, 7, 0), w.turn)
+    w.at = shifted(w.at, w.turn, 0, 8)
+}
+
+fn Placer.walls(mut p: Placer, mut w: Walk, g: Grid, start: Cell, end: Cell) {
+    let c = start
+    let d = SOUTH
+    loop {
+        let dx = STEP_X[d.to_u64()]
+        let dy = STEP_Y[d.to_u64()]
+        let ahead = g.is_house(c.x + dx, c.y + dy)
+        if ahead && g.is_house(c.x + dx + dy, c.y + dy - dx) {
+            w.at = shifted(w.at, w.turn, 8, 6)
+            w.turn += 3
+            c = Cell { x: c.x + dx, y: c.y + dy }
+            d = (d + 3) % 4
+            if c == end && d == SOUTH { return }
+            continue
+        }
+        if ahead { c = Cell { x: c.x + dx, y: c.y + dy } } else {
+            w.at = shifted(w.at, w.turn, 0, -1)
+            p.add("wall_corner", w.at, w.turn)
+            w.at = shifted(w.at, w.turn, 6, -7)
+            w.turn += 1
+            d = (d + 1) % 4
+        }
+        if c == end && d == SOUTH { return }
+        p.wall(mut w)
+    }
+}
+
+fn Placer.cell(p: Placer, from: minecraft.structure_template.Pos, x: i32, y: i32) -> minecraft.structure_template.Pos {
+    shifted(from, p.turn, (x - START_X) * 8, 8 + (y - START_Y) * 8)
+}
+
+fn Placer.edge(mut p: Placer, name: str, at: minecraft.structure_template.Pos, east: i32, south: i32, turn: i32) {
+    p.add(name, shifted(at, p.turn, east, south), p.turn + turn)
+}
+
+fn Placer.roof(mut p: Placer, from: minecraft.structure_template.Pos, g: Grid, above: Grid) {
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if !g.is_house(x, y) || above.is_house(x, y) { continue }
+            let at = p.cell(from, x, y)
+            p.add("roof", at.up(3), p.turn)
+            if !g.is_house(x + 1, y) { p.edge("roof_front", at, 6, 0, 0) }
+            if !g.is_house(x - 1, y) { p.edge("roof_front", at, 0, 7, 2) }
+            if !g.is_house(x, y - 1) { p.edge("roof_front", at, -1, 0, 3) }
+            if !g.is_house(x, y + 1) { p.edge("roof_front", at, 6, 6, 1) }
+        }
+    }
+    for y in 0..SIZE { for x in 0..SIZE { if g.is_house(x, y) && above.is_house(x, y) { p.low_walls(p.cell(from, x, y), g, x, y) } } }
+    for y in 0..SIZE { for x in 0..SIZE { if g.is_house(x, y) && !above.is_house(x, y) { p.roof_corners(p.cell(from, x, y), g, x, y) } } }
+}
+
+fn Placer.low_walls(mut p: Placer, at: minecraft.structure_template.Pos, g: Grid, x: i32, y: i32) {
+    let north = !g.is_house(x, y - 1)
+    let south = !g.is_house(x, y + 1)
+    let east = !g.is_house(x + 1, y)
+    let west = !g.is_house(x - 1, y)
+    if east { p.edge("small_wall", at, 7, 0, 0) }
+    if west { p.edge("small_wall", at, -1, 6, 2) }
+    if north { p.edge("small_wall", at, 0, -1, 3) }
+    if south { p.edge("small_wall", at, 6, 7, 1) }
+    if east && north { p.edge("small_wall_corner", at, 7, -2, 0) }
+    if east && south { p.edge("small_wall_corner", at, 8, 7, 1) }
+    if west && north { p.edge("small_wall_corner", at, -2, -1, 3) }
+    if west && south { p.edge("small_wall_corner", at, -1, 8, 2) }
+}
+
+fn Placer.roof_corners(mut p: Placer, at: minecraft.structure_template.Pos, g: Grid, x: i32, y: i32) {
+    let north = g.is_house(x, y - 1)
+    let south = g.is_house(x, y + 1)
+    if !g.is_house(x + 1, y) {
+        if !south { p.edge("roof_corner", at, 6, 6, 0) } else if g.is_house(x + 1, y + 1) { p.edge("roof_inner_corner", at, 6, 5, 0) }
+        if !north { p.edge("roof_corner", at, 6, 0, 3) } else if g.is_house(x + 1, y - 1) { p.edge("roof_inner_corner", at, 9, -2, 1) }
+    }
+    if !g.is_house(x - 1, y) {
+        if !south { p.edge("roof_corner", at, 0, 6, 1) } else if g.is_house(x - 1, y + 1) { p.edge("roof_inner_corner", at, -3, 8, 3) }
+        if !north { p.edge("roof_corner", at, 0, 0, 2) } else if g.is_house(x - 1, y - 1) { p.edge("roof_inner_corner", at, 0, 1, 2) }
+    }
+}
+
+fn Placer.corridors(mut p: Placer, from: minecraft.structure_template.Pos, g: Grid, rooms: Grid, ground: bool) {
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if g.get(x, y) != CORRIDOR { continue }
+            let at = p.cell(from, x, y)
+            p.add("corridor_floor", at, p.turn)
+            if g.leads(rooms, x, y - 1) { p.edge("carpet_north", at.up(1), 1, 0, 0) }
+            if g.leads(rooms, x + 1, y) { p.edge("carpet_east", at.up(1), 5, 1, 0) }
+            if g.leads(rooms, x, y + 1) { p.edge(if ground { "carpet_south_1" } else { "carpet_south_2" }, at, -1, 5, 0) }
+            if g.leads(rooms, x - 1, y) { p.edge(if ground { "carpet_west_1" } else { "carpet_west_2" }, at, -1, -1, 0) }
+        }
+    }
+}
+
+fn Placer.rooms(mut p: Placer, mut r: minecraft.random.RandomSource, from: minecraft.structure_template.Pos, g: Grid, rooms: Grid, floor: i32) {
+    let wall = if floor == 0 { "indoors_wall_1" } else { "indoors_wall_2" }
+    let opening = if floor == 0 { "indoors_door_1" } else { "indoors_door_2" }
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let starts = floor == 2 && g.get(x, y) == START_ROOM
+            if g.get(x, y) != ROOM && !starts { continue }
+            let data = rooms.get(x, y)
+            let id = data & IDS
+            let hall = starts && data & HALL == HALL
+            let doors: Vec<i32> = []
+            if data & DOOR == DOOR {
+                for d in NORTH..=WEST { if g.get(x + STEP_X[d.to_u64()], y + STEP_Y[d.to_u64()]) == CORRIDOR { doors.push(d) } }
+            }
+            let door = if !doors.is_empty() { doors[r.next_int_bounded(doors.len().to_i32()).to_u64()] } else if data & ORIGIN == ORIGIN { UP } else {
+                NOWHERE
+            }
+            let at = shifted(p.cell(from, x, y), p.turn, -1, 0)
+            if g.is_house(x - 1, y) && !rooms.has_id(x - 1, y, id) { p.edge(if door == WEST { opening } else { wall }, at, 0, 0, 0) }
+            if g.get(x + 1, y) == CORRIDOR && !hall { p.edge(if door == EAST { opening } else { wall }, at, 8, 0, 0) }
+            if g.is_house(x, y + 1) && !rooms.has_id(x, y + 1, id) { p.edge(if door == SOUTH { opening } else { wall }, at, 7, 7, 1) }
+            if g.get(x, y - 1) == CORRIDOR && !hall { p.edge(if door == NORTH { opening } else { wall }, at, 7, -1, 1) }
+            match data & TYPES {
+                SINGLE => p.single(mut r, at, door, floor),
+                DOUBLE => if door != NOWHERE { p.double(mut r, at, rooms.other_half(x, y, id), door, floor, data & STAIRS == STAIRS) },
+                QUAD => if door == UP { p.edge("2x2_s1", at, 1, 0, 0) } else if door != NOWHERE {
+                    let beside = (door + 1) % 4
+                    let same = rooms.has_id(x + STEP_X[beside.to_u64()], y + STEP_Y[beside.to_u64()], id)
+                    p.quad(mut r, at, if same { beside } else { (door + 3) % 4 }, door, floor)
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
+fn numbered(mut r: minecraft.random.RandomSource, start: str, count: i32) -> str { "$start${r.next_int_bounded(count) + 1}" }
+
+fn Placer.single(mut p: Placer, mut r: minecraft.random.RandomSource, at: minecraft.structure_template.Pos, door: i32, floor: i32) {
+    let name = numbered(mut r, if floor == 0 { "1x1_a" } else { "1x1_b" }, 5)
+    if door >= UP { name = numbered(mut r, "1x1_as", 4) }
+    let turn = if door >= UP { 0 } else { (door + 3) % 4 }
+    p.edge(name, at, SINGLE_AT[turn.to_u64()][0], SINGLE_AT[turn.to_u64()][1], turn)
+}
+
+fn Placer.double(
+    mut p: Placer, mut r: minecraft.random.RandomSource, at: minecraft.structure_template.Pos, toward: i32, door: i32, floor: i32, stairs: bool,
+) {
+    for c in DOUBLE_AT {
+        if c[0] != door || c[1] != toward { continue }
+        let front = (door + 2) % 4 == toward
+        let name = if door == UP { if floor == 0 { numbered(mut r, "1x2_s", 2) } else { numbered(mut r, "1x2_se", 1) } } else if floor == 0 {
+            if front { numbered(mut r, "1x2_b", 5) } else { numbered(mut r, "1x2_a", 9) }
+        } else if stairs { if front { "1x2_d_stairs" } else { "1x2_c_stairs" } } else {
+            if front { numbered(mut r, "1x2_d", 5) } else { numbered(mut r, "1x2_c", 4) }
+        }
+        p.add(name, shifted(at, p.turn, c[2], c[3]), p.turn + c[4], c[5])
+    }
+}
+
+fn Placer.quad(mut p: Placer, mut r: minecraft.random.RandomSource, at: minecraft.structure_template.Pos, toward: i32, door: i32, floor: i32) {
+    let name = if floor == 0 { numbered(mut r, "2x2_a", 4) } else { numbered(mut r, "2x2_b", 5) }
+    for c in QUAD_AT { if c[0] == door && c[1] == toward { p.add(name, shifted(at, p.turn, c[2], c[3]), p.turn + c[4], c[5]) } }
+}
+
+fn generate(
+    store: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, origin: minecraft.structure_template.Pos, turn: i32,
+) -> Vec<minecraft.small_structures.Part> {
+    let plan = Plan.new(mut r)
+    let p = Placer { store: store, turn: turn, parts: [] }
+    p.edge("entrance", origin, -9, 0, 0)
+    let first = Walk { at: shifted(origin, turn, 0, 16), turn: turn, window: false }
+    let second = Walk { at: first.at.up(8), turn: turn, window: true }
+    let start = Cell { x: START_X, y: START_Y }
+    let end = Cell { x: START_X, y: ENTRANCE_Y }
+    p.walls(mut first, plan.base, start, end)
+    p.walls(mut second, plan.base, start, end)
+    let third = Walk { at: first.at.up(19), turn: first.turn, window: true }
+    for i in 0..SIZE * SIZE {
+        let c = Cell { x: SIZE - 1 - i % SIZE, y: i / SIZE }
+        if !plan.third.is_house(c.x, c.y) { continue }
+        third.at = p.cell(third.at, c.x, c.y)
+        p.wall(mut third)
+        p.walls(mut third, plan.third, c, c)
+        break
+    }
+    p.roof(origin.up(16), plan.base, plan.third)
+    p.roof(origin.up(27), plan.third, Grid.new())
+    for floor in 0..3i32 {
+        let from = origin.up(8 * floor + (if floor == 2 { 3 } else { 0 }))
+        let i = floor.to_u64()
+        if floor == 2 {
+            p.corridors(from, plan.third, plan.rooms[i], false)
+            p.rooms(mut r, from, plan.third, plan.rooms[i], floor)
+        } else {
+            p.corridors(from, plan.base, plan.rooms[i], floor == 0)
+            p.rooms(mut r, from, plan.base, plan.rooms[i], floor)
+        }
+    }
+    let Placer { parts, .. } = move p
+    parts
+}
+
+fn may_fit(ground: minecraft.structure.Ground, allowed: Vec<bool>, x: i32, z: i32) -> bool {
+    let c = minecraft.density.Context.new(false)
+    for y in (ground.min_y() - 1) >> 2..=ground.max_y() >> 2 {
+        if allowed[ground.biomes.sample_quart(ground.generator.graph, mut c, x >> 2, y, z >> 2)] { return true }
+    }
+    false
+}
+
+pub fn place(
+    store: minecraft.structure_template.Store, ground: minecraft.structure.Ground, allowed: Vec<bool>, mut r: minecraft.random.RandomSource, x: i32, z: i32,
+) -> Vec<minecraft.small_structures.Part> {
+    if !may_fit(ground, allowed, x, z) { return [] }
+    let turn = r.next_int_bounded(4)
+    let far_x: i32 = if turn == 1 || turn == 2 { -5 } else { 5 }
+    let far_z: i32 = if turn == 2 || turn == 3 { -5 } else { 5 }
+    let y = ground.max_y()
+    for corner in [(0i32, 0i32), (0, far_z), (far_x, 0), (far_x, far_z)] {
+        y = std.num.min(y, ground.first_free(x + corner.0, z + corner.1, minecraft.jigsaw.Heightmap.WorldSurface) - 1)
+    }
+    let origin = minecraft.structure_template.Pos { x: x, y: y, z: z }
+    if y < 60 || !ground.allows(allowed, origin) { return [] }
+    generate(store, mut r, origin, turn)
+}
+
+pub fn after_place(mut l: minecraft.level.Level, parts: Vec<minecraft.small_structures.Part>, area: minecraft.structure_template.Box) {
+    let whole = parts[0].box
+    for part in parts { whole = whole.union(part.box) }
+    let cobblestone = minecraft.structure_piece.state(l, "cobblestone")
+    for x in area.min_x..=area.max_x {
+        for z in area.min_z..=area.max_z {
+            let p = minecraft.pos.at(x, whole.min_y, z)
+            let inside = false
+            for part in parts { inside = inside || part.box.has(minecraft.structure_template.local(p)) }
+            if !inside || l.is_air(p) { continue }
+            p = p.below()
+            while p.y > l.terrain.generator.world_min_y && (l.is_air(p) || l.get(p).is_fluid()) {
+                let _ = l.set(p, cobblestone)
+                p = p.below()
+            }
+        }
+    }
+}

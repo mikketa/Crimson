@@ -249,7 +249,7 @@ class StructuresOracle {
         }
 
         boolean small(Holder.Reference<StructureSet> set) {
-            return possible(set) && !adapts(set.value()) && !set.key().identifier().getPath().equals("woodland_mansions");
+            return possible(set) && !adapts(set.value());
         }
 
         void region(int center, int reach) {
