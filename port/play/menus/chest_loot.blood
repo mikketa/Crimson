@@ -1,0 +1,506 @@
+// What a chest, a barrel, a dispenser or a pot holds the first time it is opened: port of net.minecraft.world.level.storage.loot.LootTable with the entries,
+// conditions and functions that those tables use, and of how fill spreads the stacks over the free slots.
+// A table that asks for anything else is left out and named in `missing`. Luck changes nothing here, since no table of these gives a quality or bonus rolls.
+// A seed of 0 takes the random sequence of the table, which `sequences` keeps from one chest to the next as the game's server does.
+namespace minecraft.chest_loot
+
+const FOLDERS: [str; 4] = ["chests", "barrels", "dispensers", "pots"]
+const COMMON: str = "type weight condition modifier"
+const INSTANT: [str; 3] = ["minecraft:instant_health", "minecraft:instant_damage", "minecraft:saturation"]
+
+@derive(Copy)
+struct Whole { least: i32, most: i32 }
+
+enum Test {
+    Luck(f32)
+    Biomes(Vec<bool>)
+    Not(u64)
+}
+
+struct Stew { effect: str, time: Whole, instant: bool }
+
+enum Change {
+    Count { count: Whole, add: bool }
+    Damage { least: f32, most: f32, add: bool }
+    EnchantOnce(Vec<u64>)
+    EnchantFor { levels: Whole, options: Vec<u64> }
+    Enchantments { which: Vec<(u64, Whole)>, add: bool }
+    Lead { by: minecraft.treasure_map.Search, mark: str, scale: i32 }
+    Name { name: minecraft.nbt.Tag, as_what: str }
+    Filter { needs_: Vec<str>, pass: u64, fail_: u64 }
+    Potion(str)
+    Stews(Vec<Stew>)
+    Horn(Vec<str>)
+    Ominous(Whole)
+    Discard
+}
+
+struct Modifier { when: Option<u64>, change: Change }
+
+enum What { Item(u32), Nothing, Table(str) }
+
+struct Entry { what: What, weight: i32, when: Option<u64>, modifiers: u64 }
+
+struct Pool { rolls: Whole, when: Option<u64>, entries: Vec<Entry>, modifiers: u64 }
+
+struct Table { sequence: str, pools: Vec<Pool>, modifiers: u64 }
+
+pub struct Chests {
+    enchantments: minecraft.enchanting.Enchantments
+    tables: Map<str, Table>
+    tests: Vec<Test>
+    lists: Vec<Vec<Modifier>>
+    missing: Vec<(str, str)>
+    sequences: Map<str, minecraft.random.RandomSource>
+    seed: i64
+}
+
+fn only(c: std.json.Cursor, names: str) fails { std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported } {
+    let known: Vec<str> = []
+    for name in names.split(" ") { known.push(name.clone()) }
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        let name = f.key_str()?
+        if !known.contains(name) { fail minecraft.density_json.Unsupported { what: name } }
+    }
+}
+
+fn whole(c: std.json.Cursor) -> Whole fails { std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported } {
+    let bounds = span(c)?
+    Whole { least: bounds.0.to_i32(), most: bounds.1.to_i32() }
+}
+
+fn span(c: std.json.Cursor) -> (f64, f64) fails { std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported } {
+    if c.kind()? == std.json.Kind.Number {
+        let value = c.as_f64()?
+        return (value, value)
+    }
+    if c.kind()? != std.json.Kind.Object { fail minecraft.density_json.Unsupported { what: "a named number" } }
+    let kind = c.field("type")?.as_str()?
+    if kind != "minecraft:uniform" { fail minecraft.density_json.Unsupported { what: kind } }
+    (c.field("min")?.as_f64()?, c.field("max")?.as_f64()?)
+}
+
+fn Whole.roll(w: Whole, mut random: minecraft.random.RandomSource) -> i32 {
+    if w.least >= w.most { w.least } else { random.next_int_bounded(w.most - w.least + 1) + w.least }
+}
+
+pub fn Chests.new(root: str, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, seed: i64) -> Chests
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let c = Chests {
+        enchantments: minecraft.enchanting.Enchantments.new(k)?, tables: Map.new(), tests: [], lists: [[]], missing: [], sequences: Map.new(), seed: seed
+    }
+    for folder in FOLDERS {
+        let names: Vec<str> = []
+        minecraft.crafting.file_names("$root/minecraft/loot_table/$folder", "$folder/", mut names)?
+        names.sort()
+        for name in names {
+            let text = std.sys.Fs.read_text("$root/minecraft/loot_table/$name.json")?
+            let table = c.table(k, biomes, std.json.Cursor.new(std.bytes.of_str(text))) catch {
+                minecraft.density_json.Unsupported { what } => {
+                    c.missing.push((name.clone(), what.clone()))
+                    continue
+                },
+                _ => ?,
+            }
+            let _ = c.tables.insert(name.clone(), move table)
+        }
+    }
+    c
+}
+
+fn Chests.table(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> Table
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    only(from, "type pools random_sequence modifier")?
+    let pools: Vec<Pool> = []
+    if from.get_field("pools")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(pool) {
+            only(pool, "rolls entries condition modifier")?
+            let entries: Vec<Entry> = []
+            let each = pool.field("entries")?
+            while each.next_elem()? is .Some(entry) { entries.push(c.entry(k, biomes, entry)?) }
+            pools.push(Pool {
+                rolls: whole(pool.field("rolls")?)?, when: c.condition(k, biomes, pool)?, entries: move entries, modifiers: c.modifiers(k, biomes, pool)?
+            })
+        }
+    }
+    Table { sequence: from.str_or("random_sequence", "")?, pools: move pools, modifiers: c.modifiers(k, biomes, from)? }
+}
+
+fn Chests.entry(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> Entry
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = from.field("type")?.as_str()?
+    let what = match kind {
+        "minecraft:item" => {
+            only(from, "$COMMON name")?
+            What.Item(k.find(from.field("name")?.as_str()?) ?? fail std.NotFound {})
+        },
+        "minecraft:empty" => {
+            only(from, COMMON)?
+            What.Nothing
+        },
+        "minecraft:loot_table" => {
+            only(from, "$COMMON value")?
+            let name = from.field("value")?.as_str()?
+            What.Table(name[10..name.len()].clone())
+        },
+        _ => fail minecraft.density_json.Unsupported { what: kind },
+    }
+    Entry { what: move what, weight: from.i64_or("weight", 1)?.to_i32(), when: c.condition(k, biomes, from)?, modifiers: c.modifiers(k, biomes, from)? }
+}
+
+fn Chests.condition(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> Option<u64>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let given = from.get_field("condition")? ?? return .None
+    .Some(c.read_test(k, biomes, given)?)
+}
+
+fn Chests.read_test(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if from.kind()? != std.json.Kind.Object { fail minecraft.density_json.Unsupported { what: "a named condition" } }
+    let kind = from.field("type")?.as_str()?
+    let made = match kind {
+        "minecraft:random_chance" => Test.Luck(std.num.parse_f32_bytes(from.field("chance")?.raw()?)?),
+        "minecraft:inverted" => Test.Not(c.read_test(k, biomes, from.field("term")?)?),
+        "minecraft:location_check" => {
+            only(from, "type predicate")?
+            let place = from.field("predicate")?
+            only(place, "biomes")?
+            Test.Biomes(minecraft.structure_placement.biome_set(k.root, biomes.list, place.field("biomes")?)?)
+        },
+        _ => fail minecraft.density_json.Unsupported { what: kind },
+    }
+    c.tests.push(move made)
+    c.tests.len() - 1
+}
+
+fn Chests.modifiers(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    c.list(k, biomes, from.get_field("modifier")? ?? return 0)?
+}
+
+fn Chests.list(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found: Vec<Modifier> = []
+    if from.kind()? == std.json.Kind.Array {
+        let list = from
+        while list.next_elem()? is .Some(each) { found.push(c.modifier(k, biomes, each)?) }
+    } else {
+        found.push(c.modifier(k, biomes, from)?)
+    }
+    c.lists.push(move found)
+    c.lists.len() - 1
+}
+
+fn Chests.modifier(mut c: Chests, k: minecraft.kinds.Kinds, biomes: minecraft.biome.Biomes, from: std.json.Cursor) -> Modifier
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if from.kind()? != std.json.Kind.Object { fail minecraft.density_json.Unsupported { what: "a named function" } }
+    let kind = from.field("type")?.as_str()?
+    let change = match kind {
+        "minecraft:set_count" => {
+            only(from, "type condition count add")?
+            Change.Count { count: whole(from.field("count")?)?, add: from.bool_or("add", false)? }
+        },
+        "minecraft:set_damage" => {
+            only(from, "type condition damage add")?
+            let damage = span(from.field("damage")?)?
+            Change.Damage { least: damage.0.to_f32(), most: damage.1.to_f32(), add: from.bool_or("add", false)? }
+        },
+        "minecraft:enchant_randomly" => {
+            only(from, "type condition options")?
+            Change.EnchantOnce(c.enchantments.read(from.field("options")?)?)
+        },
+        "minecraft:enchant_with_levels" => {
+            only(from, "type condition levels options")?
+            Change.EnchantFor { levels: whole(from.field("levels")?)?, options: c.enchantments.read(from.field("options")?)? }
+        },
+        "minecraft:set_enchantments" => {
+            only(from, "type condition enchantments add")?
+            let which: Vec<(u64, Whole)> = []
+            let fields = from.field("enchantments")?
+            while fields.next_field()? is .Some(f) { which.push((c.enchantments.find(f.key_str()?) ?? fail std.NotFound {}, whole(f.value)?)) }
+            Change.Enchantments { which: move which, add: from.bool_or("add", false)? }
+        },
+        "minecraft:exploration_map" => {
+            only(from, "type condition destination decoration zoom search_radius skip_existing_chunks")?
+            Change.Lead {
+                by: minecraft.treasure_map.Search {
+                    names: minecraft.treasure_map.structures(k.root, from.field("destination")?.as_str()?)?
+                    reach: from.i64_or("search_radius", 50)?.to_i32(), fresh: from.bool_or("skip_existing_chunks", true)?
+                }
+                mark: from.str_or("decoration", "minecraft:mansion")?, scale: from.i64_or("zoom", 2)?.to_i32()
+            }
+        },
+        "minecraft:set_name" => {
+            only(from, "type condition name target")?
+            Change.Name { name: minecraft.crafting.to_tag(from.field("name")?)?, as_what: from.str_or("target", "custom_name")? }
+        },
+        "minecraft:filtered" => {
+            only(from, "type condition item_filter on_pass on_fail")?
+            let filter = from.field("item_filter")?
+            only(filter, "predicates")?
+            let wanted: Vec<str> = []
+            let fields = filter.field("predicates")?
+            while fields.next_field()? is .Some(f) {
+                only(f.value, "")?
+                let name = f.key_str()?
+                wanted.push(name[10..name.len()].clone())
+            }
+            Change.Filter {
+                needs_: move wanted
+                pass: if from.get_field("on_pass")? is .Some(then) { c.list(k, biomes, then)? } else { 0 }
+                fail_: if from.get_field("on_fail")? is .Some(then) { c.list(k, biomes, then)? } else { 0 }
+            }
+        },
+        "minecraft:set_potion" => {
+            only(from, "type condition id")?
+            Change.Potion(from.field("id")?.as_str()?)
+        },
+        "minecraft:set_stew_effect" => {
+            only(from, "type condition effects")?
+            let stews: Vec<Stew> = []
+            let list = from.field("effects")?
+            while list.next_elem()? is .Some(each) {
+                let name = each.field("type")?.as_str()?
+                let instant = INSTANT[0] == name || INSTANT[1] == name || INSTANT[2] == name
+                stews.push(Stew { effect: move name, time: whole(each.field("duration")?)?, instant: instant })
+            }
+            Change.Stews(move stews)
+        },
+        "minecraft:set_instrument" => {
+            only(from, "type condition options")?
+            let name = from.field("options")?.as_str()?
+            if !name.starts_with("#") { fail minecraft.density_json.Unsupported { what: "a horn by its name" } }
+            let text = std.sys.Fs.read_text("${k.root}/minecraft/tags/instrument/${name[11..name.len()]}.json")?
+            let horns: Vec<str> = []
+            let list = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+            while list.next_elem()? is .Some(each) { horns.push(each.as_str()?) }
+            Change.Horn(move horns)
+        },
+        "minecraft:set_ominous_bottle_amplifier" => {
+            only(from, "type condition amplifier")?
+            Change.Ominous(whole(from.field("amplifier")?)?)
+        },
+        "minecraft:discard" => {
+            only(from, "type condition")?
+            Change.Discard
+        },
+        _ => fail minecraft.density_json.Unsupported { what: kind },
+    }
+    Modifier { when: c.condition(k, biomes, from)?, change: move change }
+}
+
+pub struct Site { ground: minecraft.structure.Ground, at: minecraft.pos.Pos }
+
+fn Chests.passes(c: Chests, site: Site, mut random: minecraft.random.RandomSource, when: Option<u64>) -> bool {
+    let which = when ?? return true
+    match c.tests[which] {
+        .Luck(chance) => random.next_float() < chance,
+        .Not(inner) => !c.passes(site, mut random, .Some(inner)),
+        .Biomes(allowed) => {
+            let memory = minecraft.density.Context.new(true)
+            allowed[site.ground.biomes.at_block(site.ground.generator.graph, mut memory, site.at.x, site.at.y, site.at.z)]
+        },
+    }
+}
+
+fn Chests.change(
+    c: Chests, k: minecraft.kinds.Kinds, mut atlas: minecraft.treasure_map.Atlas, mut structures: minecraft.structure.Structures, site: Site
+    mut random: minecraft.random.RandomSource, list: u64, move s: minecraft.item_stack.ItemStack,
+) -> minecraft.item_stack.ItemStack {
+    for m in c.lists[list] {
+        if !c.passes(site, mut random, m.when) { continue }
+        match m.change {
+            .Count { count, add } => { s.count = (if add { s.size() } else { 0 }) + count.roll(mut random) },
+            .Damage { least, most, add } => {
+                if !s.wears(k) { continue }
+                let limit = s.wear_limit(k).to_f32()
+                let base = if add { 1.0f32 - s.wear(k).to_f32() / limit } else { 0.0f32 }
+                let left = (if least >= most { least } else { random.next_float() * (most - least) + least }) + base
+                let part = 1.0f32 - std.num.min(std.num.max(left, 0.0f32), 1.0f32)
+                s.set_wear(k, (part * limit).floor().to_i32())
+            },
+            .EnchantOnce(options) => { s = c.enchantments.enchant_once(k, mut random, move s, options) },
+            .EnchantFor { levels, options } => {
+                let cost = levels.roll(mut random)
+                s = c.enchantments.enchant(k, mut random, move s, cost, options)
+            },
+            .Enchantments { which, add } => {
+                if minecraft.enchanting.is_book(k, s) { s = minecraft.item_stack.ItemStack { item: k.find("enchanted_book") ?? 0, count: s.count, patch: s.patch.clone() } }
+                let known = minecraft.enchanting.levels(k, s)
+                for each in which {
+                    let name = c.enchantments.list[each.0].name.clone()
+                    let level = (if add { minecraft.enchanting.level_of(known, name) } else { 0 }) + each.1.roll(mut random)
+                    if level <= 0 { known.drop(name) } else { known.put(name, minecraft.nbt.Tag.Int(std.num.min(level, 255))) }
+                }
+                minecraft.enchanting.keep(k, mut s, move known)
+            },
+            .Lead { by, mark, scale } => atlas.lead(mut structures, site.ground, k, mut s, by, mark, scale, site.at),
+            .Name { name, as_what } => { if !s.is_empty() { s.set(k, as_what, name.clone()) } },
+            .Filter { needs_, pass, fail_ } => {
+                let fits = needs_.all { name => s.has(k, name) }
+                s = c.change(k, mut atlas, mut structures, site, mut random, if fits { pass } else { fail_ }, move s)
+            },
+            .Potion(name) => {
+                if s.is_empty() { continue }
+                let held = if s.get(k, "potion_contents") is .Some(t) && t is .Compound(own) { own.clone() } else { minecraft.nbt.Compound.new() }
+                held.put("potion", minecraft.nbt.Tag.text(name))
+                s.set(k, "potion_contents", minecraft.nbt.Tag.Compound(move held))
+            },
+            .Stews(stews) => {
+                if stews.is_empty() || k.names[s.kind().to_u64()] != "suspicious_stew" { continue }
+                let pick = random.next_int_bounded(stews.len().to_i32()).to_u64()
+                let time = stews[pick].time.roll(mut random) * (if stews[pick].instant { 1 } else { 20 })
+                let list = if s.get(k, "suspicious_stew_effects") is .Some(t) && t is .List(own) { own.clone() } else { [] }
+                let one = minecraft.nbt.Compound.new()
+                one.put("id", minecraft.nbt.Tag.text(stews[pick].effect))
+                if time != 160 { one.put("duration", minecraft.nbt.Tag.Int(time)) }
+                list.push(minecraft.nbt.Tag.Compound(move one))
+                s.set(k, "suspicious_stew_effects", minecraft.nbt.Tag.List(move list))
+            },
+            .Horn(horns) => {
+                if horns.is_empty() { continue }
+                let pick = random.next_int_bounded(horns.len().to_i32()).to_u64()
+                if !s.is_empty() { s.set(k, "instrument", minecraft.nbt.Tag.text(horns[pick])) }
+            },
+            .Ominous(amplifier) => {
+                let value = std.num.min(std.num.max(amplifier.roll(mut random), 0), 4)
+                if !s.is_empty() { s.set(k, "ominous_bottle_amplifier", minecraft.nbt.Tag.Int(value)) }
+            },
+            .Discard => { s = minecraft.item_stack.nothing() },
+        }
+    }
+    s
+}
+
+fn Chests.roll(
+    c: Chests, k: minecraft.kinds.Kinds, mut atlas: minecraft.treasure_map.Atlas, mut structures: minecraft.structure.Structures, site: Site
+    mut random: minecraft.random.RandomSource, name: str, after: Vec<u64>, open: Vec<str>, mut out: Vec<minecraft.item_stack.ItemStack>,
+) {
+    if open.contains(name) { return }
+    let table = c.tables.get_view(name) ?? return
+    let inside = open.clone()
+    inside.push(name.clone())
+    for pool in table.pools {
+        if !c.passes(site, mut random, pool.when) { continue }
+        for _ in 0..pool.rolls.roll(mut random) {
+            let fit: Vec<u64> = []
+            let total: i32 = 0
+            for i in 0..pool.entries.len() {
+                if !c.passes(site, mut random, pool.entries[i].when) || pool.entries[i].weight <= 0 { continue }
+                fit.push(i)
+                total += pool.entries[i].weight
+            }
+            if fit.is_empty() { continue }
+            let chosen = fit[0]
+            if fit.len() > 1 {
+                let left = random.next_int_bounded(total)
+                for i in fit {
+                    left -= pool.entries[i].weight
+                    chosen = i
+                    if left < 0 { break }
+                }
+            }
+            let then: Vec<u64> = [pool.entries[chosen].modifiers, pool.modifiers, table.modifiers]
+            for list in after { then.push(list) }
+            match pool.entries[chosen].what {
+                .Nothing => (),
+                .Table(inner) => c.roll(k, mut atlas, mut structures, site, mut random, inner, then, inside, mut out),
+                .Item(item) => {
+                    let made = minecraft.item_stack.plain(item, 1)
+                    for list in then { made = c.change(k, mut atlas, mut structures, site, mut random, list, move made) }
+                    out.push(move made)
+                },
+            }
+        }
+    }
+}
+
+fn shuffle<T>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
+    for done in 1..list.len() {
+        let last = list.len() - done
+        list.swap(last, random.next_int_bounded((last + 1).to_i32()).to_u64())
+    }
+}
+
+fn spread(move from: Vec<minecraft.item_stack.ItemStack>, room: i32, mut random: minecraft.random.RandomSource) -> Vec<minecraft.item_stack.ItemStack> {
+    let single: Vec<minecraft.item_stack.ItemStack> = []
+    let several: Vec<minecraft.item_stack.ItemStack> = []
+    for s in from {
+        if s.is_empty() { continue }
+        if s.count > 1 { several.push(s.clone()) } else { single.push(s.clone()) }
+    }
+    while room - single.len().to_i32() - several.len().to_i32() > 0 && !several.is_empty() {
+        let pick = if several.len() == 1 { 0 } else { random.next_int_bounded(several.len().to_i32()).to_u64() }
+        let one = several[pick].clone()
+        let _ = several.try_remove(pick)
+        let other = one.split(Whole { least: 1, most: one.count / 2 }.roll(mut random))
+        if one.count > 1 && random.next_boolean() { several.push(move one) } else { single.push(move one) }
+        if other.count > 1 && random.next_boolean() { several.push(move other) } else { single.push(move other) }
+    }
+    for s in several { single.push(s.clone()) }
+    shuffle(mut single, mut random)
+    single
+}
+
+@overflow(wrap)
+fn sequence(seed: i64, name: str) -> minecraft.random.RandomSource {
+    let low = seed.to_u64() ^ minecraft.random.SILVER_RATIO_64
+    let own = minecraft.random.seed_from_hash_of(name)
+    minecraft.random.RandomSource.xoroshiro_state(
+        minecraft.random.mix_stafford13(low ^ own.lo), minecraft.random.mix_stafford13((low + minecraft.random.GOLDEN_RATIO_64) ^ own.hi)
+    )
+}
+
+pub fn pending(entity: minecraft.nbt.Compound) -> Option<(str, i64)> {
+    let name = entity.string("LootTable")?
+    let short = if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+    .Some((short, entity.whole("LootTableSeed") ?? 0))
+}
+
+pub fn Chests.fill(
+    mut c: Chests, k: minecraft.kinds.Kinds, mut atlas: minecraft.treasure_map.Atlas, mut structures: minecraft.structure.Structures, site: Site
+    name: str, seed: i64, mut slots: Vec<minecraft.item_stack.ItemStack>,
+) -> bool {
+    let table = c.tables.get_view(name) ?? return false
+    let own = table.sequence.clone()
+    let random = if seed != 0 { minecraft.random.RandomSource.legacy(seed) } else { c.sequences.lookup(own) ?? sequence(c.seed, own) }
+    let rolled: Vec<minecraft.item_stack.ItemStack> = []
+    c.roll(k, mut atlas, mut structures, site, mut random, name, [], [], mut rolled)
+    let stacks: Vec<minecraft.item_stack.ItemStack> = []
+    for s in rolled {
+        let limit = s.limit(k)
+        let count = s.size()
+        while count > 0 {
+            stacks.push(s.with_count(std.num.min(limit, count)))
+            count -= limit
+        }
+    }
+    let free: Vec<u64> = []
+    for i in 0..slots.len() { if slots[i].is_empty() { free.push(i) } }
+    shuffle(mut free, mut random)
+    for s in spread(move stacks, free.len().to_i32(), mut random) {
+        if free.is_empty() { break }
+        slots[free[free.len() - 1]] = s.clone()
+        free.truncate(free.len() - 1)
+    }
+    if seed == 0 { let _ = c.sequences.insert(own, move random) }
+    true
+}
