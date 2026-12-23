@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/crimson.svg" alt="Crimson" width="640">
+<img src="docs/assets/crimson.svg" alt="Crimson" width="520">
 
 **Minecraft: Java Edition 26.3, rewritten in [Blood](https://blood-lang.org).**
 
