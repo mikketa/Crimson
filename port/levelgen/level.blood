@@ -73,6 +73,12 @@ pub fn Level.load(mut l: Level, x: i32, z: i32) -> u64 {
     if l.places.lookup(place_key(x, z)) is .Some(known) { return known }
     let c = l.terrain.generate(x, z)
     let minecraft.terrain.Column { chunk, biomes } = move c
+    l.keep(move chunk, move biomes)
+}
+
+pub fn Level.keep(mut l: Level, move chunk: minecraft.chunk.Chunk, move biomes: Vec<u32>) -> u64 {
+    let x = chunk.x
+    let z = chunk.z
     let heights: Vec<i32> = Vec.filled(1024, chunk.min_y)
     for map in 0..4u64 {
         for column in 0..256u64 {

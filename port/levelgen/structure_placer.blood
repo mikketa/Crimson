@@ -1,0 +1,162 @@
+// The structures part of the "features" step of a chunk. Port of ChunkGenerator.applyBiomeDecoration and StructureStart.placeInChunk.
+// A structure keeps the seed of its rank among the structures of its step, sorted by name.
+// The starts of one structure come in the order of fastutil's LongOpenHashSet.
+namespace minecraft.structure_placer
+
+pub struct Ranked { name: str, structure: Option<u64> }
+
+pub struct Placer {
+    bodies: Map<str, minecraft.structure_template.Body>
+    all: Vec<minecraft.processors.Processor>
+    chains: Vec<Vec<u64>>
+    steps: Vec<Vec<Ranked>>
+    features: Map<str, u64>
+}
+
+const STEPS: [str; 11] = [
+    "raw_generation", "lakes", "local_modifications", "underground_structures", "surface_structures", "strongholds", "underground_ores",
+    "underground_decoration", "fluid_springs", "vegetal_decoration", "top_layer_modification",
+]
+const JIGSAWS: u64 = 0
+const NO_STRUCTURE_BLOCK: u64 = 1
+const NO_AIR: u64 = 2
+const ON_GROUND: u64 = 3
+
+pub fn Placer.load(root: str, mut l: minecraft.level.Level, mut r: minecraft.recipes.Recipes) -> Placer
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let p = Placer { bodies: Map.new(), all: [], chains: [], steps: [], features: Map.new() }
+    p.all.push(.Jigsaws)
+    p.all.push(minecraft.processors.ignoring(l, ["structure_block"]))
+    p.all.push(minecraft.processors.ignoring(l, ["air", "structure_block"]))
+    p.all.push(.Gravity { map: .WorldSurfaceWg, offset: -1 })
+    let names: Vec<str> = []
+    for name in l.terrain.structures.store.templates.keys() { names.push(name.clone()) }
+    for name in names {
+        if l.terrain.structures.store.unpacked(name)? is .Some(found) {
+            p.bodies.insert(name.clone(), minecraft.structure_template.Body.read(l.terrain.generator.states, found))
+        }
+    }
+    let lists: Map<str, Vec<u64>> = Map.new()
+    for i in 0..l.terrain.structures.store.elements.len() {
+        let e: view minecraft.structure_template.Element = l.terrain.structures.store.elements[i]
+        let chain: Vec<u64> = []
+        let rigid = e.rigid
+        let keeps_air = e.keeps_air
+        let list = e.processors.clone()
+        if e.content is .Feature(name) {
+            let id = name.clone()
+            let feature = r.placed_feature(mut l, id)?
+            p.features.insert(id, feature)
+        }
+        if keeps_air { chain.push(NO_STRUCTURE_BLOCK) }
+        chain.push(JIGSAWS)
+        if list != "" {
+            if !lists.contains(list) {
+                let own: Vec<u64> = []
+                for processor in move minecraft.processors.read_list(mut l, root, list)? {
+                    own.push(p.all.len())
+                    p.all.push(processor)
+                }
+                lists.insert(list.clone(), move own)
+            }
+            for processor in lists.lookup(list) ?? [] { chain.push(processor) }
+        }
+        if !rigid { chain.push(ON_GROUND) }
+        if !keeps_air { chain.push(NO_AIR) }
+        p.chains.push(move chain)
+    }
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list("$root/minecraft/worldgen/structure")? {
+        if entry.name.ends_with(".json") { files.push(entry.name[0..entry.name.len() - 5].clone()) }
+    }
+    files.sort()
+    for _ in STEPS { p.steps.push([]) }
+    for file in files {
+        let text = minecraft.recipes.read_registry(root, "structure", "minecraft:$file")?
+        let bytes = std.bytes.of_str(text)
+        let step = std.json.Cursor.new(bytes).field("step")?.as_str()?
+        let known: Option<u64> = .None
+        for i in 0..l.terrain.structures.list.len() {
+            if l.terrain.structures.list[i].name == "minecraft:$file" { known = .Some(i) }
+        }
+        for i in 0..STEPS.len() {
+            if STEPS[i] == step { p.steps[i].push(Ranked { name: "minecraft:$file", structure: known }) }
+        }
+    }
+    p
+}
+
+pub fn area(l: minecraft.level.Level, x: i32, z: i32) -> minecraft.structure_template.Box {
+    let g: view minecraft.generator.Generator = l.terrain.generator
+    minecraft.structure_template.Box {
+        min_x: x * 16, min_y: g.world_min_y + 1, min_z: z * 16, max_x: x * 16 + 15, max_y: g.world_min_y + g.world_height - 1, max_z: z * 16 + 15
+    }
+}
+
+fn Placer.element(
+    p: Placer, mut l: minecraft.level.Level, r: minecraft.recipes.Recipes, mut random: minecraft.random.RandomSource, element: u64,
+    at: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
+    box: minecraft.structure_template.Box, soaks: bool,
+) -> bool {
+    let e: view minecraft.structure_template.Element = l.terrain.structures.store.elements[element]
+    let wet = e.soaks ?? soaks
+    let content = e.content.clone()
+    match content {
+        .Nothing => true,
+        .Single(name) => {
+            let .Some(body) = p.bodies.get_view(name) else { return false }
+            let s = minecraft.structure_template.Settings { turn: turn, box: box, known_shape: true, soaks: wet, finalizes: true, later: false }
+            body.place(mut l, mut random, at, reference, s, p.all, p.chains[element])
+        },
+        .Parts(parts) => {
+            for part in parts {
+                if !p.element(mut l, r, mut random, part, at, reference, turn, box, soaks) { return false }
+            }
+            true
+        },
+        .Feature(name) => {
+            let .Some(feature) = p.features.lookup(name) else { return false }
+            if r.placed[feature].refused.is_some() { return false }
+            r.place(mut l, mut random, feature, at.global())
+        },
+    }
+}
+
+pub fn Placer.place_start(
+    p: Placer, mut l: minecraft.level.Level, r: minecraft.recipes.Recipes, mut random: minecraft.random.RandomSource, set: u64, x: i32, z: i32,
+    box: minecraft.structure_template.Box,
+) {
+    let work: Vec<minecraft.jigsaw.Piece> = []
+    let reference = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
+    let soaks = true
+    if l.terrain.structures.start(set, x, z) is .Some(start) {
+        if start.pieces is .Jigsaw(pieces) {
+            let first = pieces[0].box
+            reference = minecraft.structure_template.Pos { x: first.center().x, y: first.min_y, z: first.center().z }
+            for piece in pieces {
+                if piece.box.meets(box) { work.push(piece.clone()) }
+            }
+            if l.terrain.structures.list[start.structure].kind is .Jigsaw(rules) { soaks = rules.soaks }
+        }
+    }
+    for piece in work {
+        let _ = p.element(mut l, r, mut random, piece.element, piece.position, reference, piece.rotation, box, soaks)
+    }
+}
+
+pub fn Placer.place(
+    p: Placer, mut l: minecraft.level.Level, r: minecraft.recipes.Recipes, mut random: minecraft.random.RandomSource, seed: i64, step: u64,
+    near: Vec<minecraft.structure.Reference>,
+) {
+    if step >= p.steps.len() { return }
+    let box = area(l, l.center_x, l.center_z)
+    for i in 0..p.steps[step].len() {
+        random.set_feature_seed(seed, i.to_i32(), step.to_i32())
+        let .Some(structure) = p.steps[step][i].structure else { continue }
+        for from in near {
+            if from.structure == structure { p.place_start(mut l, r, mut random, from.set, from.x, from.z, box) }
+        }
+    }
+}

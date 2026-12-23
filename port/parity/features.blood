@@ -3,7 +3,7 @@
 // and "custom" then runs the placed features written in the file, for what the Overworld doesn't use.
 namespace minecraft.features_parity
 
-fn text_hash(s: str) -> u64 { minecraft.random.java_hash(s).to_i64().to_u64() }
+pub fn text_hash(s: str) -> u64 { minecraft.random.java_hash(s).to_i64().to_u64() }
 
 fn mix(hash: u64, value: i32) -> u64 { minecraft.parity.mix(hash, value.to_i64().to_u64()) }
 
@@ -91,6 +91,11 @@ fn dump_chunk(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
             minecraft.parity.line(mut b, "decorated_heights", heights)
         }
     }
+    dump_later(mut b, l, slot)
+}
+
+pub fn dump_later(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
+    let s: view minecraft.level.Slot = l.slots[slot]
     let later: u64 = 0
     for section in 0..(s.chunk.height / 16).to_u64() {
         for i in s.chunk.fluid_order {

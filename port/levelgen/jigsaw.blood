@@ -25,6 +25,7 @@ pub struct Rules {
     aliases: Vec<Alias>
     padding_bottom: i32
     padding_top: i32
+    soaks: bool
 }
 
 @derive(Copy)
@@ -106,12 +107,14 @@ pub fn Rules.read(mut s: minecraft.structure_template.Store, c: std.json.Cursor)
     if c.get_field("start_jigsaw_name")? is .Some(name) { start_jigsaw = .Some(s.name_id(name.as_str()?)) }
     let aliases: Vec<Alias> = []
     if c.get_field("pool_aliases")? is .Some(list) { aliases = read_aliases(mut s, list)? }
+    let soaks = true
+    if c.get_field("liquid_settings")? is .Some(v) { soaks = v.as_str()? == "apply_waterlogging" }
     Rules {
         start_pool: s.pool_id(c.field("start_pool")?.as_str()?), start_jigsaw: start_jigsaw
         depth: c.field("size")?.as_i64()?.to_i32(), start_height: minecraft.provider.HeightProvider.read(c.field("start_height")?)?
         expansion: c.field("use_expansion_hack")?.as_bool()?, projection: projection
         horizontal: horizontal.to_i32(), vertical: vertical.to_i32(), aliases: move aliases
-        padding_bottom: bottom.to_i32(), padding_top: top.to_i32()
+        padding_bottom: bottom.to_i32(), padding_top: top.to_i32(), soaks: soaks
     }
 }
 

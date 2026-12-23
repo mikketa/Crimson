@@ -1,0 +1,341 @@
+// Structure processors: what happens to the blocks of a template between its file and the world. Port of StructureProcessor and its types.
+namespace minecraft.processors
+
+pub enum Check {
+    Always
+    Block(u64)
+    State(minecraft.block.State)
+    Chance { block: u64, chance: f32 }
+    Tag(u64)
+}
+
+pub struct Line { min_chance: f32, max_chance: f32, min: i32, max: i32, axis: str }
+
+pub struct Rule { input: Check, place: Check, line: Option<Line>, output: minecraft.block.State, loot: str }
+
+pub enum Processor {
+    Ignore(Vec<u64>)
+    Rules(Vec<Rule>)
+    Age(f32)
+    Gravity { map: minecraft.level.Heightmap, offset: i32 }
+    Protected(u64)
+    Rot { set: Option<u64>, integrity: f32 }
+    Jigsaws
+    Blackstone
+    Lava
+    Capped { inner: Vec<Processor>, limit: minecraft.provider.IntProvider }
+}
+
+fn block_set(mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let name = c.as_str()?
+        if name.starts_with("#") {
+            let short = name[name.find(":")? + 1..name.len()].clone()
+            return l.traits.tag(l.terrain.generator.states, short)?
+        }
+    }
+    let set = minecraft.block_tags.BlockSet.new(l.terrain.generator.states)
+    if c.kind()? == std.json.Kind.Str { set.add(l.terrain.generator.states, block(l, c.as_str()?)?) } else {
+        let list = c
+        while list.next_elem()? is .Some(e) { set.add(l.terrain.generator.states, block(l, e.as_str()?)?) }
+    }
+    l.traits.sets.push(move set)
+    l.traits.sets.len() - 1
+}
+
+fn block(l: minecraft.level.Level, name: str) -> u64 fails { std.NotFound } {
+    l.terrain.generator.states.block(l.terrain.generator.states.find(name) ?? fail std.NotFound {})
+}
+
+fn check(mut l: minecraft.level.Level, c: std.json.Cursor) -> Check
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = minecraft.density_json.qualified(c.field("predicate_type")?.as_str()?)
+    match kind {
+        "minecraft:always_true" => .Always,
+        "minecraft:block_match" => .Block(block(l, c.field("block")?.as_str()?)?),
+        "minecraft:blockstate_match" => .State(l.terrain.generator.states.read(c.field("block_state")?)?),
+        "minecraft:random_block_match" => .Chance { block: block(l, c.field("block")?.as_str()?)?, chance: c.field("probability")?.as_f64()?.to_f32() },
+        "minecraft:tag_match" => {
+            let name = minecraft.density_json.qualified(c.field("tag")?.as_str()?)
+            let short = name[name.find(":")? + 1..name.len()].clone()
+            let set = l.traits.tag(l.terrain.generator.states, short)?
+            .Tag(set)
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "rule test $kind" },
+    }
+}
+
+fn number(c: std.json.Cursor, name: str) -> f64 fails { std.json.Bad } { if c.get_field(name)? is .Some(v) { v.as_f64()? } else { 0.0 } }
+
+fn line(c: std.json.Cursor) -> Option<Line> fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let kind = minecraft.density_json.qualified(c.field("predicate_type")?.as_str()?)
+    if kind == "minecraft:always_true" { return .None }
+    if kind != "minecraft:axis_aligned_linear_pos" { fail minecraft.density_json.Unsupported { what: "position test $kind" } }
+    let axis = "y"
+    if c.get_field("axis")? is .Some(v) { axis = v.as_str()? }
+    .Some(Line {
+        min_chance: number(c, "min_chance")?.to_f32(), max_chance: number(c, "max_chance")?.to_f32(), min: number(c, "min_dist")?.to_i32()
+        max: number(c, "max_dist")?.to_i32(), axis: axis
+    })
+}
+
+fn rule(mut l: minecraft.level.Level, c: std.json.Cursor) -> Rule
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let along: Option<Line> = .None
+    if c.get_field("position_predicate")? is .Some(p) { along = line(p)? }
+    let loot = ""
+    if c.get_field("block_entity_modifier")? is .Some(m) {
+        let kind = minecraft.density_json.qualified(m.field("type")?.as_str()?)
+        if kind == "minecraft:append_loot" { loot = m.field("loot_table")?.as_str()? } else if kind != "minecraft:passthrough" {
+            fail minecraft.density_json.Unsupported { what: "block entity modifier $kind" }
+        }
+    }
+    let input = check(mut l, c.field("input_predicate")?)?
+    let place = check(mut l, c.field("location_predicate")?)?
+    Rule { input: move input, place: move place, line: move along, output: l.terrain.generator.states.read(c.field("output_state")?)?, loot: loot }
+}
+
+pub fn read(mut l: minecraft.level.Level, c: std.json.Cursor) -> Processor
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = minecraft.density_json.qualified(c.field("processor_type")?.as_str()?)
+    match kind {
+        "minecraft:rule" => {
+            let rules: Vec<Rule> = []
+            let list = c.field("rules")?
+            while list.next_elem()? is .Some(e) { rules.push(rule(mut l, e)?) }
+            .Rules(move rules)
+        },
+        "minecraft:block_rot" => {
+            let set: Option<u64> = .None
+            if c.get_field("rottable_blocks")? is .Some(v) { set = .Some(block_set(mut l, v)?) }
+            .Rot { set: set, integrity: c.field("integrity")?.as_f64()?.to_f32() }
+        },
+        "minecraft:protected_blocks" => .Protected(block_set(mut l, c.field("value")?)?),
+        "minecraft:capped" => {
+            let inner = read(mut l, c.field("delegate")?)?
+            .Capped { inner: [move inner], limit: minecraft.provider.IntProvider.read(c.field("limit")?)? }
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "structure processor $kind" },
+    }
+}
+
+pub fn read_list(mut l: minecraft.level.Level, root: str, name: str) -> Vec<Processor>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = minecraft.recipes.read_registry(root, "processor_list", name)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let out: Vec<Processor> = []
+    let list = if c.kind()? == std.json.Kind.Object { c.field("processors")? } else { c }
+    while list.next_elem()? is .Some(e) { out.push(read(mut l, e)?) }
+    out
+}
+
+pub fn ignoring(l: minecraft.level.Level, names: Vec<str>) -> Processor {
+    let list: Vec<u64> = []
+    for name in names { list.push(l.terrain.generator.states.block(l.terrain.generator.states.intern(name))) }
+    .Ignore(move list)
+}
+
+fn seeded(p: minecraft.structure_template.Pos) -> minecraft.random.RandomSource {
+    minecraft.random.RandomSource.legacy(minecraft.mth.get_seed(p.x, p.y, p.z))
+}
+
+fn Check.passes(c: Check, l: minecraft.level.Level, state: minecraft.block.State, mut random: minecraft.random.RandomSource) -> bool {
+    match c {
+        .Always => true,
+        .Block(b) => l.terrain.generator.states.block(state) == b,
+        .State(s) => state == s,
+        .Chance { block: b, chance } => l.terrain.generator.states.block(state) == b && random.next_float() < chance,
+        .Tag(set) => l.traits.has(set, state),
+    }
+}
+
+fn Line.passes(
+    r: Line, p: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos, mut random: minecraft.random.RandomSource,
+) -> bool {
+    let d = if r.axis == "x" { p.x - reference.x } else if r.axis == "y" { p.y - reference.y } else { p.z - reference.z }
+    let dist = if d < 0 { -d } else { d }
+    let part = (dist.to_f32() - r.min.to_f32()) / (r.max.to_f32() - r.min.to_f32())
+    let roll = random.next_float()
+    roll <= (if part < 0.0 { r.min_chance } else if part > 1.0 { r.max_chance } else { minecraft.mth.lerp(part, r.min_chance, r.max_chance) })
+}
+
+const BLACK: [str; 46] = [
+    "cobblestone", "blackstone", "mossy_cobblestone", "blackstone", "stone", "polished_blackstone", "stone_bricks", "polished_blackstone_bricks",
+    "mossy_stone_bricks", "polished_blackstone_bricks", "cobblestone_stairs", "blackstone_stairs", "mossy_cobblestone_stairs",
+    "blackstone_stairs", "stone_stairs", "polished_blackstone_stairs", "stone_brick_stairs", "polished_blackstone_brick_stairs",
+    "mossy_stone_brick_stairs", "polished_blackstone_brick_stairs", "cobblestone_slab", "blackstone_slab", "mossy_cobblestone_slab",
+    "blackstone_slab", "smooth_stone_slab", "polished_blackstone_slab", "stone_slab", "polished_blackstone_slab", "stone_brick_slab",
+    "polished_blackstone_brick_slab", "mossy_stone_brick_slab", "polished_blackstone_brick_slab", "stone_brick_wall",
+    "polished_blackstone_brick_wall", "mossy_stone_brick_wall", "polished_blackstone_brick_wall", "cobblestone_wall", "blackstone_wall",
+    "mossy_cobblestone_wall", "blackstone_wall", "chiseled_stone_bricks", "chiseled_polished_blackstone", "cracked_stone_bricks",
+    "cracked_polished_blackstone_bricks", "iron_bars", "iron_chain",
+]
+
+fn blackened(s: minecraft.block.States, state: minecraft.block.State) -> minecraft.block.State {
+    let name = s.name(state)
+    let own = name[10..name.len()]
+    for i in 0..23u64 {
+        if BLACK[i * 2] != own { continue }
+        let out = s.intern(BLACK[i * 2 + 1])
+        for property in ["facing", "half", "type"] {
+            if s.get(state, property) is .Some(value) { out = s.with(out, property, value) }
+        }
+        return out
+    }
+    state
+}
+
+fn stairs(s: minecraft.block.States, mut random: minecraft.random.RandomSource, name: str) -> minecraft.block.State {
+    let side = minecraft.survival.side_name(minecraft.survival.HORIZONTAL[random.next_int_bounded(4).to_u64()])
+    s.with(s.with(s.intern(name), "facing", side), "half", if random.next_int_bounded(2) == 0 { "top" } else { "bottom" })
+}
+
+fn pick(
+    mut random: minecraft.random.RandomSource, mossiness: f32, plain: [minecraft.block.State; 2], mossy: [minecraft.block.State; 2],
+) -> minecraft.block.State {
+    let moss = random.next_float() < mossiness
+    let i = random.next_int_bounded(2).to_u64()
+    if moss { mossy[i] } else { plain[i] }
+}
+
+fn aged(
+    s: minecraft.block.States, mut random: minecraft.random.RandomSource, mossiness: f32, state: minecraft.block.State,
+) -> minecraft.block.State {
+    let name = s.name(state)
+    if name == "minecraft:stone_bricks" || name == "minecraft:stone" || name == "minecraft:chiseled_stone_bricks" {
+        if random.next_float() >= 0.5 { return state }
+        let plain = [s.intern("cracked_stone_bricks"), stairs(s, mut random, "stone_brick_stairs")]
+        let mossy = [s.intern("mossy_stone_bricks"), stairs(s, mut random, "mossy_stone_brick_stairs")]
+        return pick(mut random, mossiness, plain, mossy)
+    }
+    if name.ends_with("_stairs") {
+        if random.next_float() >= 0.5 { return state }
+        let mossy = [minecraft.recipes.copied(s, state, s.intern("mossy_stone_brick_stairs")), s.intern("mossy_stone_brick_slab")]
+        return pick(mut random, mossiness, [s.intern("stone_slab"), s.intern("stone_brick_slab")], mossy)
+    }
+    if name.ends_with("_slab") && random.next_float() < mossiness { return minecraft.recipes.copied(s, state, s.intern("mossy_stone_brick_slab")) }
+    if name.ends_with("_wall") && random.next_float() < mossiness { return minecraft.recipes.copied(s, state, s.intern("mossy_stone_brick_wall")) }
+    if name == "minecraft:obsidian" && random.next_float() < 0.15 { s.intern("crying_obsidian") } else { state }
+}
+
+fn data(
+    nbts: Vec<minecraft.nbt.Compound>, made: Vec<minecraft.nbt.Compound>, nbt: i32,
+) -> minecraft.nbt.Compound {
+    if nbt == 0 { return minecraft.nbt.Compound.new() }
+    if nbt > 0 { nbts[(nbt - 1).to_u64()].clone() } else { made[(-nbt - 1).to_u64()].clone() }
+}
+
+fn Processor.apply(
+    r: Processor, l: minecraft.level.Level, nbts: Vec<minecraft.nbt.Compound>, mut made: Vec<minecraft.nbt.Compound>,
+    mut c: minecraft.structure_template.Cell, own: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos,
+) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    match r {
+        .Ignore(list) => return !list.contains(s.block(c.state)),
+        .Rules(rules) => {
+            let random = seeded(c.pos)
+            for rule in rules {
+                if !rule.input.passes(l, c.state, mut random) || !rule.place.passes(l, l.get(c.pos.global()), mut random) { continue }
+                if rule.line is .Some(line) && !line.passes(c.pos, reference, mut random) { continue }
+                c.state = rule.output
+                if rule.loot != "" {
+                    let kept = data(nbts, made, c.nbt)
+                    kept.put("LootTable", minecraft.nbt.Tag.text(rule.loot))
+                    kept.put("LootTableSeed", .Long(random.next_long()))
+                    made.push(move kept)
+                    c.nbt = -made.len().to_i32()
+                }
+                return true
+            }
+        },
+        .Age(mossiness) => {
+            let random = seeded(c.pos)
+            c.state = aged(s, mut random, mossiness, c.state)
+        },
+        .Gravity { map, offset } => c.pos.y = l.height(map, c.pos.x, c.pos.z) + offset + own.y,
+        .Protected(set) => return !l.traits.has(set, l.get(c.pos.global())),
+        .Rot { set, integrity } => {
+            if set is .Some(only) && !l.traits.has(only, c.state) { return true }
+            let random = seeded(c.pos)
+            return random.next_float() <= integrity
+        },
+        .Jigsaws => {
+            if s.name(c.state) != "minecraft:jigsaw" || c.nbt == 0 { return true }
+            let kept = data(nbts, made, c.nbt)
+            let found = minecraft.structure_template.parse_state(s, minecraft.structure_template.text_of(kept, "final_state", "minecraft:air"))
+            let .Some(state) = found else { return false }
+            c.state = state
+            c.nbt = 0
+            return s.name(state) != "minecraft:structure_void"
+        },
+        .Blackstone => c.state = blackened(s, c.state),
+        .Lava => {
+            if s.name(l.get(c.pos.global())) == "minecraft:lava" && !s.full_collision(c.state) { c.state = minecraft.block.LAVA }
+        },
+        .Capped { .. } => {},
+    }
+    true
+}
+
+pub fn run(
+    l: minecraft.level.Level, all: Vec<Processor>, chain: Vec<u64>, nbts: Vec<minecraft.nbt.Compound>, mut made: Vec<minecraft.nbt.Compound>,
+    blocks: Vec<minecraft.structure_template.Cell>, at: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos,
+    s: minecraft.structure_template.Settings,
+) -> Vec<minecraft.structure_template.Cell> {
+    let whole = false
+    for i in chain { whole = whole || all[i] is .Capped { .. } }
+    let out: Vec<minecraft.structure_template.Cell> = []
+    let origins: Vec<minecraft.structure_template.Pos> = []
+    for b in blocks {
+        let c = b
+        c.pos = s.moved(b.pos).plus(at)
+        if !whole && !s.box.has(c.pos) { continue }
+        let kept = true
+        for i in chain {
+            kept = all[i].apply(l, nbts, mut made, mut c, b.pos, reference)
+            if !kept { break }
+        }
+        if !kept { continue }
+        out.push(c)
+        origins.push(b.pos)
+    }
+    if out.is_empty() { return out }
+    for i in chain {
+        let .Capped { inner, limit } = all[i] else { continue }
+        let base = minecraft.random.RandomSource.legacy(l.terrain.structures.placements.seed)
+        let random = base.fork_positional().at(at.x, at.y, at.z)
+        let most = std.num.min(limit.sample(mut random).to_i64(), out.len().to_i64())
+        if most < 1 { continue }
+        let order: Vec<u64> = []
+        for i in 0..out.len() { order.push(i) }
+        for left in 1..out.len() {
+            let i = out.len() - left
+            let j = random.next_int_bounded((i + 1).to_i32()).to_u64()
+            let taken = order[i]
+            order[i] = order[j]
+            order[j] = taken
+        }
+        let replaced: i64 = 0
+        for i in order {
+            if replaced >= most { break }
+            let c = out[i]
+            if !inner[0].apply(l, nbts, mut made, mut c, origins[i], reference) { continue }
+            if c.state == out[i].state && c.nbt == out[i].nbt { continue }
+            replaced += 1
+            out[i] = c
+        }
+    }
+    out
+}

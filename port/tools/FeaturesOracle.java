@@ -164,6 +164,10 @@ class FeaturesOracle {
                 Oracle.line("decorated_heights", heights);
             }
         }
+        later(c);
+    }
+
+    static void later(ChunkAccess c) {
         long later = 0;
         for (int s = 0; s < c.getPostProcessing().length; s++) {
             if (c.getPostProcessing()[s] == null) continue;

@@ -275,16 +275,18 @@ pub fn hashed_order(list: Vec<Reference>) -> Vec<Reference> {
     out
 }
 
-fn Structures.references(mut s: Structures, ground: Ground, x: i32, z: i32) -> Vec<Reference> {
+pub fn Structures.references(mut s: Structures, ground: Ground, x: i32, z: i32, every: bool = false) -> Vec<Reference> {
     let all: Vec<Reference> = []
     for set in 0..s.placements.sets.len() {
-        if !s.adapts(set) { continue }
+        if !every && !s.adapts(set) { continue }
         for from_x in x - REACH..=x + REACH {
             for from_z in z - REACH..=z + REACH {
                 if !s.prepare(ground, set, from_x, from_z) { continue }
                 let .Some(start) = s.start(set, from_x, from_z) else { continue }
-                if s.list[start.structure].adjustment == minecraft.beardifier.Adjustment.None { continue }
-                if !start.box.inflated(CLOSE).meets_area(x * 16, z * 16, x * 16 + 15, z * 16 + 15) { continue }
+                let adapts = s.list[start.structure].adjustment != minecraft.beardifier.Adjustment.None
+                if !adapts && !every { continue }
+                let box = if adapts { start.box.inflated(CLOSE) } else { start.box }
+                if !box.meets_area(x * 16, z * 16, x * 16 + 15, z * 16 + 15) { continue }
                 all.push(Reference { set: set, structure: start.structure, x: from_x, z: from_z })
             }
         }

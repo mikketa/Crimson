@@ -1,0 +1,145 @@
+// The blocks of structures, in the same order as tools/StructureBlocksOracle.java: every state turned and mirrored, then real starts
+// from parity/structure_blocks.txt (world, chunk, most chunks), placed chunk after chunk on a made-up ground with holes, water and lava, near the height of the structure.
+namespace minecraft.structure_blocks_parity
+
+struct Spot { x: i32, z: i32, most: i32 }
+
+const WORLDS: [str; 3] = ["minecraft:overworld", "minecraft:nether", "minecraft:end"]
+fn dump_turns(mut b: std.bytes.Bytes) {
+    let s = minecraft.block.States.new()
+    for block in 0..s.blocks.len() {
+        let first = s.blocks[block].first
+        let count = s.kinds[s.blocks[block].kind].traits.len()
+        for r in minecraft.structure_template.ROTATIONS {
+            let hash: u64 = 0
+            for i in first..first + count { hash = minecraft.parity.mix(hash, s.turned(s.at(i), r).id.to_u64()) }
+            minecraft.parity.line(mut b, "turned", hash)
+        }
+        for m in [minecraft.block.Mirror.LeftRight, minecraft.block.Mirror.FrontBack] {
+            let hash: u64 = 0
+            for i in first..first + count { hash = minecraft.parity.mix(hash, s.mirrored(s.at(i), m).id.to_u64()) }
+            minecraft.parity.line(mut b, "turned", hash)
+        }
+    }
+}
+
+@overflow(wrap)
+fn noise(x: i32, y: i32, z: i32) -> u32 {
+    let h = (x.to_u32() * 73428767) ^ (y.to_u32() * 912931) ^ (z.to_u32() * 42317861)
+    (h ^ (h >> 15)) * 2654435761 >> 16
+}
+
+fn ground(s: minecraft.block.States) -> [minecraft.block.State; 8] {
+    [
+        minecraft.block.AIR, minecraft.block.WATER, minecraft.block.LAVA, s.intern("gravel"), s.intern("dirt"), s.intern("deepslate"), minecraft.block.STONE,
+        minecraft.block.STONE,
+    ]
+}
+
+fn build(mut l: minecraft.level.Level, x: i32, z: i32, middle: i32) {
+    let g: view minecraft.generator.Generator = l.terrain.generator
+    let chunk = minecraft.chunk.Chunk.new(x, z, g.world_min_y, g.world_height)
+    let kinds = ground(g.states)
+    let grass = g.states.intern("grass_block")
+    let pool = noise(x, 77, z) % 4
+    let low = std.num.max(g.world_min_y, middle - 20)
+    for bz in 0..16i32 {
+        for bx in 0..16i32 {
+            let wx = (x * 16 + bx) >> 2
+            let wz = (z * 16 + bz) >> 2
+            let top = middle - 2 + (noise(wx, 1000, wz) % 5).to_i32()
+            for y in low..=middle + 3 {
+                let state = kinds[(noise(wx, y >> 2, wz) % 8).to_u64()]
+                if y == top { state = grass }
+                if y > top { state = if pool == 0 { minecraft.block.WATER } else if pool == 1 && y <= middle { minecraft.block.LAVA } else { minecraft.block.AIR } }
+                let i = chunk.index(bx, y, bz)
+                chunk.blocks[i] = state
+            }
+        }
+    }
+    let min_y = g.world_min_y
+    for column in 0..256u64 {
+        for down in 0..=middle + 3 - low {
+            let y = middle + 3 - down
+            let state = chunk.blocks[chunk.index((column % 16).to_i32(), y, (column / 16).to_i32())]
+            if state.is_air() { continue }
+            if chunk.world_surface[column] == min_y { chunk.world_surface[column] = y + 1 }
+            if state.blocks_motion() && chunk.ocean_floor[column] == min_y { chunk.ocean_floor[column] = y + 1 }
+        }
+    }
+    let _ = l.keep(move chunk, Vec.filled((g.world_height / 4 * 16).to_u64(), 0))
+}
+
+fn dump_slot(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
+    let c: view minecraft.chunk.Chunk = l.slots[slot].chunk
+    let hash: u64 = 0
+    for i in 0..c.blocks.len() { hash = minecraft.parity.mix(hash, c.blocks[i].id.to_u64()) }
+    minecraft.parity.line(mut b, "structure_blocks", hash)
+    hash = 0
+    for i in 0..1024u64 { hash = minecraft.parity.mix(hash, l.slots[slot].heights[i].to_i64().to_u64()) }
+    minecraft.parity.line(mut b, "structure_heights", hash)
+    minecraft.features_parity.dump_later(mut b, l, slot)
+}
+
+fn dump_start(mut b: std.bytes.Bytes, p: minecraft.structure_placer.Placer, mut l: minecraft.level.Level, r: minecraft.recipes.Recipes, spot: Spot) {
+    for set in 0..l.terrain.structures.placements.sets.len() {
+        let g = minecraft.structure.Ground { generator: l.terrain.generator, biomes: l.terrain.biomes }
+        if !l.terrain.structures.prepare(g, set, spot.x, spot.z) { continue }
+        let .Some(start) = l.terrain.structures.start(set, spot.x, spot.z) else { continue }
+        let box = start.box
+        let name = l.terrain.structures.list[start.structure].name.clone()
+        let random = minecraft.random.RandomSource.worldgen(0)
+        minecraft.parity.line(mut b, "placed_start", minecraft.features_parity.text_hash(name))
+        l.clear()
+        for x in (box.min_x >> 4) - 2..=(box.max_x >> 4) + 2 {
+            for z in (box.min_z >> 4) - 2..=(box.max_z >> 4) + 2 { build(mut l, x, z, box.min_y + (box.max_y - box.min_y) / 4) }
+        }
+        let done: i32 = 0
+        for x in box.min_x >> 4..=box.max_x >> 4 {
+            for z in box.min_z >> 4..=box.max_z >> 4 {
+                if done == spot.most { break }
+                done += 1
+                l.center(x, z)
+                random.set_feature_seed(x.to_i64() * 341873128712 + z.to_i64() * 132897987541, 3, 4)
+                p.place_start(mut l, r, mut random, set, spot.x, spot.z, minecraft.structure_placer.area(l, x, z))
+                minecraft.parity.line(mut b, "structure_random", random.next_long().to_u64())
+            }
+        }
+        for slot in 0..l.slots.len() { dump_slot(mut b, l, slot) }
+    }
+}
+
+fn number(text: str) -> i32 { (std.text.parse_i64(text) ?? 0).to_i32() }
+
+fn dump_starts(mut b: std.bytes.Bytes, root: str, starts: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    for world in 0..3u64 {
+        let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, WORLDS[world], minecraft.parity.DENSITY_SEEDS[0])?)?
+        let r = minecraft.recipes.Recipes.new(root)
+        let p = minecraft.structure_placer.Placer.load(root, mut l, mut r)?
+        if world == 0 {
+            let names: Vec<str> = []
+            for name in p.features.keys() { names.push(name.clone()) }
+            names.sort()
+            for name in names {
+                let ported: u64 = if r.placed[p.features.lookup(name) ?? 0].refused.is_none() { 1 } else { 0 }
+                minecraft.parity.line(mut b, "pool_feature", minecraft.parity.mix(minecraft.features_parity.text_hash(name), ported))
+            }
+        }
+        for line in starts.lines() {
+            let words = line.trim().split(" ")
+            if words.len() != 4 || number(words[0]).to_u64() != world { continue }
+            dump_start(mut b, p, mut l, r, Spot { x: number(words[1]), z: number(words[2]), most: number(words[3]) })
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str, starts: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    dump_turns(mut b)
+    dump_starts(mut b, root, starts)?
+}

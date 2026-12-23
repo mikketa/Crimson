@@ -1,0 +1,298 @@
+// Port of StructureTemplate.placeInWorld, with the blocks, block entities and entities of the structure files of the game.
+// Blocks go full ones first, then the others, then those with data, each group by y, x and z, as in Java.
+namespace minecraft.structure_template
+
+@derive(Copy)
+pub struct Cell { pos: Pos, state: minecraft.block.State, nbt: i32 }
+
+pub struct Guest { x: f64, y: f64, z: f64, block: Pos, nbt: minecraft.nbt.Compound }
+
+pub struct Body { size: Pos, palettes: Vec<Vec<Cell>>, nbts: Vec<minecraft.nbt.Compound>, guests: Vec<Guest> }
+
+@derive(Copy)
+pub struct Settings {
+    turn: Rotation
+    box: Box
+    mirror: minecraft.block.Mirror = minecraft.block.Mirror.None
+    pivot: Pos = Pos { x: 0, y: 0, z: 0 }
+    guests: bool = true
+    known_shape: bool = false
+    soaks: bool = true
+    finalizes: bool = false
+    later: bool = true
+}
+
+pub fn Pos.global(p: Pos) -> minecraft.pos.Pos { minecraft.pos.at(p.x, p.y, p.z) }
+
+pub fn local(p: minecraft.pos.Pos) -> Pos { Pos { x: p.x, y: p.y, z: p.z } }
+
+pub fn Settings.moved(s: Settings, p: Pos) -> Pos {
+    let x = if s.mirror == .FrontBack { -p.x } else { p.x }
+    let z = if s.mirror == .LeftRight { -p.z } else { p.z }
+    let c = s.pivot
+    match s.turn {
+        .Zero => Pos { x: x, y: p.y, z: z },
+        .Clockwise90 => Pos { x: c.x + c.z - z, y: p.y, z: c.z - c.x + x },
+        .Clockwise180 => Pos { x: c.x + c.x - x, y: p.y, z: c.z + c.z - z },
+        .Counterclockwise90 => Pos { x: c.x - c.z + z, y: p.y, z: c.x + c.z - x },
+    }
+}
+
+pub fn Settings.state(s: Settings, states: minecraft.block.States, state: minecraft.block.State) -> minecraft.block.State {
+    states.turned(states.mirrored(state, s.mirror), s.turn)
+}
+
+fn state_of(states: minecraft.block.States, t: minecraft.nbt.Tag) -> minecraft.block.State {
+    if t is .String(name) { return states.find(name) ?? minecraft.block.AIR }
+    let .Compound(c) = t else { return minecraft.block.AIR }
+    let state = states.find(text_of(c, "id", "")) ?? minecraft.block.AIR
+    if child(c, "properties") is .Some(p) && p is .Compound(given) {
+        for e in given.entries {
+            if e.value is .String(value) { state = states.try_with(state, e.name, value) ?? state }
+        }
+    }
+    state
+}
+
+pub fn parse_state(states: minecraft.block.States, text: str) -> Option<minecraft.block.State> {
+    let end = text.find("[") ?? text.find("{") ?? text.len()
+    let state = states.find(text[0..end])?
+    if end == text.len() || text.byte(end) != '[' { return .Some(state) }
+    let close = text.find("]") ?? return .None
+    for pair in text[end + 1..close].clone().split(",") {
+        let cut = pair.find("=") ?? return .None
+        state = states.try_with(state, pair[0..cut].trim(), pair[cut + 1..pair.len()].trim())?
+    }
+    .Some(state)
+}
+
+fn rank(states: minecraft.block.States, c: Cell) -> i32 { if c.nbt != 0 { 2 } else if states.full_collision(c.state) { 0 } else { 1 } }
+
+fn cells(states: minecraft.block.States, palette: Vec<minecraft.nbt.Tag>, blocks: Vec<Cell>) -> Vec<Cell> {
+    let known: Vec<minecraft.block.State> = []
+    for t in palette { known.push(state_of(states, t)) }
+    let ranked: [Vec<Cell>; 3] = [[], [], []]
+    for b in blocks {
+        let c = b
+        let i = b.state.id.to_u64()
+        c.state = if i < known.len() { known[i] } else { minecraft.block.AIR }
+        ranked[rank(states, c).to_u64()].push(c)
+    }
+    let out: Vec<Cell> = []
+    for i in 0..3u64 { for c in ranked[i] { out.push(c) } }
+    out
+}
+
+fn double_of(items: Vec<minecraft.nbt.Tag>, i: u64) -> f64 { if i < items.len() && items[i] is .Double(v) { v } else { 0.0 } }
+
+pub fn Body.read(states: minecraft.block.States, root: minecraft.nbt.Compound) -> Body {
+    let body = Body { size: pos_of(root, "size"), palettes: [], nbts: [], guests: [] }
+    let blocks: Vec<Cell> = []
+    if child(root, "blocks") is .Some(t) && t is .List(list) {
+        for item in list {
+            let .Compound(block) = item else { continue }
+            let nbt: i32 = 0
+            if child(block, "nbt") is .Some(n) && n is .Compound(data) {
+                body.nbts.push(data.clone())
+                nbt = body.nbts.len().to_i32()
+            }
+            let raw = minecraft.block.State { id: int_of(block, "state").to_u16(), flags: 0 }
+            blocks.push(Cell { pos: pos_of(block, "pos"), state: raw, nbt: nbt })
+        }
+    }
+    blocks.sort_by { a, b => if a.pos.y != b.pos.y { a.pos.y.cmp(b.pos.y) } else if a.pos.x != b.pos.x { a.pos.x.cmp(b.pos.x) } else {
+        a.pos.z.cmp(b.pos.z)
+    } }
+    if child(root, "palettes") is .Some(t) && t is .List(palettes) {
+        for p in palettes {
+            if p is .List(palette) { body.palettes.push(cells(states, palette, blocks)) }
+        }
+    } else if child(root, "palette") is .Some(t) && t is .List(palette) {
+        body.palettes.push(cells(states, palette, blocks))
+    }
+    if child(root, "entities") is .Some(t) && t is .List(list) {
+        for item in list {
+            let .Compound(guest) = item else { continue }
+            let at: [f64; 3] = [0.0; 3]
+            if child(guest, "pos") is .Some(p) && p is .List(items) {
+                for i in 0..3u64 { at[i] = double_of(items, i) }
+            }
+            if child(guest, "nbt") is .Some(n) && n is .Compound(data) {
+                body.guests.push(Guest { x: at[0], y: at[1], z: at[2], block: pos_of(guest, "blockPos"), nbt: data.clone() })
+            }
+        }
+    }
+    body
+}
+
+pub fn Store.unpacked(s: Store, id: str) -> Option<minecraft.nbt.Compound>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound, minecraft.density_json.Unsupported }
+{
+    let colon = id.find(":")?
+    let from = "${s.root}/${id[0..colon]}/structure/${id[colon + 1..id.len()]}.nbt"
+    if !std.sys.Fs.exists(from)? { return .None }
+    let packed = std.sys.Fs.read(from)?
+    let bytes = (try std.compress.gzip.decompress(packed, MAX_TEMPLATE_BYTES)).ok()
+    let .Some(plain) = bytes else { fail minecraft.density_json.Unsupported { what: "compression of the template $id" } }
+    let tag = minecraft.nbt.read(plain)
+    if tag is .Some(t) && t is .Compound(root) { return .Some(root.clone()) }
+    .None
+}
+
+pub fn holds_items(name: str) -> bool {
+    match name {
+        "minecraft:barrel" | "minecraft:dispenser" | "minecraft:dropper" | "minecraft:hopper" | "minecraft:crafter" | "minecraft:decorated_pot" => true,
+        _ => name.ends_with("chest") && name != "minecraft:ender_chest" || name.ends_with("shulker_box"),
+    }
+}
+
+struct Laid { at: minecraft.pos.Pos, nbt: i32 }
+
+fn is_source(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let kind = l.terrain.generator.states.fluid(state).kind
+    kind == .Water || kind == .Lava
+}
+
+fn pour(mut l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: minecraft.block.State) {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if s.fluid(fluid).kind != .Water || !minecraft.survival.holds(s, state, "waterlogged", "false") || minecraft.survival.holds(s, state, "type", "double") {
+        return
+    }
+    let wet = s.with(state, "waterlogged", "true")
+    let name = s.name(state)
+    if name.ends_with("campfire") || name.ends_with("candle") { wet = s.with(wet, "lit", "false") }
+    let _ = l.set(p, wet)
+    l.schedule(p, minecraft.block.WATER, true)
+}
+
+fn takes_liquid(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if s.get(state, "waterlogged").is_some() { return true }
+    let name = s.name(state)
+    name.starts_with("minecraft:kelp") || name.ends_with("seagrass")
+}
+
+const TOWARD: [minecraft.pos.Pos; 5] = [minecraft.pos.UP, minecraft.pos.NORTH, minecraft.pos.EAST, minecraft.pos.SOUTH, minecraft.pos.WEST]
+
+fn fill(mut l: minecraft.level.Level, waiting: Vec<minecraft.pos.Pos>, locked: Vec<minecraft.pos.Pos>) {
+    let left = waiting.clone()
+    let filled = true
+    while filled && !left.is_empty() {
+        filled = false
+        let kept: Vec<minecraft.pos.Pos> = []
+        for p in left {
+            let taken = l.get(p)
+            for d in TOWARD {
+                if is_source(l, taken) { break }
+                let beside = p.plus(d)
+                let other = l.get(beside)
+                if is_source(l, other) && !locked.contains(beside) { taken = other }
+            }
+            let state = l.get(p)
+            if is_source(l, taken) && takes_liquid(l, state) {
+                pour(mut l, p, state, taken)
+                filled = true
+            } else { kept.push(p) }
+        }
+        left = move kept
+    }
+}
+
+fn change(mut l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) {
+    let beside = p.plus(minecraft.survival.step(side))
+    let state = l.get(p)
+    let other = l.get(beside)
+    let changed = minecraft.neighbors.updated(mut l, state, p, side, other)
+    if changed != state { let _ = l.set(p, changed) }
+    let answer = minecraft.neighbors.updated(mut l, other, beside, minecraft.survival.opposite(side), changed)
+    if answer != other { let _ = l.set(beside, answer) }
+}
+
+fn change_edges(mut l: minecraft.level.Level, laid: Vec<Laid>) {
+    let low = laid[0].at
+    let high = low
+    for c in laid {
+        low = minecraft.pos.at(lesser(low.x, c.at.x), lesser(low.y, c.at.y), lesser(low.z, c.at.z))
+        high = minecraft.pos.at(greater(high.x, c.at.x), greater(high.y, c.at.y), greater(high.z, c.at.z))
+    }
+    let size = minecraft.pos.at(high.x - low.x + 1, high.y - low.y + 1, high.z - low.z + 1)
+    let full: Vec<bool> = Vec.filled((size.x * size.y * size.z).to_u64(), false)
+    for c in laid { full[(((c.at.x - low.x) * size.y + c.at.y - low.y) * size.z + c.at.z - low.z).to_u64()] = true }
+    for turn in 0..3i32 {
+        let wide = if turn == 0 { size } else if turn == 1 { minecraft.pos.at(size.z, size.x, size.y) } else { minecraft.pos.at(size.y, size.z, size.x) }
+        let back: minecraft.block.Side = if turn == 0 { .North } else if turn == 1 { .Down } else { .West }
+        for a in 0..wide.x {
+            for b in 0..wide.y {
+                let last = false
+                for c in 0..=wide.z {
+                    let at = if turn == 0 { minecraft.pos.at(a, b, c) } else if turn == 1 { minecraft.pos.at(b, c, a) } else { minecraft.pos.at(c, a, b) }
+                    let now = c != wide.z && full[((at.x * size.y + at.y) * size.z + at.z).to_u64()]
+                    let p = at.plus(low)
+                    if !last && now { change(mut l, p, back) }
+                    if last && !now { change(mut l, p.plus(minecraft.survival.step(back)), minecraft.survival.opposite(back)) }
+                    last = now
+                }
+            }
+        }
+    }
+}
+
+const AROUND: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.West, minecraft.block.Side.East, minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.Down,
+    minecraft.block.Side.Up,
+]
+
+pub fn settled(mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let out = state
+    for side in AROUND {
+        let other = l.get(p.plus(minecraft.survival.step(side)))
+        out = minecraft.neighbors.updated(mut l, out, p, side, other)
+    }
+    out
+}
+
+pub fn Body.palette(b: Body, at: Pos) -> u64 {
+    let random = minecraft.random.RandomSource.legacy(minecraft.mth.get_seed(at.x, at.y, at.z))
+    random.next_int_bounded(b.palettes.len().to_i32()).to_u64()
+}
+
+pub fn Body.place(
+    b: Body, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, at: Pos, reference: Pos, s: Settings,
+    all: Vec<minecraft.processors.Processor>, chain: Vec<u64>,
+) -> bool {
+    if b.palettes.is_empty() { return false }
+    let blocks: view Vec<Cell> = b.palettes[b.palette(at)]
+    if (blocks.is_empty() && (!s.guests || b.guests.is_empty())) || b.size.x < 1 || b.size.y < 1 || b.size.z < 1 { return false }
+    let made: Vec<minecraft.nbt.Compound> = []
+    let found = minecraft.processors.run(l, all, chain, b.nbts, mut made, blocks, at, reference, s)
+    let waiting: Vec<minecraft.pos.Pos> = []
+    let locked: Vec<minecraft.pos.Pos> = []
+    let laid: Vec<Laid> = []
+    let barrier = l.terrain.generator.states.intern("barrier")
+    for c in found {
+        if !s.box.has(c.pos) { continue }
+        let p = c.pos.global()
+        let before = l.get(p)
+        let state = s.state(l.terrain.generator.states, c.state)
+        if c.nbt != 0 { let _ = l.set(p, barrier, false) }
+        if !l.set(p, state, s.later) { continue }
+        laid.push(Laid { at: p, nbt: c.nbt })
+        if c.nbt != 0 && holds_items(l.terrain.generator.states.name(state)) { let _ = random.next_long() }
+        if !s.soaks { continue }
+        if is_source(l, state) { locked.push(p) } else if takes_liquid(l, state) {
+            pour(mut l, p, state, before)
+            if !is_source(l, before) { waiting.push(p) }
+        }
+    }
+    fill(mut l, waiting, locked)
+    if !s.known_shape && !laid.is_empty() {
+        change_edges(mut l, laid)
+        for c in laid {
+            let state = l.get(c.at)
+            let changed = settled(mut l, state, c.at)
+            if changed != state { let _ = l.set(c.at, changed, false) }
+        }
+    }
+    true
+}

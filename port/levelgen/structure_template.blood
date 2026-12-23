@@ -162,7 +162,18 @@ pub fn Jigsaw.attaches(source: Jigsaw, target: Jigsaw) -> bool {
 
 pub struct Template { size: Pos, jigsaws: Vec<Jigsaw> }
 
-pub struct Element { name: str, rigid: bool, sizes: Vec<Pos>, jigsaws: Vec<Jigsaw> }
+pub enum Content { Nothing, Single(str), Parts(Vec<u64>), Feature(str) }
+
+pub struct Element {
+    name: str
+    rigid: bool
+    sizes: Vec<Pos>
+    jigsaws: Vec<Jigsaw>
+    content: Content = Content.Nothing
+    processors: str = ""
+    keeps_air: bool = true
+    soaks: Option<bool> = Option.None
+}
 
 pub fn Element.box(e: Element, at: Pos, r: Rotation) -> Box {
     let out: Option<Box> = .None
@@ -343,20 +354,33 @@ fn Store.element(mut s: Store, c: std.json.Cursor) -> u64
                 e.sizes.push(t.size)
                 e.jigsaws = t.jigsaws.clone()
             }
+            e.content = .Single(e.name.clone())
+            e.keeps_air = kind == "minecraft:single_pool_element"
+            let list = c.field("processors")?
+            if list.kind()? == std.json.Kind.Str { e.processors = minecraft.density_json.qualified(list.as_str()?) } else {
+                let own = list.field("processors")?
+                if own.next_elem()?.is_some() { fail minecraft.density_json.Unsupported { what: "processors inside the pool element ${e.name}" } }
+            }
+            if c.get_field("override_liquid_settings")? is .Some(v) { e.soaks = .Some(v.as_str()? == "apply_waterlogging") }
         },
         "minecraft:list_pool_element" => {
             let parts = c.field("elements")?
+            let known: Vec<u64> = []
             while parts.next_elem()? is .Some(part) {
                 let i = s.element(part)?
+                s.elements[i].rigid = rigid
+                known.push(i)
                 if e.name.is_empty() {
                     e.name = s.elements[i].name.clone()
                     e.jigsaws = s.elements[i].jigsaws.clone()
                 }
                 for size in s.elements[i].sizes { e.sizes.push(size) }
             }
+            e.content = .Parts(move known)
         },
         "minecraft:feature_pool_element" => {
             e.name = "feature"
+            e.content = .Feature(minecraft.density_json.qualified(c.field("feature")?.as_str()?))
             e.sizes.push(Pos { x: 1, y: 1, z: 1 })
             e.jigsaws.push(Jigsaw {
                 pos: Pos { x: 0, y: 0, z: 0 }, front: Direction.Down, top: Direction.South, rollable: true
