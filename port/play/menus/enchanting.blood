@@ -1,0 +1,215 @@
+// Enchantments: port of net.minecraft.world.item.enchantment.Enchantment and of the parts of EnchantmentHelper that choose and give them.
+// What they do in play is not here. Lists of enchantments keep the order of their tags, which decides what the random numbers mean.
+namespace minecraft.enchanting
+
+pub struct Enchantment {
+    name: str
+    weight: i32
+    most: i32
+    anvil_cost: i32
+    least_cost: (i32, i32)
+    most_cost: (i32, i32)
+    supported: Vec<bool>
+    primary: Vec<bool>
+    excludes: Vec<u64>
+}
+
+pub struct Enchantments { root: str, list: Vec<Enchantment> }
+
+fn span(c: std.json.Cursor) -> (i32, i32) fails { std.Malformed, std.NotFound, std.json.Bad } {
+    (c.field("base")?.as_i64()?.to_i32(), c.field("per_level_above_first")?.as_i64()?.to_i32())
+}
+
+fn items(k: minecraft.kinds.Kinds, c: std.json.Cursor) -> Vec<bool>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let set: Vec<bool> = Vec.filled(k.names.len(), false)
+    if c.kind()? != std.json.Kind.Array {
+        k.add_named(c.as_str()?, mut set)?
+        return set
+    }
+    let list = c
+    while list.next_elem()? is .Some(each) { k.add_named(each.as_str()?, mut set)? }
+    set
+}
+
+pub fn Enchantments.new(k: minecraft.kinds.Kinds) -> Enchantments
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let e = Enchantments { root: k.root.clone(), list: [] }
+    let folder = "${k.root}/minecraft/enchantment"
+    let names: Vec<str> = []
+    for file in std.sys.Fs.list(folder)? { if file.name.ends_with(".json") { names.push(file.name[0..file.name.len() - 5].clone()) } }
+    names.sort()
+    for name in names {
+        let text = std.sys.Fs.read_text("$folder/$name.json")?
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let supported = items(k, c.field("supported_items")?)?
+        let primary = if c.get_field("primary_items")? is .Some(own) { items(k, own)? } else { supported.clone() }
+        e.list.push(Enchantment {
+            name: "minecraft:$name", weight: c.field("weight")?.as_i64()?.to_i32(), most: c.field("max_level")?.as_i64()?.to_i32()
+            anvil_cost: c.field("anvil_cost")?.as_i64()?.to_i32(), least_cost: span(c.field("min_cost")?)?, most_cost: span(c.field("max_cost")?)?
+            supported: move supported, primary: move primary, excludes: []
+        })
+    }
+    for i in 0..names.len() {
+        let text = std.sys.Fs.read_text("$folder/${names[i]}.json")?
+        if std.json.Cursor.new(std.bytes.of_str(text)).get_field("exclusive_set")? is .Some(set) { e.list[i].excludes = e.read(set)? }
+    }
+    e
+}
+
+fn Enchantments.gather(e: Enchantments, name: str, mut out: Vec<u64>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if !name.starts_with("#") {
+        let found = e.find(name) ?? fail std.NotFound {}
+        if !out.contains(found) { out.push(found) }
+        return
+    }
+    let text = std.sys.Fs.read_text("${e.root}/minecraft/tags/enchantment/${name[11..name.len()]}.json")?
+    let list = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+    while list.next_elem()? is .Some(each) { e.gather(each.as_str()?, mut out)? }
+}
+
+pub fn Enchantments.tagged(e: Enchantments, name: str) -> Vec<u64>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let out: Vec<u64> = []
+    e.gather(name, mut out)?
+    out
+}
+
+pub fn Enchantments.read(e: Enchantments, c: std.json.Cursor) -> Vec<u64>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if c.kind()? != std.json.Kind.Array { return e.tagged(c.as_str()?)? }
+    let out: Vec<u64> = []
+    let list = c
+    while list.next_elem()? is .Some(each) { e.gather(each.as_str()?, mut out)? }
+    out
+}
+
+pub fn Enchantments.find(e: Enchantments, name: str) -> Option<u64> { e.list.find_index { each => each.name == name } }
+
+pub fn Enchantments.get_along(e: Enchantments, a: u64, b: u64) -> bool { a != b && !e.list[a].excludes.contains(b) && !e.list[b].excludes.contains(a) }
+
+pub fn is_book(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> bool { !s.is_empty() && k.names[s.item.to_u64()] == "book" }
+
+fn place(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> str {
+    if !s.is_empty() && k.names[s.item.to_u64()] == "enchanted_book" { "stored_enchantments" } else { "enchantments" }
+}
+
+pub fn levels(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> minecraft.nbt.Compound {
+    if s.get(k, place(k, s)) is .Some(t) && t is .Compound(c) { c.clone() } else { minecraft.nbt.Compound.new() }
+}
+
+pub fn keep(k: minecraft.kinds.Kinds, mut s: minecraft.item_stack.ItemStack, move levels: minecraft.nbt.Compound) {
+    let name = place(k, s)
+    if s.has(k, name) { s.set(k, name, minecraft.nbt.Tag.Compound(move levels)) }
+}
+
+pub fn level_of(levels: minecraft.nbt.Compound, name: str) -> i32 { (levels.whole(name) ?? 0).to_i32() }
+
+pub fn Enchantments.give(e: Enchantments, k: minecraft.kinds.Kinds, mut s: minecraft.item_stack.ItemStack, which: u64, level: i32) {
+    let known = levels(k, s)
+    let name = e.list[which].name.clone()
+    let best = std.num.max(level_of(known, name), std.num.min(level, 255))
+    if level > 0 { known.put(name, minecraft.nbt.Tag.Int(best)) }
+    keep(k, mut s, move known)
+}
+
+fn Enchantments.pick(e: Enchantments, mut random: minecraft.random.RandomSource, from: Vec<(u64, i32)>) -> Option<(u64, i32)> {
+    let total: i32 = 0
+    for each in from { total += e.list[each.0].weight }
+    if total == 0 { return .None }
+    let left = random.next_int_bounded(total)
+    for each in from {
+        left -= e.list[each.0].weight
+        if left < 0 { return .Some(each) }
+    }
+    .None
+}
+
+pub fn Enchantments.offered(
+    e: Enchantments, k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack, cost: i32, from: Vec<u64>,
+) -> Vec<(u64, i32)> {
+    let out: Vec<(u64, i32)> = []
+    for i in from {
+        let own = e.list[i]
+        if !is_book(k, s) && !(own.supported[s.kind().to_u64()] && own.primary[s.kind().to_u64()]) { continue }
+        for down in 0..own.most {
+            let level = own.most - down
+            if cost < own.least_cost.0 + own.least_cost.1 * (level - 1) || cost > own.most_cost.0 + own.most_cost.1 * (level - 1) { continue }
+            out.push((i, level))
+            break
+        }
+    }
+    out
+}
+
+pub fn Enchantments.choose(
+    e: Enchantments, k: minecraft.kinds.Kinds, mut random: minecraft.random.RandomSource, s: minecraft.item_stack.ItemStack, cost: i32, from: Vec<u64>,
+) -> Vec<(u64, i32)> {
+    let chosen: Vec<(u64, i32)> = []
+    let ease = s.enchants(k) ?? return chosen
+    let power = cost + 1 + random.next_int_bounded(ease / 4 + 1)
+    power += random.next_int_bounded(ease / 4 + 1)
+    let luck = random.next_float()
+    luck = (luck + random.next_float() - 1.0f32) * 0.15f32
+    power = std.num.max(minecraft.mth.round(power.to_f32() + power.to_f32() * luck), 1)
+    let left = e.offered(k, s, power, from)
+    if left.is_empty() { return chosen }
+    if e.pick(mut random, left) is .Some(first) { chosen.push(first) }
+    while random.next_int_bounded(50) <= power {
+        if !chosen.is_empty() {
+            let last = chosen[chosen.len() - 1].0
+            left = left.filter { each => e.get_along(last, each.0) }
+        }
+        if left.is_empty() { break }
+        if e.pick(mut random, left) is .Some(another) { chosen.push(another) }
+        power /= 2
+    }
+    chosen
+}
+
+pub fn Enchantments.enchant(
+    e: Enchantments, k: minecraft.kinds.Kinds, mut random: minecraft.random.RandomSource, move s: minecraft.item_stack.ItemStack, cost: i32, from: Vec<u64>,
+) -> minecraft.item_stack.ItemStack {
+    let chosen = e.choose(k, mut random, s, cost, from)
+    let made = if is_book(k, s) { minecraft.item_stack.plain(k.find("enchanted_book") ?? 0, 1) } else { move s }
+    for each in chosen { e.give(k, mut made, each.0, each.1) }
+    made
+}
+
+pub fn Enchantments.enchant_once(
+    e: Enchantments, k: minecraft.kinds.Kinds, mut random: minecraft.random.RandomSource, move s: minecraft.item_stack.ItemStack, from: Vec<u64>,
+) -> minecraft.item_stack.ItemStack {
+    let fit = from.filter { i => is_book(k, s) || e.list[i].supported[s.kind().to_u64()] }
+    if fit.is_empty() { return s }
+    let which = fit[random.next_int_bounded(fit.len().to_i32()).to_u64()]
+    let most = e.list[which].most
+    let level = if most <= 1 { 1 } else { random.next_int_bounded(most) + 1 }
+    let made = if is_book(k, s) { minecraft.item_stack.plain(k.find("enchanted_book") ?? 0, 1) } else { move s }
+    e.give(k, mut made, which, level)
+    made
+}
+
+pub fn cost_of(
+    k: minecraft.kinds.Kinds, mut random: minecraft.random.RandomSource, slot: i32, shelves: i32, s: minecraft.item_stack.ItemStack,
+) -> i32 {
+    if s.enchants(k).is_none() { return 0 }
+    let near = std.num.min(shelves, 15)
+    let first = random.next_int_bounded(8) + 1 + (near >> 1)
+    let selected = first + random.next_int_bounded(near + 1)
+    match slot {
+        0 => std.num.max(selected / 3, 1),
+        1 => selected * 2 / 3 + 1,
+        _ => std.num.max(selected, near * 2),
+    }
+}

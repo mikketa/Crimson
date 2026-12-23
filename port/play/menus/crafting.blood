@@ -48,7 +48,7 @@ const DYES: [(i32, i32); 16] = [
     (8606770, 5320730), (6192150, 3887386), (11546150, 11743532), (1908001, 1973019),
 ]
 
-fn file_names(folder: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn file_names(folder: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for e in std.sys.Fs.list(folder)? {
         if e.name.ends_with(".json") {
             out.push("$prefix${e.name[0..e.name.len() - 5]}")
@@ -62,7 +62,7 @@ pub fn Recipes.new(root: str, k: minecraft.kinds.Kinds) -> Recipes
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
-    let r = Recipes { crafts: [], cooked: [[], [], [], [], []], takes: [], known: Map.new(), missing: Map.new() }
+    let r = Recipes.none()
     let names: Vec<str> = []
     file_names("$root/minecraft/recipe", "", mut names)?
     names.sort_by { a, b => a.cmp(b) }
@@ -73,7 +73,7 @@ pub fn Recipes.new(root: str, k: minecraft.kinds.Kinds) -> Recipes
     r
 }
 
-fn to_tag(c: std.json.Cursor) -> minecraft.nbt.Tag fails { std.json.Bad } {
+pub fn to_tag(c: std.json.Cursor) -> minecraft.nbt.Tag fails { std.json.Bad } {
     match c.kind()? {
         .Str => minecraft.nbt.Tag.text(c.as_str()?),
         .Bool => minecraft.nbt.Tag.bool(c.as_bool()?),
@@ -170,7 +170,9 @@ fn Recipes.shaped(mut r: Recipes, k: minecraft.kinds.Kinds, c: std.json.Cursor) 
     How.Shaped { width: right - left, height: bottom - top, cells: move cells, filled: filled }
 }
 
-fn Recipes.add(mut r: Recipes, k: minecraft.kinds.Kinds, name: str, c: std.json.Cursor)
+pub fn Recipes.none() -> Recipes { Recipes { crafts: [], cooked: [[], [], [], [], []], takes: [], known: Map.new(), missing: Map.new() } }
+
+pub fn Recipes.add(mut r: Recipes, k: minecraft.kinds.Kinds, name: str, c: std.json.Cursor)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
@@ -546,11 +548,6 @@ fn dye_of(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
     if s.get(k, "dye") is .Some(t) && t is .String(name) { k.color(name) ?? 0 } else { 0 }
 }
 
-fn levels(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> minecraft.nbt.Compound {
-    let name = if k.names[s.item.to_u64()] == "enchanted_book" { "stored_enchantments" } else { "enchantments" }
-    if s.get(k, name) is .Some(t) && t is .Compound(c) { c.clone() } else { minecraft.nbt.Compound.new() }
-}
-
 pub fn Recipes.assemble(r: Recipes, k: minecraft.kinds.Kinds, index: u64, g: Grid) -> minecraft.item_stack.ItemStack {
     let made = r.crafts[index].made
     match r.crafts[index].how {
@@ -577,8 +574,8 @@ pub fn Recipes.assemble(r: Recipes, k: minecraft.kinds.Kinds, index: u64, g: Gri
             let result = minecraft.item_stack.plain(a.item, 1)
             result.set(k, "max_damage", minecraft.nbt.Tag.Int(wear))
             result.set_wear(k, std.num.max(wear - left, 0))
-            let own = levels(k, a)
-            let other = levels(k, b)
+            let own = minecraft.enchanting.levels(k, a)
+            let other = minecraft.enchanting.levels(k, b)
             let kept = minecraft.nbt.Compound.new()
             for curse in k.curses {
                 let level = std.num.max(own.whole(curse) ?? 0, other.whole(curse) ?? 0)
