@@ -1,0 +1,170 @@
+// Features made from structure files: desert wells, sulfur springs and fossils. Port of TemplateFeature and FossilFeature.
+namespace minecraft.recipes
+
+pub struct Entry { body: minecraft.structure_template.Body, turns: Vec<minecraft.structure_template.Rotation>, weight: i32 }
+
+pub struct Treated { all: Vec<minecraft.processors.Processor>, chain: Vec<u64> }
+
+pub struct Templates { entries: Vec<Entry>, treated: Treated, total: i32 }
+
+pub struct Fossil {
+    bones: Vec<minecraft.structure_template.Body>
+    overlays: Vec<minecraft.structure_template.Body>
+    rot: Treated
+    ore: Treated
+    max_empty: i32
+}
+
+const EVERYWHERE: minecraft.structure_template.Box = minecraft.structure_template.Box {
+    min_x: -40000000, min_y: -40000000, min_z: -40000000, max_x: 40000000, max_y: 40000000, max_z: 40000000
+}
+
+fn body_of(l: minecraft.level.Level, name: str) -> minecraft.structure_template.Body
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound, minecraft.density_json.Unsupported }
+{
+    let found = l.terrain.structures.store.unpacked(minecraft.density_json.qualified(name))?
+    let .Some(root) = found else {
+        return minecraft.structure_template.Body {
+            size: minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }, palettes: [], nbts: [], guests: []
+        }
+    }
+    minecraft.structure_template.Body.read(l.terrain.generator.states, root)
+}
+
+fn turn_of(name: str) -> minecraft.structure_template.Rotation fails { minecraft.density_json.Unsupported } {
+    match name {
+        "none" => .Zero,
+        "clockwise_90" => .Clockwise90,
+        "180" => .Clockwise180,
+        "counterclockwise_90" => .Counterclockwise90,
+        _ => fail unsupported("rotation $name"),
+    }
+}
+
+fn Recipes.treated(r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Treated
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let all: Vec<minecraft.processors.Processor> = []
+    if c.kind()? == std.json.Kind.Str {
+        all = minecraft.processors.read_list(mut l, r.root, minecraft.density_json.qualified(c.as_str()?))?
+    } else {
+        let list = if c.kind()? == std.json.Kind.Object { c.field("processors")? } else { c }
+        while list.next_elem()? is .Some(e) { all.push(minecraft.processors.read(mut l, e)?) }
+    }
+    let chain: Vec<u64> = []
+    for i in 0..all.len() { chain.push(i) }
+    Treated { all: move all, chain: move chain }
+}
+
+fn Recipes.read_templates(r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Templates
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Templates { entries: [], treated: Treated { all: [], chain: [] }, total: 0 }
+    let list = c.field("templates")?
+    while list.next_elem()? is .Some(e) {
+        let given = e.field("data")?
+        let turns: Vec<minecraft.structure_template.Rotation> = []
+        if given.get_field("rotations")? is .Some(names) {
+            while names.next_elem()? is .Some(name) { turns.push(turn_of(name.as_str()?)?) }
+        } else {
+            for turn in minecraft.structure_template.ROTATIONS { turns.push(turn) }
+        }
+        let weight = e.field("weight")?.as_i64()?.to_i32()
+        t.total += weight
+        t.entries.push(Entry { body: body_of(l, given.field("id")?.as_str()?)?, turns: move turns, weight: weight })
+    }
+    if c.get_field("processors")? is .Some(p) { t.treated = r.treated(mut l, p)? }
+    t
+}
+
+fn bodies(l: minecraft.level.Level, c: std.json.Cursor) -> Vec<minecraft.structure_template.Body>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let out: Vec<minecraft.structure_template.Body> = []
+    let list = c
+    while list.next_elem()? is .Some(e) { out.push(body_of(l, e.as_str()?)?) }
+    out
+}
+
+fn Recipes.read_fossil(r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Fossil
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    Fossil {
+        bones: bodies(l, c.field("fossil_structures")?)?, overlays: bodies(l, c.field("overlay_structures")?)?
+        rot: r.treated(mut l, c.field("fossil_processors")?)?, ore: r.treated(mut l, c.field("overlay_processors")?)?
+        max_empty: c.field("max_empty_corners_allowed")?.as_i64()?.to_i32()
+    }
+}
+
+fn Templates.place(t: Templates, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    let left = random.next_int_bounded(t.total)
+    let i: u64 = 0
+    while left >= t.entries[i].weight {
+        left -= t.entries[i].weight
+        i += 1
+    }
+    let body: view minecraft.structure_template.Body = t.entries[i].body
+    let turn = t.entries[i].turns[random.next_int_bounded(t.entries[i].turns.len().to_i32()).to_u64()]
+    let west = turn.turn(minecraft.structure_template.Direction.West).step()
+    let north = turn.turn(minecraft.structure_template.Direction.North).step()
+    let half_x = body.size.x / 2
+    let half_z = body.size.z / 2
+    let at = minecraft.structure_template.Pos {
+        x: origin.x + west.x * half_x + north.x * half_z, y: origin.y, z: origin.z + west.z * half_x + north.z * half_z
+    }
+    let s = minecraft.structure_template.Settings { turn: turn, box: EVERYWHERE, shares: true }
+    body.place(mut l, mut random, at, at, s, t.treated.all, t.treated.chain)
+}
+
+fn empty_corners(l: minecraft.level.Level, b: minecraft.structure_template.Box) -> i32 {
+    let count: i32 = 0
+    for x in [b.min_x, b.max_x] {
+        for y in [b.min_y, b.max_y] {
+            for z in [b.min_z, b.max_z] {
+                let state = l.get(minecraft.pos.at(x, y, z))
+                let name = l.terrain.generator.states.name(state)
+                if state.is_air() || name == "minecraft:lava" || name == "minecraft:water" { count += 1 }
+            }
+        }
+    }
+    count
+}
+
+fn Fossil.place(k: Fossil, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    let turn = minecraft.structure_template.ROTATIONS[random.next_int_bounded(4).to_u64()]
+    let i = random.next_int_bounded(k.bones.len().to_i32()).to_u64()
+    let size = k.bones[i].size
+    let across = turn == .Clockwise90 || turn == .Counterclockwise90
+    let wide = if across { size.z } else { size.x }
+    let deep = if across { size.x } else { size.z }
+    let low_x = origin.x - wide / 2
+    let low_z = origin.z - deep / 2
+    let lowest = origin.y
+    for x in 0..wide {
+        for z in 0..deep { lowest = std.num.min(lowest, l.height(.OceanFloorWg, low_x + x, low_z + z)) }
+    }
+    let y = std.num.max(lowest - 15 - random.next_int_bounded(10), l.world.min_y + 10)
+    let at = minecraft.structure_template.Pos {
+        x: low_x + (if turn == .Clockwise90 || turn == .Clockwise180 { wide - 1 } else { 0 }), y: y
+        z: low_z + (if turn == .Clockwise180 || turn == .Counterclockwise90 { deep - 1 } else { 0 })
+    }
+    let bounds = minecraft.structure_template.Box {
+        min_x: low_x, min_y: y, min_z: low_z, max_x: low_x + wide - 1, max_y: y + size.y - 1, max_z: low_z + deep - 1
+    }
+    if empty_corners(l, bounds) > k.max_empty { return false }
+    let chunk_x = (origin.x >> 4) * 16
+    let chunk_z = (origin.z >> 4) * 16
+    let box = minecraft.structure_template.Box {
+        min_x: chunk_x - 16, min_y: l.world.min_y, min_z: chunk_z - 16
+        max_x: chunk_x + 31, max_y: l.world.min_y + l.world.height - 1, max_z: chunk_z + 31
+    }
+    let s = minecraft.structure_template.Settings { turn: turn, box: box, shares: true }
+    let _ = k.bones[i].place(mut l, mut random, at, at, s, k.rot.all, k.rot.chain)
+    let _ = k.overlays[i].place(mut l, mut random, at, at, s, k.ore.all, k.ore.chain)
+    true
+}

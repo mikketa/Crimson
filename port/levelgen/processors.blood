@@ -240,6 +240,7 @@ fn data(
 fn Processor.apply(
     r: Processor, l: minecraft.level.Level, nbts: Vec<minecraft.nbt.Compound>, mut made: Vec<minecraft.nbt.Compound>,
     mut c: minecraft.structure_template.Cell, own: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos,
+    mut shared: minecraft.random.RandomSource, shares: bool,
 ) -> bool {
     let s: view minecraft.block.States = l.terrain.generator.states
     match r {
@@ -262,14 +263,14 @@ fn Processor.apply(
         },
         .Age(mossiness) => {
             let random = seeded(c.pos)
-            c.state = aged(s, mut random, mossiness, c.state)
+            c.state = if shares { aged(s, mut shared, mossiness, c.state) } else { aged(s, mut random, mossiness, c.state) }
         },
         .Gravity { map, offset } => c.pos.y = l.height(map, c.pos.x, c.pos.z) + offset + own.y,
         .Protected(set) => return !l.traits.has(set, l.get(c.pos.global())),
         .Rot { set, integrity } => {
             if set is .Some(only) && !l.traits.has(only, c.state) { return true }
             let random = seeded(c.pos)
-            return random.next_float() <= integrity
+            return (if shares { shared.next_float() } else { random.next_float() }) <= integrity
         },
         .Jigsaws => {
             if s.name(c.state) != "minecraft:jigsaw" || c.nbt == 0 { return true }
@@ -292,7 +293,7 @@ fn Processor.apply(
 pub fn run(
     l: minecraft.level.Level, all: Vec<Processor>, chain: Vec<u64>, nbts: Vec<minecraft.nbt.Compound>, mut made: Vec<minecraft.nbt.Compound>,
     blocks: Vec<minecraft.structure_template.Cell>, at: minecraft.structure_template.Pos, reference: minecraft.structure_template.Pos,
-    s: minecraft.structure_template.Settings,
+    s: minecraft.structure_template.Settings, mut shared: minecraft.random.RandomSource,
 ) -> Vec<minecraft.structure_template.Cell> {
     let whole = false
     for i in chain { whole = whole || all[i] is .Capped { .. } }
@@ -304,7 +305,7 @@ pub fn run(
         if !whole && !s.box.has(c.pos) { continue }
         let kept = true
         for i in chain {
-            kept = all[i].apply(l, nbts, mut made, mut c, b.pos, reference)
+            kept = all[i].apply(l, nbts, mut made, mut c, b.pos, reference, mut shared, s.shares)
             if !kept { break }
         }
         if !kept { continue }
@@ -331,7 +332,7 @@ pub fn run(
         for i in order {
             if replaced >= most { break }
             let c = out[i]
-            if !inner[0].apply(l, nbts, mut made, mut c, origins[i], reference) { continue }
+            if !inner[0].apply(l, nbts, mut made, mut c, origins[i], reference, mut shared, s.shares) { continue }
             if c.state == out[i].state && c.nbt == out[i].nbt { continue }
             replaced += 1
             out[i] = c

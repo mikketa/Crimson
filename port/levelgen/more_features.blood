@@ -29,6 +29,8 @@ pub enum Extra {
     Platform
     Podium(bool)
     VoidPlatform
+    Templates(Templates)
+    Fossil(Fossil)
 }
 
 fn Recipes.extra(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.json.Cursor) -> u64
@@ -66,6 +68,8 @@ fn Recipes.extra(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std
         "minecraft:end_platform" => .Platform,
         "minecraft:end_podium" => .Podium(c.bool_or("active", false)?),
         "minecraft:void_start_platform" => .VoidPlatform,
+        "minecraft:template" => .Templates(r.read_templates(mut l, c)?),
+        "minecraft:fossil" => .Fossil(r.read_fossil(mut l, c)?),
         _ => fail unsupported("feature $kind"),
     }
     r.extras.push(move found)
@@ -101,6 +105,8 @@ fn Recipes.grow_extra(r: Recipes, mut l: minecraft.level.Level, mut random: mine
         .Platform => end_platform(mut l, origin),
         .Podium(active) => end_podium(mut l, active, origin),
         .VoidPlatform => void_platform(mut l, origin),
+        .Templates(t) => return t.place(mut l, mut random, origin),
+        .Fossil(k) => return k.place(mut l, mut random, origin),
     }
     true
 }

@@ -20,6 +20,7 @@ pub struct Settings {
     soaks: bool = true
     finalizes: bool = false
     later: bool = true
+    shares: bool = false
 }
 
 pub fn Pos.global(p: Pos) -> minecraft.pos.Pos { minecraft.pos.at(p.x, p.y, p.z) }
@@ -262,10 +263,10 @@ pub fn Body.place(
     all: Vec<minecraft.processors.Processor>, chain: Vec<u64>,
 ) -> bool {
     if b.palettes.is_empty() { return false }
-    let blocks: view Vec<Cell> = b.palettes[b.palette(at)]
+    let blocks: view Vec<Cell> = b.palettes[if s.shares { random.next_int_bounded(b.palettes.len().to_i32()).to_u64() } else { b.palette(at) }]
     if (blocks.is_empty() && (!s.guests || b.guests.is_empty())) || b.size.x < 1 || b.size.y < 1 || b.size.z < 1 { return false }
     let made: Vec<minecraft.nbt.Compound> = []
-    let found = minecraft.processors.run(l, all, chain, b.nbts, mut made, blocks, at, reference, s)
+    let found = minecraft.processors.run(l, all, chain, b.nbts, mut made, blocks, at, reference, s, mut random)
     let waiting: Vec<minecraft.pos.Pos> = []
     let locked: Vec<minecraft.pos.Pos> = []
     let laid: Vec<Laid> = []
@@ -279,6 +280,9 @@ pub fn Body.place(
         if !l.set(p, state, s.later) { continue }
         laid.push(Laid { at: p, nbt: c.nbt })
         if c.nbt != 0 && holds_items(l.terrain.generator.states.name(state)) { let _ = random.next_long() }
+        if c.nbt != 0 && l.block_entity(p) == .Some("minecraft:brushable_block") {
+            l.fill_entity(p, minecraft.block_entity.buried(p, minecraft.processors.data(b.nbts, made, c.nbt)))
+        }
         if !s.soaks { continue }
         if is_source(l, state) { locked.push(p) } else if takes_liquid(l, state) {
             pour(mut l, p, state, before)

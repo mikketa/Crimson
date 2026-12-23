@@ -80,6 +80,14 @@ pub fn looted(id: str, p: minecraft.pos.Pos, table: str, seed: i64) -> minecraft
     c
 }
 
+pub fn buried(p: minecraft.pos.Pos, given: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
+    let c = filled("minecraft:brushable_block", p)
+    for e in given.entries {
+        if e.name == "LootTable" || e.name == "LootTableSeed" { c.put(e.name, e.value.clone()) }
+    }
+    c
+}
+
 pub fn spawner(p: minecraft.pos.Pos, mob: str) -> minecraft.nbt.Compound {
     let entity = minecraft.nbt.Compound.new()
     entity.put("id", minecraft.nbt.Tag.text(mob))
