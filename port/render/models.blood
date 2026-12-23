@@ -1,0 +1,590 @@
+// Block models from the assets folder of the player's own copy, baked for every state like ModelManager and FaceBakery.
+// A state has pieces, one unless its block is multipart. A piece offers weighted parts, and the position of the block picks one.
+// Quads of a part are ordered by the side that hides them, then those that nothing hides. What can't be read becomes the missing model.
+// `unreadable` names the blocks whose whole blockstates file was refused.
+namespace minecraft.models
+
+pub const SOLID: u8 = 0
+pub const CUTOUT: u8 = 1
+pub const TRANSLUCENT: u8 = 2
+pub const NO_SIDE: u8 = 6
+const SIDES: [str; 6] = ["down", "up", "north", "south", "west", "east"]
+const MISSING_MODEL: str = "builtin/missing"
+
+@derive(Copy)
+pub struct Quad {
+    pos: [minecraft.matrix.Vector; 4]
+    u: [f32; 4]
+    v: [f32; 4]
+    side: u8
+    layer: u8
+    shade: u8
+    light: u8
+    sprite: u32
+    tint: i32
+}
+
+pub struct Part { quads: Vec<Quad>, starts: [u64; 8], smooth: bool }
+
+@derive(Copy)
+pub struct Choice { part: u32, weight: i32 }
+
+pub struct Piece { choices: Vec<Choice>, total: i32 }
+
+pub struct Model { pieces: Vec<Piece>, multipart: bool }
+
+pub struct Models { parts: Vec<Part>, models: Vec<Model>, by_state: Vec<u32>, unreadable: Vec<str> }
+
+struct Bad { why: str }
+
+struct Face { side: u64, hidden_by: u8, tint: i32, texture: str, uv: Option<[f32; 4]>, turns: u64 }
+
+struct Element {
+    from: minecraft.matrix.Vector
+    to: minecraft.matrix.Vector
+    faces: Vec<Face>
+    turned: bool
+    origin: minecraft.matrix.Vector
+    rotation: minecraft.matrix.Matrix
+    shade: u8
+    light: u8
+}
+
+struct Slot { name: str, target: str, reference: bool, translucent: bool }
+
+struct Source { parent: str, slots: Vec<Slot>, smooth: Option<bool>, elements: Option<Vec<Element>> }
+
+@derive(Copy)
+struct Material { sprite: u32, translucent: bool }
+
+struct Selector { masks: Vec<u64> }
+
+struct Baker { assets: str, sources: Vec<Source>, names: Map<str, u64>, parts: Map<str, u32>, made: Vec<Part> }
+
+fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.raw()?)? }
+
+fn numbers(c: std.json.Cursor, count: u64) -> Vec<f32> fails { std.json.Bad, std.Malformed, Bad } {
+    let out: Vec<f32> = []
+    let list = c
+    while list.next_elem()? is .Some(v) { out.push(number(v)?) }
+    if out.len() != count { fail Bad { why: "wrong count of numbers" } }
+    out
+}
+
+fn position(c: std.json.Cursor, key: str) -> minecraft.matrix.Vector fails { std.json.Bad, std.Malformed, Bad } {
+    let v = numbers(c.field(key)?, 3)?
+    for x in v {
+        if x < -16.0 || x > 32.0 { fail Bad { why: "outside of the allowed boundaries" } }
+    }
+    minecraft.matrix.vector(v[0], v[1], v[2])
+}
+
+fn side_of(name: str) -> u8 {
+    for i in 0..6u64 {
+        if SIDES[i] == name { return i.to_u8() }
+    }
+    NO_SIDE
+}
+
+fn read_face(c: std.json.Cursor, side: u64) -> Face fails { std.json.Bad, std.Malformed, Bad } {
+    let turns = c.i64_or("rotation", 0)?
+    if turns % 90 != 0 { fail Bad { why: "not a quarter turn" } }
+    let uv: Option<[f32; 4]> = .None
+    if c.get_field("uv")? is .Some(list) {
+        let v = numbers(list, 4)?
+        uv = .Some([v[0], v[1], v[2], v[3]])
+    }
+    Face {
+        side: side, hidden_by: side_of(c.str_or("cullface", "")?), tint: c.i64_or("tintindex", -1)?.to_i32(), texture: c.field("texture")?.as_str()?, uv: uv
+        turns: ((turns % 360 + 360) % 360 / 90).to_u64()
+    }
+}
+
+fn rescale(m: minecraft.matrix.Matrix) -> minecraft.matrix.Vector {
+    let by: [f32; 3] = [0.0, 0.0, 0.0]
+    for axis in 0..3u64 {
+        let v = m.transform(minecraft.matrix.UNITS[[5u64, 1, 3][axis]])
+        by[axis] = 1.0 / minecraft.mth.max(minecraft.mth.max(v.x.abs(), v.y.abs()), v.z.abs())
+    }
+    minecraft.matrix.vector(by[0], by[1], by[2])
+}
+
+fn read_element(c: std.json.Cursor) -> Element fails { std.json.Bad, std.Malformed, Bad } {
+    let e = Element {
+        from: position(c, "from")?, to: position(c, "to")?, faces: [], turned: false, origin: minecraft.matrix.vector(0.0, 0.0, 0.0)
+        rotation: minecraft.matrix.IDENTITY, shade: NO_SIDE, light: c.u64_or("light_emission", 0)?.to_u8()
+    }
+    let faces = c.field("faces")?
+    for i in 0..6u64 {
+        if faces.get_field(SIDES[i])? is .Some(f) { e.faces.push(read_face(f, i)?) }
+    }
+    if e.faces.is_empty() || e.light > 15 { fail Bad { why: "no faces" } }
+    if c.get_field("shade_direction_override")? is .Some(name) { e.shade = side_of(name.as_str()?) }
+    if c.get_field("rotation")? is .Some(r) {
+        let origin = numbers(r.field("origin")?, 3)?
+        e.turned = true
+        e.origin = minecraft.matrix.vector(origin[0] * 0.0625, origin[1] * 0.0625, origin[2] * 0.0625)
+        if r.get_field("axis")? is .Some(axis) {
+            let index: u64 = match axis.as_str()? {
+                "x" => 0,
+                "y" => 1,
+                "z" => 2,
+                _ => fail Bad { why: "unknown axis" },
+            }
+            e.rotation = minecraft.matrix.around(index, number(r.field("angle")?)?)
+        } else {
+            let angles: [f32; 3] = [0.0, 0.0, 0.0]
+            let keys = ["x", "y", "z"]
+            for i in 0..3u64 {
+                if r.get_field(keys[i])? is .Some(v) { angles[i] = number(v)? }
+            }
+            e.rotation = minecraft.matrix.euler(angles[0], angles[1], angles[2])
+        }
+        if r.bool_or("rescale", false)? && !e.rotation.is_identity() { e.rotation = e.rotation.scaled(rescale(e.rotation)) }
+    }
+    e
+}
+
+fn parse(bytes: [u8]) -> Source fails { std.json.Bad, std.Malformed, Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let s = Source { parent: minecraft.atlas.plain(c.str_or("parent", "")?), slots: [], smooth: c.opt_bool("ambientocclusion")?, elements: .None }
+    if c.get_field("textures")? is .Some(textures) {
+        while textures.next_field()? is .Some(f) {
+            if f.value.kind()? == std.json.Kind.Object {
+                s.slots.push(Slot {
+                    name: f.key_str()?, target: minecraft.atlas.plain(f.value.field("sprite")?.as_str()?), reference: false
+                    translucent: f.value.bool_or("force_translucent", false)?
+                })
+            } else {
+                let target = f.value.as_str()?
+                let reference = target.starts_with("#")
+                s.slots.push(Slot {
+                    name: f.key_str()?, target: if reference { target[1..target.len()].clone() } else { minecraft.atlas.plain(target) }, reference: reference
+                    translucent: false
+                })
+            }
+        }
+    }
+    if c.get_field("elements")? is .Some(list) {
+        let elements: Vec<Element> = []
+        while list.next_elem()? is .Some(e) { elements.push(read_element(e)?) }
+        s.elements = .Some(move elements)
+    }
+    s
+}
+
+fn missing_source() -> Source {
+    let faces: Vec<Face> = []
+    for i in 0..6u64 { faces.push(Face { side: i, hidden_by: i.to_u8(), tint: -1, texture: "missingno", uv: .Some([0.0, 0.0, 16.0, 16.0]), turns: 0 }) }
+    let cube = Element {
+        from: minecraft.matrix.vector(0.0, 0.0, 0.0), to: minecraft.matrix.vector(16.0, 16.0, 16.0), faces: move faces, turned: false
+        origin: minecraft.matrix.vector(0.0, 0.0, 0.0), rotation: minecraft.matrix.IDENTITY, shade: NO_SIDE, light: 0
+    }
+    Source {
+        parent: "", slots: [Slot { name: "missingno", target: minecraft.atlas.MISSING.clone(), reference: false, translucent: false }], smooth: .None
+        elements: .Some([move cube])
+    }
+}
+
+fn Baker.source(mut b: Baker, name: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if b.names.lookup_str(name) is .Some(i) { return i }
+    let path = "${b.assets}/minecraft/models/$name.json"
+    let source = missing_source()
+    if name != MISSING_MODEL && std.sys.Fs.exists(path)? {
+        let bytes = std.sys.Fs.read(path)?
+        source = parse(bytes) catch { Bad { .. } | std.json.Bad { .. } | std.Malformed { .. } => missing_source() }
+    }
+    b.names.insert(name.clone(), b.sources.len())
+    b.sources.push(move source)
+    b.sources.len() - 1
+}
+
+fn Baker.chain(mut b: Baker, name: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u64> = []
+    let next = name.clone()
+    while !next.is_empty() {
+        let source = b.source(next)?
+        if out.contains(source) { return [b.source(MISSING_MODEL)?] }
+        next = b.sources[source].parent.clone()
+        out.push(source)
+    }
+    out
+}
+
+fn Baker.materials(b: Baker, chain: Vec<u64>, atlas: minecraft.atlas.Atlas) -> Map<str, Material> {
+    let direct: Map<str, Material> = Map.new()
+    let pending: Map<str, str> = Map.new()
+    for i in 0..chain.len() {
+        for s in b.sources[chain[chain.len() - 1 - i]].slots {
+            if s.reference {
+                let _ = direct.remove(s.name)
+                pending.insert(s.name.clone(), s.target.clone())
+            } else {
+                let _ = pending.remove(s.name)
+                direct.insert(s.name.clone(), Material { sprite: (atlas.find(s.target) ?? 0).to_u32(), translucent: s.translucent })
+            }
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for name in pending.keys() {
+            let target = pending.lookup_str(name) ?? continue
+            if direct.lookup_str(target) is .Some(m) {
+                direct.insert(name.clone(), m)
+                let _ = pending.remove(name)
+                changed = true
+            }
+        }
+    }
+    direct
+}
+
+fn corner(side: u64, index: u64) -> [bool; 3] {
+    let codes: [u64; 24] = [4, 0, 1, 5, 2, 6, 7, 3, 3, 1, 0, 2, 6, 4, 5, 7, 2, 0, 4, 6, 7, 5, 1, 3]
+    let code = codes[side * 4 + index]
+    [code & 1 != 0, code & 2 != 0, code & 4 != 0]
+}
+
+fn pick(corner: [bool; 3], from: minecraft.matrix.Vector, to: minecraft.matrix.Vector) -> minecraft.matrix.Vector {
+    minecraft.matrix.vector(if corner[0] { to.x } else { from.x }, if corner[1] { to.y } else { from.y }, if corner[2] { to.z } else { from.z })
+}
+
+fn default_uv(side: u64, from: minecraft.matrix.Vector, to: minecraft.matrix.Vector) -> [f32; 4] {
+    match side {
+        0 => [from.x, 16.0 - to.z, to.x, 16.0 - from.z],
+        1 => [from.x, from.z, to.x, to.z],
+        2 => [16.0 - to.x, 16.0 - to.y, 16.0 - from.x, 16.0 - from.y],
+        3 => [from.x, 16.0 - to.y, to.x, 16.0 - from.y],
+        4 => [from.z, 16.0 - to.y, to.z, 16.0 - from.y],
+        _ => [16.0 - to.z, 16.0 - to.y, 16.0 - from.z, 16.0 - from.y],
+    }
+}
+
+fn facing(p: [minecraft.matrix.Vector; 4]) -> u8 {
+    let a = p[1].minus(p[0])
+    let b = p[2].minus(p[0])
+    let x = a.y * b.z - a.z * b.y
+    let y = a.z * b.x - a.x * b.z
+    let z = a.x * b.y - a.y * b.x
+    let s = 1.0 / (x * x + (y * y + z * z)).to_f64().sqrt().to_f32()
+    let n = minecraft.matrix.vector(x * s, y * s, z * s)
+    if !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite() { return NO_SIDE }
+    let best: f32 = 0.0
+    let out = NO_SIDE
+    for side in 0..6u64 {
+        let product = n.dot(minecraft.matrix.UNITS[side])
+        if product > best {
+            best = product
+            out = side.to_u8()
+        }
+    }
+    out
+}
+
+fn Quad.wind(mut q: Quad) fails { Bad } {
+    let low = minecraft.matrix.vector(999.0, 999.0, 999.0)
+    let high = minecraft.matrix.vector(-999.0, -999.0, -999.0)
+    for p in q.pos {
+        if p.x < low.x { low.x = p.x }
+        if p.y < low.y { low.y = p.y }
+        if p.z < low.z { low.z = p.z }
+        if p.x > high.x { high.x = p.x }
+        if p.y > high.y { high.y = p.y }
+        if p.z > high.z { high.z = p.z }
+    }
+    for i in 0..4u64 {
+        let want = pick(corner(q.side.to_u64(), i), low, high)
+        let from = i
+        while from < 4 && !(q.pos[from].x == want.x && q.pos[from].y == want.y && q.pos[from].z == want.z) { from += 1 }
+        if from == 4 { fail Bad { why: "no vertex to swap" } }
+        let p = q.pos[from]
+        let u = q.u[from]
+        let v = q.v[from]
+        q.pos[from] = q.pos[i]
+        q.u[from] = q.u[i]
+        q.v[from] = q.v[i]
+        q.pos[i] = p
+        q.u[i] = u
+        q.v[i] = v
+    }
+}
+
+fn bake_face(e: Element, f: Face, material: Material, sprite: minecraft.atlas.Sprite, model: minecraft.matrix.Matrix, lock: bool) -> Quad fails { Bad } {
+    let uv = f.uv ?? default_uv(f.side, e.from, e.to)
+    let seen = if material.translucent {
+        minecraft.atlas.Transparency { translucent: true }
+    } else {
+        sprite.transparency_in(
+            minecraft.mth.min(uv[0], uv[2]) / 16.0, minecraft.mth.min(uv[1], uv[3]) / 16.0
+            minecraft.mth.max(uv[0], uv[2]) / 16.0, minecraft.mth.max(uv[1], uv[3]) / 16.0
+        ) ?? fail Bad { why: "outside of the texture" }
+    }
+    let q = Quad {
+        pos: [minecraft.matrix.vector(0.0, 0.0, 0.0); 4], u: [0.0; 4], v: [0.0; 4], side: NO_SIDE
+        layer: if seen.translucent { TRANSLUCENT } else if seen.transparent { CUTOUT } else { SOLID }
+        shade: e.shade, light: e.light, sprite: material.sprite, tint: f.tint
+    }
+    let middle = minecraft.matrix.vector(0.5, 0.5, 0.5)
+    let unlock = if lock { minecraft.matrix.unlock_uv(model, f.side) } else { minecraft.matrix.IDENTITY }
+    let plain = model.is_identity()
+    let straight = unlock.is_identity()
+    for i in 0..4u64 {
+        let p = pick(corner(f.side, i), e.from, e.to)
+        p = minecraft.matrix.vector(p.x * 0.0625, p.y * 0.0625, p.z * 0.0625)
+        if e.turned { p = e.rotation.transform(p.minus(e.origin)).plus(e.origin) }
+        if !plain { p = model.transform(p.minus(middle)).plus(middle) }
+        q.pos[i] = p
+        let at = (i + f.turns) % 4
+        let u = (if at == 0 || at == 1 { uv[0] } else { uv[2] }) / 16.0
+        let v = (if at == 0 || at == 3 { uv[1] } else { uv[3] }) / 16.0
+        if !straight {
+            let t = unlock.transform(minecraft.matrix.vector(u - 0.5, v - 0.5, 0.0))
+            u = t.x + 0.5
+            v = t.y + 0.5
+        }
+        q.u[i] = sprite.u(u)
+        q.v[i] = sprite.v(v)
+    }
+    q.side = facing(q.pos)
+    if q.side == NO_SIDE { q.side = 1 } else if !e.turned { q.wind()? }
+    q
+}
+
+fn Baker.bake(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas, model: minecraft.matrix.Matrix, lock: bool) -> Part
+    needs { std.sys.Fs } fails { std.sys.IoError, Bad }
+{
+    let chain = b.chain(name)?
+    let materials = b.materials(chain, atlas)
+    let smooth: Option<bool> = .None
+    let sorted: Vec<Vec<Quad>> = []
+    for _ in 0..7u64 { sorted.push([]) }
+    let holder = std.u64.MAX
+    for i in 0..chain.len() {
+        let s: view Source = b.sources[chain[i]]
+        if smooth.is_none() { smooth = s.smooth }
+        if holder == std.u64.MAX && s.elements.is_some() { holder = i }
+    }
+    if holder != std.u64.MAX {
+        let source: view Source = b.sources[chain[holder]]
+        if source.elements is .Some(elements) {
+            for e in elements {
+                let flat = [e.from.x == e.to.x, e.from.y == e.to.y, e.from.z == e.to.z]
+                for f in e.faces {
+                    let axis = [1u64, 1, 2, 2, 0, 0][f.side]
+                    if flat[(axis + 1) % 3] || flat[(axis + 2) % 3] { continue }
+                    let key: view str = if f.texture.starts_with("#") { f.texture[1..f.texture.len()] } else { f.texture[0..f.texture.len()] }
+                    let material = Material { sprite: 0, translucent: false }
+                    if materials.get_view_str(key) is .Some(m) { material = Material { sprite: m.sprite, translucent: m.translucent } }
+                    let quad = bake_face(e, f, material, atlas.sprites[material.sprite.to_u64()], model, lock)?
+                    let hidden = f.hidden_by.to_u64()
+                    if hidden < 6 { hidden = minecraft.matrix.nearest(model.transform(minecraft.matrix.UNITS[hidden])) }
+                    sorted[hidden].push(quad)
+                }
+            }
+        }
+    }
+    let part = Part { quads: [], starts: [0; 8], smooth: smooth ?? true }
+    for i in 0..7u64 {
+        for q in sorted[i] { part.quads.push(q) }
+        part.starts[i + 1] = part.quads.len()
+    }
+    part
+}
+
+fn Baker.choice(mut b: Baker, c: std.json.Cursor, atlas: minecraft.atlas.Atlas) -> Choice
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, Bad }
+{
+    let name = minecraft.atlas.plain(c.field("model")?.as_str()?)
+    let turns: [u64; 3] = [0, 0, 0]
+    let keys = ["x", "y", "z"]
+    for i in 0..3u64 {
+        let degrees = c.i64_or(keys[i], 0)?
+        if degrees % 90 != 0 { fail Bad { why: "not a quarter turn" } }
+        turns[i] = ((degrees % 360 + 360) % 360 / 90).to_u64()
+    }
+    let lock = c.bool_or("uvlock", false)?
+    let key = "$name ${turns[0]} ${turns[1]} ${turns[2]} $lock"
+    let weight = c.i64_or("weight", 1)?.to_i32()
+    if b.parts.lookup_str(key) is .Some(part) { return Choice { part: part, weight: weight } }
+    let part = b.bake(name, atlas, minecraft.matrix.quarter_turns(turns[0], turns[1], turns[2]), lock)?
+    let id = b.made.len().to_u32()
+    b.made.push(move part)
+    b.parts.insert(move key, id)
+    Choice { part: id, weight: weight }
+}
+
+fn Baker.piece(mut b: Baker, c: std.json.Cursor, atlas: minecraft.atlas.Atlas) -> Piece
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, Bad }
+{
+    let out = Piece { choices: [], total: 0 }
+    if c.kind()? == std.json.Kind.Array {
+        let list = c
+        while list.next_elem()? is .Some(v) { out.choices.push(b.choice(v, atlas)?) }
+    } else {
+        out.choices.push(b.choice(c, atlas)?)
+    }
+    for v in out.choices { out.total += v.weight }
+    out
+}
+
+fn allowed(properties: Vec<minecraft.block_families.Property>, name: str, wanted: str) -> (u64, u64) fails { Bad } {
+    for p in 0..properties.len() {
+        if properties[p].name != name { continue }
+        let mask: u64 = 0
+        for term in wanted.split("|") {
+            let negated = term.starts_with("!")
+            let value: view str = if negated { term[1..term.len()] } else { term[0..term.len()] }
+            let one: u64 = 0
+            for i in 0..properties[p].values.len() {
+                if properties[p].values[i] == value { one = 1u64 << i }
+            }
+            if one == 0 { fail Bad { why: "unknown value" } }
+            mask |= if negated { ~one } else { one }
+        }
+        return (p, mask)
+    }
+    fail Bad { why: "unknown property" }
+}
+
+fn Selector.new(count: u64, filled: bool) -> Selector {
+    let s = Selector { masks: [] }
+    for _ in 0..count { s.masks.push(if filled { 1 } else { 0 }) }
+    s
+}
+
+fn condition(properties: Vec<minecraft.block_families.Property>, count: u64, c: std.json.Cursor) -> Vec<bool> fails { std.json.Bad, Bad } {
+    let out: Vec<bool> = []
+    let any = c.get_field("OR")?.is_some()
+    for _ in 0..count { out.push(!any) }
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        if f.key_eq("OR") || f.key_eq("AND") {
+            let list = f.value
+            while list.next_elem()? is .Some(term) {
+                let inner = condition(properties, count, term)?
+                for i in 0..count { out[i] = if any { out[i] || inner[i] } else { out[i] && inner[i] } }
+            }
+        } else {
+            let wanted = match f.value.kind()? {
+                std.json.Kind.Str => f.value.as_str()?,
+                std.json.Kind.Bool => if f.value.as_bool()? { "true" } else { "false" },
+                _ => "${f.value.as_i64()?}",
+            }
+            let (p, mask) = allowed(properties, f.key_str()?, wanted)?
+            for i in 0..count { out[i] = out[i] && (mask >> properties[p].index(i)) & 1 == 1 }
+        }
+    }
+    out
+}
+
+fn selected(properties: Vec<minecraft.block_families.Property>, count: u64, text: str) -> Vec<bool> fails { Bad } {
+    let out: Vec<bool> = []
+    for _ in 0..count { out.push(true) }
+    if text.is_empty() { return out }
+    for pair in text.split(",") {
+        let at = pair.find("=") ?? fail Bad { why: "no value" }
+        let (p, mask) = allowed(properties, pair[0..at].clone(), pair[at + 1..pair.len()].clone())?
+        for i in 0..count { out[i] = out[i] && (mask >> properties[p].index(i)) & 1 == 1 }
+    }
+    out
+}
+
+fn Models.define(mut m: Models, mut b: Baker, properties: Vec<minecraft.block_families.Property>, first: u64, count: u64, bytes: [u8], atlas: minecraft.atlas.Atlas)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, Bad }
+{
+    let c = std.json.Cursor.new(bytes)
+    if c.get_field("variants")? is .Some(variants) {
+        while variants.next_field()? is .Some(f) {
+            let chosen = selected(properties, count, f.key_str()?) catch {
+                Bad { .. } => [],
+                _ => ?,
+            }
+            if chosen.is_empty() { continue }
+            let model: u32 = 0
+            let piece = b.piece(f.value, atlas) catch {
+                Bad { .. } | std.json.Bad { .. } => Piece { choices: [], total: 0 },
+                _ => ?,
+            }
+            if !piece.choices.is_empty() {
+                model = m.models.len().to_u32()
+                m.models.push(Model { pieces: [move piece], multipart: false })
+            }
+            for i in 0..count {
+                if chosen[i] { m.by_state[first + i] = model }
+            }
+        }
+    }
+    if c.get_field("multipart")? is .Some(list) {
+        let pieces: Vec<Piece> = []
+        let applies: Vec<Vec<bool>> = []
+        while list.next_elem()? is .Some(s) {
+            if s.get_field("when")? is .Some(when) {
+                applies.push(condition(properties, count, when)?)
+            } else {
+                applies.push(selected(properties, count, "")?)
+            }
+            pieces.push(b.piece(s.field("apply")?, atlas)?)
+        }
+        for i in 0..count {
+            if m.by_state[first + i] != 0 { continue }
+            let model = Model { pieces: [], multipart: true }
+            for p in 0..pieces.len() {
+                if applies[p][i] { model.pieces.push(pieces[p].clone()) }
+            }
+            m.by_state[first + i] = m.models.len().to_u32()
+            m.models.push(move model)
+        }
+    }
+}
+
+pub fn Models.new(assets: str, states: minecraft.block.States, atlas: minecraft.atlas.Atlas) -> Models
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let b = Baker { assets: assets.clone(), sources: [], names: Map.new(), parts: Map.new(), made: [] }
+    let m = Models { parts: [], models: [], by_state: [], unreadable: [] }
+    for _ in 0..states.len() { m.by_state.push(0) }
+    let fallback = b.bake(MISSING_MODEL, atlas, minecraft.matrix.IDENTITY, false) catch {
+        Bad { .. } => Part { quads: [], starts: [0; 8], smooth: true },
+        _ => ?,
+    }
+    b.made.push(move fallback)
+    m.models.push(Model { pieces: [Piece { choices: [Choice { part: 0, weight: 1 }], total: 1 }], multipart: false })
+    for block in states.blocks {
+        let path = "$assets/minecraft/blockstates/${block.name[10..block.name.len()]}.json"
+        if !std.sys.Fs.exists(path)? { continue }
+        let bytes = std.sys.Fs.read(path)?
+        let kind: view minecraft.block_families.Kind = states.kinds[block.kind]
+        m.define(mut b, kind.properties, block.first, kind.traits.len(), bytes, atlas) catch {
+            Bad { .. } | std.json.Bad { .. } => m.unreadable.push(block.name.clone()),
+            _ => ?,
+        }
+    }
+    m.parts = std.mem.take(mut b.made)
+    m
+}
+
+fn Piece.pick(p: Piece, mut r: minecraft.random.RandomSource) -> u32 {
+    if p.choices.len() == 1 { return p.choices[0].part }
+    let left = r.next_int_bounded(p.total)
+    for c in p.choices {
+        left -= c.weight
+        if left < 0 { return c.part }
+    }
+    0
+}
+
+pub fn Models.collect(m: Models, state: u16, seed: i64, mut r: minecraft.random.RandomSource, mut out: Vec<u32>) {
+    out.clear()
+    let model: view Model = m.models[m.by_state[state.to_u64()].to_u64()]
+    r.set_seed(seed)
+    if !model.multipart {
+        out.push(model.pieces[0].pick(mut r))
+        return
+    }
+    let shared = r.next_long()
+    for p in model.pieces {
+        r.set_seed(shared)
+        out.push(p.pick(mut r))
+    }
+}

@@ -59,3 +59,4 @@ done
     || { grep -v WARNING "$out/far.log" | tail -30; exit 1; }
 grep -oE 'generated: .*' "$out/far.log"
 MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"
+MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"

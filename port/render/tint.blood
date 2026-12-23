@@ -1,0 +1,147 @@
+// The colours that biomes and block states give to grey textures: grass, foliage, water, redstone and stems.
+// Biome colours are averaged over 5 by 5 columns, the default of the game's biome blend option.
+namespace minecraft.tint
+
+const NONE: u8 = 0
+const GRASS: u8 = 1
+const GRASS_BELOW: u8 = 2
+const PETALS: u8 = 3
+const FOLIAGE: u8 = 4
+const DRY_FOLIAGE: u8 = 5
+pub const WATER: u8 = 6
+const FIXED: u8 = 7
+const RADIUS: i32 = 2
+pub const WHITE: u32 = 0xFFFFFFFF
+const REDSTONE: [u32; 16] = [
+    0xFF4C0000, 0xFF700000, 0xFF7A0000, 0xFF840000, 0xFF8E0000, 0xFF990000, 0xFFA30000, 0xFFAD0000
+    0xFFB70000, 0xFFC10000, 0xFFCC0000, 0xFFD60000, 0xFFE00000, 0xFFEA0600, 0xFFF41B00, 0xFFFF3200,
+]
+
+@derive(Copy)
+enum Modifier { None, DarkForest, Swamp }
+
+@derive(Copy)
+struct Paint { grass: u32, foliage: u32, dry_foliage: u32, water: u32, modifier: Modifier }
+
+@derive(Copy)
+struct Source { kind: u8, color: u32 = WHITE }
+
+pub struct Tints { paints: Vec<Paint>, sources: Vec<Source>, info: minecraft.synth.GradientNoise }
+
+fn mapped(map: minecraft.png.Image, temperature: f32, rain: f32, fallback: u32) -> u32 {
+    let t = temperature.to_f64()
+    let r = rain.to_f64() * t
+    let index = ((1.0 - r) * 255.0).to_u64() << 8 | ((1.0 - t) * 255.0).to_u64()
+    if index >= map.pixels.len() { fallback } else { map.pixels[index] }
+}
+
+fn read_color(c: std.json.Cursor, key: str, fallback: u32) -> u32 fails { std.json.Bad } {
+    let v = c.get_field(key)? ?? return fallback
+    if v.kind()? != std.json.Kind.Str { return v.as_i64()?.to_i32().to_u32() | 0xFF000000 }
+    let text = v.as_str()?
+    let out: u32 = 0xFF
+    for i in 1..text.len() {
+        let b = text.byte(i)
+        out = out << 4 | (if b <= 57 { b - 48 } else { (b | 32) - 87 }).to_u32()
+    }
+    out
+}
+
+fn source(states: minecraft.block.States, state: minecraft.block.State, name: str) -> Source fails { std.Malformed } {
+    match name {
+        "large_fern" | "tall_grass" => Source { kind: if (states.get(state, "half") ?? "") == "upper" { GRASS_BELOW } else { GRASS } },
+        "fern" | "short_grass" | "potted_fern" | "bush" | "grass_block" | "sugar_cane" => Source { kind: GRASS },
+        "pink_petals" | "wildflowers" => Source { kind: PETALS },
+        "spruce_leaves" => Source { kind: FIXED, color: 0xFF619961 },
+        "birch_leaves" => Source { kind: FIXED, color: 0xFF80A755 },
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves" | "vine" | "mangrove_leaves" => Source { kind: FOLIAGE },
+        "leaf_litter" => Source { kind: DRY_FOLIAGE },
+        "water_cauldron" => Source { kind: WATER },
+        "redstone_wire" => Source { kind: FIXED, color: REDSTONE[number(states, state, "power")?.to_u64()] },
+        "attached_melon_stem" | "attached_pumpkin_stem" => Source { kind: FIXED, color: 0xFFE0C71C },
+        "melon_stem" | "pumpkin_stem" => {
+            let age = number(states, state, "age")?
+            Source { kind: FIXED, color: minecraft.png.argb(255, age * 32, 255 - age * 8, age * 4) }
+        },
+        "lily_pad" => Source { kind: FIXED, color: 0xFF208030 },
+        _ => Source { kind: NONE },
+    }
+}
+
+fn number(states: minecraft.block.States, state: minecraft.block.State, property: str) -> u32 fails { std.Malformed } {
+    let value = std.num.parse_i64(states.get(state, property) ?? "0") catch { _ => fail std.Malformed { at: 0 } }
+    value.to_u32()
+}
+
+pub fn Tints.load(assets: str, data: str, states: minecraft.block.States, biomes: Vec<str>) -> Tints
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let folder = "$assets/minecraft/textures/colormap"
+    let grass = minecraft.png.read("$folder/grass.png")?
+    let foliage = minecraft.png.read("$folder/foliage.png")?
+    let dry_foliage = minecraft.png.read("$folder/dry_foliage.png")?
+    let info = minecraft.random.RandomSource.legacy(2345)
+    let out = Tints { paints: [], sources: Vec.with_capacity(states.len()), info: minecraft.synth.GradientNoise.new(mut info, 0.0) }
+    let loader = minecraft.density_json.Loader.new(data, 0)
+    for name in biomes {
+        let text = loader.read("biome", name)?
+        let bytes = std.bytes.of_str(text)
+        let c = std.json.Cursor.new(bytes)
+        let t = minecraft.mth.clamp(std.num.parse_f32_bytes(c.field("temperature")?.raw()?)?, 0.0, 1.0)
+        let r = minecraft.mth.clamp(std.num.parse_f32_bytes(c.field("downfall")?.raw()?)?, 0.0, 1.0)
+        let e = c.field("effects")?
+        out.paints.push(Paint {
+            grass: read_color(e, "grass_color", mapped(grass, t, r, 0xFFFF00FF))?
+            foliage: read_color(e, "foliage_color", mapped(foliage, t, r, 0xFF48B518))?
+            dry_foliage: read_color(e, "dry_foliage_color", mapped(dry_foliage, t, r, 0xFF5C3C32))?
+            water: read_color(e, "water_color", WHITE)?
+            modifier: match e.str_or("grass_color_modifier", "none")? {
+                "dark_forest" => .DarkForest,
+                "swamp" => .Swamp,
+                _ => .None,
+            }
+        })
+    }
+    for block in states.blocks {
+        let name = minecraft.atlas.plain(block.name)
+        for id in block.first..block.first + states.kinds[block.kind].traits.len() { out.sources.push(source(states, states.at(id), name)?) }
+    }
+    out
+}
+
+fn Tints.at(t: Tints, s: minecraft.surroundings.Surroundings, kind: u8, x: i32, y: i32, z: i32) -> u32 {
+    let paint = t.paints[s.biome(x, y, z).to_u64()]
+    match kind {
+        FOLIAGE => paint.foliage,
+        DRY_FOLIAGE => paint.dry_foliage,
+        WATER => paint.water,
+        _ => match paint.modifier {
+            .None => paint.grass,
+            .DarkForest => ((paint.grass & 0xFEFEFE) + 0x28340A) >> 1,
+            .Swamp => if t.info.simplex2(x.to_f64() * 0.0225, z.to_f64() * 0.0225).to_f64() < -0.1 { 0xFF4C763C } else { 0xFF6A7039 },
+        },
+    }
+}
+
+pub fn Tints.blend(t: Tints, s: minecraft.surroundings.Surroundings, kind: u8, p: minecraft.pos.Pos) -> u32 {
+    let sums: [u32; 3] = [0, 0, 0]
+    for z in p.z - RADIUS..=p.z + RADIUS {
+        for x in p.x - RADIUS..=p.x + RADIUS {
+            let color = t.at(s, kind, x, p.y, z)
+            sums[0] += (color >> 16) & 255
+            sums[1] += (color >> 8) & 255
+            sums[2] += color & 255
+        }
+    }
+    let count = ((RADIUS * 2 + 1) * (RADIUS * 2 + 1)).to_u32()
+    minecraft.png.argb(255, sums[0] / count, sums[1] / count, sums[2] / count)
+}
+
+pub fn Tints.of(t: Tints, s: minecraft.surroundings.Surroundings, state: u16, index: i32, p: minecraft.pos.Pos) -> u32 {
+    let source = t.sources[state.to_u64()]
+    if source.kind == PETALS { return if index == 1 { t.blend(s, GRASS, p) } else { WHITE } }
+    if index != 0 || source.kind == NONE { return WHITE }
+    if source.kind == FIXED { return source.color }
+    if source.kind == GRASS_BELOW { return t.blend(s, GRASS, p.below()) }
+    t.blend(s, source.kind, p)
+}

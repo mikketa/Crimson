@@ -1,0 +1,520 @@
+// The block atlas: sprites listed by atlases/blocks.json, packed like Stitcher, with the mipmap levels of MipmapGenerator.
+// Textures come from the assets folder of the player's own copy. Names drop the `minecraft:` prefix.
+// `pixels` gives the first frame of each sprite with its edge repeated in the padding, which the game draws on the GPU.
+namespace minecraft.atlas
+
+pub const MISSING: str = "missingno"
+pub const MAX_SIZE: u64 = 16384
+
+@derive(Copy, Eq)
+enum Strategy { Auto, Mean, Cutout, StrictCutout, DarkCutout }
+
+@derive(Copy, Eq)
+pub struct Transparency { transparent: bool = false, translucent: bool = false }
+
+pub struct Sprite {
+    name: str
+    width: u64
+    height: u64
+    frames: Vec<u64>
+    row: u64
+    animated: bool
+    transparency: Transparency
+    strategy: Strategy
+    bias: f32
+    levels: Vec<minecraft.png.Image>
+    x: u64 = 0
+    y: u64 = 0
+    u0: f32 = 0.0
+    u1: f32 = 0.0
+    v0: f32 = 0.0
+    v1: f32 = 0.0
+}
+
+pub struct Atlas { width: u64, height: u64, mip_level: u64, padding: u64, sprites: Vec<Sprite>, names: Map<str, u64> }
+
+struct Colors { linear: Vec<u32>, srgb: Vec<u32> }
+
+struct Region { x: u64, y: u64, width: u64, height: u64, holder: Option<u64> = .None, children: Vec<u64> = [], split: bool = false }
+
+struct Stitcher { max: u64, width: u64 = 0, height: u64 = 0, regions: Vec<Region> = [], roots: Vec<u64> = [] }
+
+struct Holder { sprite: u64, width: u64, height: u64 }
+
+pub fn plain(id: str) -> str { if id.starts_with("minecraft:") { id[10..id.len()].clone() } else { id.clone() } }
+
+fn Transparency.or(a: Transparency, b: Transparency) -> Transparency {
+    Transparency { transparent: a.transparent || b.transparent, translucent: a.translucent || b.translucent }
+}
+
+fn transparency(image: minecraft.png.Image, x0: u64, y0: u64, x1: u64, y1: u64) -> Transparency {
+    let t = Transparency {}
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let alpha = image.at(x, y) >> 24
+            if alpha == 0 { t.transparent = true } else if alpha != 255 { t.translucent = true }
+        }
+    }
+    t
+}
+
+pub fn Sprite.transparency_in(s: Sprite, u0: f32, v0: f32, u1: f32, v1: f32) -> Option<Transparency> {
+    let whole = s.transparency
+    if !whole.transparent && !whole.translucent || u0 == 0.0 && v0 == 0.0 && u1 == 1.0 && v1 == 1.0 { return .Some(whole) }
+    let w = s.width.to_f32()
+    let h = s.height.to_f32()
+    let x0 = (u0 * w).floor()
+    let y0 = (v0 * h).floor()
+    let x1 = (u1 * w).ceil()
+    let y1 = (v1 * h).ceil()
+    let image: view minecraft.png.Image = s.levels[0]
+    let t = Transparency {}
+    for frame in s.frames {
+        let fx = (frame % s.row * s.width).to_f32()
+        let fy = (frame / s.row * s.height).to_f32()
+        if fx + x0 < 0.0 || fy + y0 < 0.0 || fx + x1 > image.width.to_f32() || fy + y1 > image.height.to_f32() { return .None }
+        t = t.or(transparency(image, (fx + x0).to_u64(), (fy + y0).to_u64(), (fx + x1).to_u64(), (fy + y1).to_u64()))
+    }
+    .Some(t)
+}
+
+@inline
+pub fn Sprite.u(s: Sprite, offset: f32) -> f32 { s.u0 + (s.u1 - s.u0) * offset }
+
+@inline
+pub fn Sprite.v(s: Sprite, offset: f32) -> f32 { s.v0 + (s.v1 - s.v0) * offset }
+
+fn Colors.new() -> Colors {
+    let c = Colors { linear: [], srgb: [] }
+    for i in 0..256u64 {
+        let x = i.to_f32() / 255.0
+        let y = if x >= 0.04045 { minecraft.mth.power((x.to_f64() + 0.055) / 1.055, 2.4).to_f32() } else { x / 12.92 }
+        c.linear.push(minecraft.mth.round(y * 1023.0).to_u32())
+    }
+    for i in 0..1024u64 {
+        let x = i.to_f32() / 1023.0
+        let y = if x >= 0.0031308 { (1.055 * minecraft.mth.power(x.to_f64(), 0.4166666666666667) - 0.055).to_f32() } else { 12.92f32 * x }
+        c.srgb.push(minecraft.mth.round(y * 255.0).to_u32())
+    }
+    c
+}
+
+fn unit(v: f32) -> f32 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+
+fn coverage(image: minecraft.png.Image, reference: f32, scale: f32) -> f32 {
+    let total: f32 = 0.0
+    let alphas: Vec<f32> = Vec.with_capacity(image.pixels.len())
+    for p in image.pixels { alphas.push(unit((p >> 24).to_f32() / 255.0 * scale)) }
+    for y in 1..image.height {
+        for x in 1..image.width {
+            let i = x + y * image.width
+            let a00 = alphas[i - image.width - 1]
+            let a10 = alphas[i - image.width]
+            let a01 = alphas[i - 1]
+            let a11 = alphas[i]
+            let texel: f32 = 0.0
+            for sy in 0..4u64 {
+                let fy = (sy.to_f32() + 0.5) / 4.0
+                for sx in 0..4u64 {
+                    let fx = (sx.to_f32() + 0.5) / 4.0
+                    let alpha = a00 * (1.0 - fx) * (1.0 - fy) + a10 * fx * (1.0 - fy) + a01 * (1.0 - fx) * fy + a11 * fx * fy
+                    if alpha > reference { texel += 1.0 }
+                }
+            }
+            total += texel / 16.0
+        }
+    }
+    total / ((image.width.to_i32() - 1) * (image.height.to_i32() - 1)).to_f32()
+}
+
+fn scale_alpha(mut image: minecraft.png.Image, wanted: f32, reference: f32, bias: f32) {
+    let low: f32 = 0.0
+    let high: f32 = 4.0
+    let scale: f32 = 1.0
+    let best: f32 = 1.0
+    let least: f32 = std.f32.MAX
+    for _ in 0..5u64 {
+        let current = coverage(image, reference, scale)
+        let error = (current - wanted).abs()
+        if error < least {
+            least = error
+            best = scale
+        }
+        if current < wanted { low = scale } else if current > wanted { high = scale } else { break }
+        scale = (low + high) * 0.5
+    }
+    for p in mut image.pixels {
+        let alpha = unit((p >> 24).to_f32() / 255.0 * best + bias + 0.025)
+        p = (alpha * 255.0).floor().to_u32() << 24 | p & 0xffffff
+    }
+}
+
+fn solidify(mut image: minecraft.png.Image) {
+    let far = std.u32.MAX
+    let distance: Vec<u32> = []
+    for _ in 0..image.pixels.len() { distance.push(far) }
+    let queue: Vec<u64> = []
+    for x in 0..image.width {
+        for y in 0..image.height {
+            let i = x + y * image.width
+            if image.pixels[i] >> 24 != 0 {
+                distance[i] = 0
+                queue.push(i)
+            }
+        }
+    }
+    let colors = image.pixels.clone()
+    let head: u64 = 0
+    while head < queue.len() {
+        let i = queue[head]
+        head += 1
+        let x = i % image.width
+        let y = i / image.width
+        for side in 0..4u64 {
+            let next = match side {
+                0 => { if x + 1 >= image.width { continue }; i + 1 },
+                1 => { if x == 0 { continue }; i - 1 },
+                2 => { if y + 1 >= image.height { continue }; i + image.width },
+                _ => { if y == 0 { continue }; i - image.width },
+            }
+            if distance[next] > distance[i] + 1 {
+                distance[next] = distance[i] + 1
+                colors[next] = colors[i]
+                queue.push(next)
+            }
+        }
+    }
+    for i in 0..colors.len() {
+        if image.pixels[i] >> 24 == 0 { image.pixels[i] = if distance[i] == far { 0 } else { colors[i] & 0xffffff } }
+    }
+}
+
+fn darken_empty(mut image: minecraft.png.Image) {
+    let darkest = std.u32.MAX
+    let least = std.u32.MAX
+    for x in 0..image.width {
+        for y in 0..image.height {
+            let p = image.at(x, y)
+            let brightness = (p >> 16 & 255) + (p >> 8 & 255) + (p & 255)
+            if p >> 24 != 0 && brightness < least {
+                least = brightness
+                darkest = p
+            }
+        }
+    }
+    let fill = minecraft.png.argb(0, 3 * (darkest >> 16 & 255) / 4, 3 * (darkest >> 8 & 255) / 4, 3 * (darkest & 255) / 4)
+    for p in mut image.pixels {
+        if p >> 24 == 0 { p = fill }
+    }
+}
+
+fn Colors.mean(c: Colors, four: [u32; 4]) -> u32 {
+    let out: u32 = 0
+    let alpha: u32 = 0
+    for p in four { alpha += p >> 24 }
+    for shift in [16u32, 8, 0] {
+        let sum: u32 = 0
+        for p in four { sum += c.linear[(p >> shift & 255).to_u64()] }
+        out |= c.srgb[(sum / 4).to_u64()] << shift
+    }
+    out | (alpha / 4) << 24
+}
+
+fn Colors.darkened(c: Colors, four: [u32; 4]) -> u32 {
+    let out: u32 = 0
+    for shift in [24u32, 16, 8, 0] {
+        let sum: f32 = 0.0
+        for p in four {
+            if p >> 24 != 0 { sum += c.linear[(p >> shift & 255).to_u64()].to_f32() / 1023.0 }
+        }
+        out |= c.srgb[(sum / 4.0 * 1023.0).floor().to_u64()] << shift
+    }
+    out
+}
+
+fn Sprite.shrink(mut s: Sprite, c: Colors, level: u64) {
+    let strategy = s.strategy
+    if strategy == .Auto { strategy = if s.transparency.transparent { .Cutout } else { .Mean } }
+    if strategy == .Cutout || strategy == .StrictCutout { solidify(mut s.levels[0]) } else if strategy == .DarkCutout { darken_empty(mut s.levels[0]) }
+    if level == 0 { return }
+    let cutout = strategy != .Mean
+    let reference: f32 = if strategy == .StrictCutout { 0.3 } else { 0.5 }
+    let wanted = if cutout { coverage(s.levels[0], reference, 1.0) } else { 0.0 }
+    for i in 0..level {
+        let last: view minecraft.png.Image = s.levels[i]
+        let next = minecraft.png.Image { width: last.width / 2, height: last.height / 2, pixels: [] }
+        for y in 0..next.height {
+            for x in 0..next.width {
+                let four = [last.at(x * 2, y * 2), last.at(x * 2 + 1, y * 2), last.at(x * 2, y * 2 + 1), last.at(x * 2 + 1, y * 2 + 1)]
+                next.pixels.push(if strategy == .DarkCutout { c.darkened(four) } else { c.mean(four) })
+            }
+        }
+        if cutout { scale_alpha(mut next, wanted, reference, s.bias) }
+        s.levels.push(move next)
+    }
+}
+
+fn power_of_two(v: u64) -> u64 {
+    let out: u64 = 1
+    while out < v { out *= 2 }
+    if v == 0 { 0 } else { out }
+}
+
+fn Stitcher.region(mut s: Stitcher, x: u64, y: u64, width: u64, height: u64) -> u64 {
+    s.regions.push(Region { x: x, y: y, width: width, height: height })
+    s.regions.len() - 1
+}
+
+fn Stitcher.add(mut s: Stitcher, at: u64, h: Holder) -> bool {
+    let x = s.regions[at].x
+    let y = s.regions[at].y
+    let width = s.regions[at].width
+    let height = s.regions[at].height
+    if s.regions[at].holder.is_some() || h.width > width || h.height > height { return false }
+    if h.width == width && h.height == height {
+        s.regions[at].holder = .Some(h.sprite)
+        return true
+    }
+    if !s.regions[at].split {
+        let children: Vec<u64> = [s.region(x, y, h.width, h.height)]
+        let right = width - h.width
+        let below = height - h.height
+        if right > 0 && below > 0 {
+            if std.num.max(height, right) >= std.num.max(width, below) {
+                children.push(s.region(x, y + h.height, h.width, below))
+                children.push(s.region(x + h.width, y, right, height))
+            } else {
+                children.push(s.region(x + h.width, y, right, h.height))
+                children.push(s.region(x, y + h.height, width, below))
+            }
+        } else if right == 0 {
+            children.push(s.region(x, y + h.height, h.width, below))
+        } else {
+            children.push(s.region(x + h.width, y, right, h.height))
+        }
+        s.regions[at].children = move children
+        s.regions[at].split = true
+    }
+    for i in 0..s.regions[at].children.len() {
+        let child = s.regions[at].children[i]
+        if s.add(child, h) { return true }
+    }
+    false
+}
+
+fn Stitcher.expand(mut s: Stitcher, h: Holder) -> bool {
+    let wide = power_of_two(s.width + h.width)
+    let high = power_of_two(s.height + h.height)
+    let x_can = wide <= s.max
+    let y_can = high <= s.max
+    if !x_can && !y_can { return false }
+    let x_will = x_can && power_of_two(s.width) != wide
+    let y_will = y_can && power_of_two(s.height) != high
+    let on_x = if x_will != y_will { x_will } else { x_can && power_of_two(s.width) <= power_of_two(s.height) }
+    let slot = if on_x {
+        if s.height == 0 { s.height = high }
+        let made = s.region(s.width, 0, wide - s.width, s.height)
+        s.width = wide
+        made
+    } else {
+        let made = s.region(0, s.height, s.width, high - s.height)
+        s.height = high
+        made
+    }
+    let _ = s.add(slot, h)
+    s.roots.push(slot)
+    true
+}
+
+fn Stitcher.place(mut s: Stitcher, h: Holder) -> bool {
+    for i in 0..s.roots.len() {
+        let root = s.roots[i]
+        if s.add(root, h) { return true }
+    }
+    s.expand(h)
+}
+
+fn missing() -> Sprite {
+    let image = minecraft.png.Image.filled(16, 16, 0xff000000)
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            if (y < 8) != (x < 8) { image.pixels[x + y * 16] = 0xfff800f8 }
+        }
+    }
+    Sprite {
+        name: MISSING.clone(), width: 16, height: 16, frames: [0], row: 1, animated: false, transparency: Transparency {}, strategy: .Auto, bias: 0.0
+        levels: [move image]
+    }
+}
+
+fn load(assets: str, name: str) -> Option<Sprite> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = "$assets/minecraft/textures/$name.png"
+    if !std.sys.Fs.exists(path)? { return .None }
+    let image = minecraft.png.read(path)?
+    let s = Sprite {
+        name: name.clone(), width: image.width, height: image.height, frames: [0], row: 1, animated: false
+        transparency: transparency(image, 0, 0, image.width, image.height), strategy: .Auto, bias: 0.0, levels: []
+    }
+    if std.sys.Fs.exists("$path.mcmeta")? {
+        let bytes = std.sys.Fs.read("$path.mcmeta")?
+        let meta = std.json.Cursor.new(bytes)
+        if meta.get_field("texture")? is .Some(t) {
+            s.strategy = match t.str_or("mipmap_strategy", "auto")? {
+                "mean" => .Mean,
+                "cutout" => .Cutout,
+                "strict_cutout" => .StrictCutout,
+                "dark_cutout" => .DarkCutout,
+                _ => .Auto,
+            }
+            if t.get_field("alpha_cutoff_bias")? is .Some(v) { s.bias = std.num.parse_f32_bytes(v.raw()?)? }
+        }
+        if meta.get_field("animation")? is .Some(a) {
+            let least = std.num.min(image.width, image.height)
+            let width = a.u64_or("width", 0)?
+            let height = a.u64_or("height", 0)?
+            s.width = if width > 0 { width } else if height > 0 { image.width } else { least }
+            s.height = if height > 0 { height } else if width > 0 { image.height } else { least }
+            if image.width % s.width != 0 || image.height % s.height != 0 { return .None }
+            s.row = image.width / s.width
+            let total = s.row * (image.height / s.height)
+            let steps: u64 = 0
+            let used: Vec<u64> = []
+            if a.get_field("frames")? is .Some(list) {
+                let time = a.i64_or("frametime", 1)?
+                while list.next_elem()? is .Some(f) {
+                    let object = f.kind()? == std.json.Kind.Object
+                    let index = if object { f.field("index")?.as_i64()? } else { f.as_i64()? }
+                    let lasts = if object { f.i64_or("time", time)? } else { time }
+                    if index < 0 || index >= total.to_i64() || lasts <= 0 { continue }
+                    steps += 1
+                    if !used.contains(index.to_u64()) { used.push(index.to_u64()) }
+                }
+            } else {
+                steps = total
+                for i in 0..total { used.push(i) }
+            }
+            if steps > 1 {
+                s.frames = move used
+                s.animated = true
+            }
+        }
+    }
+    s.levels.push(move image)
+    .Some(move s)
+}
+
+fn collect(folder: str, name: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.kind is .Dir {
+            collect("$folder/${entry.name}", "$name${entry.name}/", mut out)?
+        } else if entry.name.ends_with(".png") {
+            out.push("$name${entry.name[0..entry.name.len() - 4]}")
+        }
+    }
+}
+
+fn Atlas.add(mut a: Atlas, move s: Sprite) {
+    if a.names.lookup_str(s.name) is .Some(i) {
+        a.sprites[i] = move s
+    } else {
+        a.names.insert(s.name.clone(), a.sprites.len())
+        a.sprites.push(move s)
+    }
+}
+
+pub fn Atlas.new(assets: str, max_level: u64) -> Atlas
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let a = Atlas { width: 0, height: 0, mip_level: max_level, padding: 0, sprites: [], names: Map.new() }
+    a.add(missing())
+    let bytes = std.sys.Fs.read("$assets/minecraft/atlases/blocks.json")?
+    let sources = std.json.Cursor.new(bytes).field("sources")?
+    while sources.next_elem()? is .Some(source) {
+        let kind = plain(source.field("type")?.as_str()?)
+        let names: Vec<str> = []
+        if kind == "directory" {
+            collect("$assets/minecraft/textures/${source.field("source")?.as_str()?}", source.field("prefix")?.as_str()?, mut names)?
+        } else if kind == "single" {
+            names.push(plain(source.field("resource")?.as_str()?))
+        } else {
+            fail std.Malformed { at: 0 }
+        }
+        for name in names {
+            if load(assets, name)? is .Some(s) { a.add(move s) }
+        }
+    }
+    for s in a.sprites {
+        for size in [s.width, s.height] {
+            while size % (1u64 << a.mip_level) != 0 { a.mip_level -= 1 }
+        }
+    }
+    a.stitch()?
+    let colors = Colors.new()
+    for s in mut a.sprites { s.shrink(colors, a.mip_level) }
+    a
+}
+
+fn Sprite.locate(mut s: Sprite, x: u64, y: u64, padding: u64, w: f32, h: f32) {
+    s.x = x
+    s.y = y
+    s.u0 = (x + padding).to_f32() / w
+    s.u1 = (x + padding + s.width).to_f32() / w
+    s.v0 = (y + padding).to_f32() / h
+    s.v1 = (y + padding + s.height).to_f32() / h
+}
+
+fn Atlas.stitch(mut a: Atlas) fails { std.NotFound } {
+    let unit = 1u64 << a.mip_level
+    a.padding = unit
+    let holders: Vec<Holder> = []
+    for i in 0..a.sprites.len() {
+        let s: view Sprite = a.sprites[i]
+        holders.push(Holder {
+            sprite: i, width: (s.width + a.padding * 2 + unit - 1) / unit * unit, height: (s.height + a.padding * 2 + unit - 1) / unit * unit
+        })
+    }
+    holders.sort_by { x, y =>
+        if x.height != y.height {
+            y.height.cmp(x.height)
+        } else if x.width != y.width {
+            y.width.cmp(x.width)
+        } else {
+            a.sprites[x.sprite].name.cmp(a.sprites[y.sprite].name)
+        }
+    }
+    let t = Stitcher { max: MAX_SIZE }
+    for h in holders {
+        if !t.place(h) { fail std.NotFound {} }
+    }
+    a.width = t.width
+    a.height = t.height
+    let w = t.width.to_f32()
+    let h = t.height.to_f32()
+    for r in t.regions {
+        if r.holder is .Some(i) {
+            a.sprites[i].locate(r.x, r.y, a.padding, w, h)
+        }
+    }
+}
+
+pub fn Atlas.find(a: Atlas, name: str) -> Option<u64> { a.names.lookup_str(name) }
+
+pub fn Atlas.pixels(a: Atlas, level: u64) -> minecraft.png.Image {
+    let out = minecraft.png.Image.filled(a.width >> level, a.height >> level, 0)
+    let edge = a.padding >> level
+    for s in a.sprites {
+        let image: view minecraft.png.Image = s.levels[level]
+        let w = s.width >> level
+        let h = s.height >> level
+        let fx = s.frames[0] % s.row * w
+        let fy = s.frames[0] / s.row * h
+        for y in 0..h + edge * 2 {
+            let ty = std.num.min(y - std.num.min(y, edge), h - 1)
+            for x in 0..w + edge * 2 {
+                let tx = std.num.min(x - std.num.min(x, edge), w - 1)
+                out.pixels[(s.x >> level) + x + ((s.y >> level) + y) * out.width] = image.at(fx + tx, fy + ty)
+            }
+        }
+    }
+    out
+}

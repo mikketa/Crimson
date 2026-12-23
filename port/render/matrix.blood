@@ -1,0 +1,191 @@
+// Rotations with the arithmetic of JOML, limited to the three columns that block models use. Entry `column * 3 + row` is JOML's m[column][row].
+// Sides are numbered down, up, north, south, west, east.
+namespace minecraft.matrix
+
+@derive(Copy)
+pub struct Vector { x: f32, y: f32, z: f32 }
+
+@derive(Copy)
+pub struct Matrix { m: [f32; 9] }
+
+pub const IDENTITY: Matrix = Matrix { m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }
+pub const UNITS: [Vector; 6] = [
+    Vector { x: 0.0, y: -1.0, z: 0.0 }, Vector { x: 0.0, y: 1.0, z: 0.0 }, Vector { x: 0.0, y: 0.0, z: -1.0 }
+    Vector { x: 0.0, y: 0.0, z: 1.0 }, Vector { x: -1.0, y: 0.0, z: 0.0 }, Vector { x: 1.0, y: 0.0, z: 0.0 }
+]
+const DEGREE: f32 = (3.141592653589793f64 / 180.0).to_f32()
+const PI: f32 = 3.141592653589793
+const TWO_PI: f32 = 6.283185307179586
+const HALF_PI: f32 = 1.5707963267948966
+
+pub fn vector(x: f32, y: f32, z: f32) -> Vector { Vector { x: x, y: y, z: z } }
+
+pub fn Vector.minus(a: Vector, b: Vector) -> Vector { Vector { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+pub fn Vector.plus(a: Vector, b: Vector) -> Vector { Vector { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+pub fn Vector.dot(a: Vector, b: Vector) -> f32 { a.x * b.x + (a.y * b.y + a.z * b.z) }
+
+pub fn Vector.along(a: Vector, axis: u64) -> f32 { if axis == 0 { a.x } else if axis == 1 { a.y } else { a.z } }
+
+pub fn Matrix.is_identity(a: Matrix) -> bool {
+    for i in 0..9u64 {
+        if a.m[i] != IDENTITY.m[i] { return false }
+    }
+    true
+}
+
+pub fn Matrix.transform(a: Matrix, v: Vector) -> Vector {
+    if a.is_identity() { return v }
+    let m = a.m
+    Vector {
+        x: m[0] * v.x + (m[3] * v.y + m[6] * v.z)
+        y: m[1] * v.x + (m[4] * v.y + m[7] * v.z)
+        z: m[2] * v.x + (m[5] * v.y + m[8] * v.z)
+    }
+}
+
+pub fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
+    if a.is_identity() { return b }
+    if b.is_identity() { return a }
+    let out = IDENTITY
+    for c in 0..3u64 {
+        for r in 0..3u64 { out.m[c * 3 + r] = a.m[r] * b.m[c * 3] + (a.m[3 + r] * b.m[c * 3 + 1] + a.m[6 + r] * b.m[c * 3 + 2]) }
+    }
+    out
+}
+
+pub fn Matrix.inverse(a: Matrix) -> Matrix {
+    if a.is_identity() { return a }
+    let m = a.m
+    let m11m00 = m[0] * m[4]
+    let m10m01 = m[1] * m[3]
+    let m10m02 = m[2] * m[3]
+    let m12m00 = m[0] * m[5]
+    let m12m01 = m[1] * m[5]
+    let m11m02 = m[2] * m[4]
+    let s = 1.0 / ((m11m00 - m10m01) * m[8] + (m10m02 - m12m00) * m[7] + (m12m01 - m11m02) * m[6])
+    Matrix {
+        m: [
+            (m[4] * m[8] - m[5] * m[7]) * s, (m[7] * m[2] - m[8] * m[1]) * s, (m12m01 - m11m02) * s
+            (m[5] * m[6] - m[3] * m[8]) * s, (m[8] * m[0] - m[6] * m[2]) * s, (m10m02 - m12m00) * s
+            (m[3] * m[7] - m[4] * m[6]) * s, (m[6] * m[1] - m[7] * m[0]) * s, (m11m00 - m10m01) * s
+        ]
+    }
+}
+
+pub fn Matrix.scaled(a: Matrix, by: Vector) -> Matrix {
+    let out = a
+    for r in 0..3u64 {
+        out.m[r] = a.m[r] * by.x
+        out.m[3 + r] = a.m[3 + r] * by.y
+        out.m[6 + r] = a.m[6 + r] * by.z
+    }
+    out
+}
+
+fn sine(angle: f32) -> f32 { angle.to_f64().sin().to_f32() }
+
+fn cosine(sin: f32, angle: f32) -> f32 {
+    let cos = (1.0f32 - sin * sin).to_f64().sqrt().to_f32()
+    let a = angle + HALF_PI
+    let b = a - (a / TWO_PI).to_i32().to_f32() * TWO_PI
+    if b < 0.0 { b += TWO_PI }
+    if b >= PI { -cos } else { cos }
+}
+
+pub fn around(axis: u64, degrees: f32) -> Matrix {
+    if degrees == 0.0 { return IDENTITY }
+    let angle = degrees * DEGREE
+    let s = sine(angle)
+    let c = cosine(s, angle)
+    match axis {
+        0 => Matrix { m: [1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c] },
+        1 => Matrix { m: [c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c] },
+        _ => Matrix { m: [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0] },
+    }
+}
+
+pub fn euler(x: f32, y: f32, z: f32) -> Matrix {
+    let ax = x * DEGREE
+    let ay = y * DEGREE
+    let az = z * DEGREE
+    let sx = sine(ax)
+    let cx = cosine(sx, ax)
+    let sy = sine(ay)
+    let cy = cosine(sy, ay)
+    let sz = sine(az)
+    let cz = cosine(sz, az)
+    let n20 = cz * sy
+    let n21 = sz * sy
+    Matrix {
+        m: [cz * cy, sz * cy, -sy, -sz * cx + n20 * sx, cz * cx + n21 * sx, cy * sx, -sz * -sx + n20 * cx, cz * -sx + n21 * cx, cy * cx]
+    }
+}
+
+fn half_turned(axis: u64, angle: f32) -> Matrix {
+    let s = sine(angle * 0.5)
+    let c = cosine(s, angle * 0.5)
+    let x: f32 = if axis == 0 { s } else { 0.0 }
+    let y: f32 = if axis == 1 { s } else { 0.0 }
+    let z: f32 = 0.0
+    let w2 = c * c
+    let x2 = x * x
+    let y2 = y * y
+    let z2 = z * z
+    let zw = z * c + z * c
+    let xy = x * y + x * y
+    let xz = x * z + x * z
+    let yw = y * c + y * c
+    let yz = y * z + y * z
+    let xw = x * c + x * c
+    Matrix { m: [w2 + x2 - z2 - y2, xy + zw, xz - yw, -zw + xy, y2 - z2 + w2 - x2, yz + xw, yw + xz, yz - xw, z2 - y2 - x2 + w2] }
+}
+
+fn local_to_global(side: u64) -> Matrix {
+    match side {
+        0 => half_turned(0, HALF_PI),
+        1 => half_turned(0, -HALF_PI),
+        2 => half_turned(1, PI),
+        3 => IDENTITY,
+        4 => half_turned(1, -HALF_PI),
+        _ => half_turned(1, HALF_PI),
+    }
+}
+
+pub fn nearest(v: Vector) -> u64 {
+    let best: f32 = 1.4e-45
+    let out: u64 = 2
+    for side in 0..6u64 {
+        let u = UNITS[side]
+        let dot = v.x * u.x + v.y * u.y + v.z * u.z
+        if dot > best {
+            best = dot
+            out = side
+        }
+    }
+    out
+}
+
+pub fn quarter_turns(x: u64, y: u64, z: u64) -> Matrix {
+    let quarters: [Matrix; 3] = [
+        Matrix { m: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0] }
+        Matrix { m: [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0] }
+        Matrix { m: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    ]
+    let out = IDENTITY
+    let turns = [x, y, z]
+    for axis in 0..3u64 {
+        for _ in 0..turns[axis] { out = quarters[axis].times(out) }
+    }
+    for v in mut out.m { v += 0.0 }
+    out
+}
+
+pub fn unlock_uv(model: Matrix, side: u64) -> Matrix {
+    if model.is_identity() { return IDENTITY }
+    let turned = model.times(local_to_global(side))
+    let target = nearest(turned.transform(vector(0.0, 0.0, 1.0)))
+    let back = if target == 3 { IDENTITY } else { local_to_global(target).inverse() }
+    back.times(turned).inverse()
+}

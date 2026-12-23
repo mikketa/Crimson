@@ -1,0 +1,277 @@
+// What the renderer needs to know about every block state besides its model: how it takes light, where it is shifted, what it hides.
+// The side of a block covers part of its neighbour when the block is opaque. A cover is a grid of 16 by 16 cells, numbered by `Looks.covers`.
+// Cover 0 hides nothing. Cover 1 is a plain full square: the game never draws behind it, even what doesn't touch it.
+namespace minecraft.looks
+
+pub const SHOWN: u32 = 1
+pub const EMISSIVE: u32 = 2
+pub const DIM: u32 = 4
+pub const SOLID: u32 = 8
+pub const PERMEABLE: u32 = 16
+pub const FULL: u32 = 32
+pub const HEAVY: u32 = 64
+pub const OVERLAY: u32 = 128
+pub const ICE: u32 = 256
+pub const BARS: u32 = 512
+pub const STOPS_FLOW: u32 = 1024
+pub const LEAVES: u32 = 2048
+const STURDY: u32 = 4096
+const NOTHING: u16 = 0
+const PLAIN: u16 = 1
+
+const INVISIBLE: [str; 12] = [
+    "air", "water", "lava", "moving_piston", "end_portal", "barrier", "light", "end_gateway", "structure_void", "void_air", "cave_air", "bubble_column",
+]
+const TALL: [str; 9] = ["tall_seagrass", "sunflower", "lilac", "rose_bush", "peony", "tall_grass", "large_fern", "pitcher_plant", "small_dripleaf"]
+const SHIFTED: [str; 34] = [
+    "mangrove_propagule", "tall_seagrass", "dandelion", "golden_dandelion", "torchflower", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip"
+    "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "wither_rose", "lily_of_the_valley", "sunflower", "lilac", "rose_bush"
+    "peony", "tall_grass", "large_fern", "pitcher_plant", "bamboo_sapling", "bamboo", "warped_roots", "nether_sprouts", "crimson_roots"
+    "hanging_roots", "open_eyeblossom", "closed_eyeblossom", "small_dripleaf", "short_grass",
+]
+const LOWERED: [str; 4] = ["short_grass", "fern", "short_dry_grass", "tall_dry_grass"]
+const FACES: [str; 4] = ["north", "south", "west", "east"]
+
+@derive(Copy)
+enum Skip { Never, Same, Liquid, Bars, Roots }
+
+@derive(Copy)
+pub struct Look {
+    flags: u32 = 0
+    light: u32 = 0
+    fluid: u8 = 0
+    amount: u8 = 0
+    falling: bool = false
+    block: u16 = 0
+    arms: u8 = 0
+    skip: Skip = .Never
+    seed_side: u8 = 6
+    sideways: f64 = 0.0
+    down: f64 = 0.0
+    covers: [u16; 6] = [0; 6]
+}
+
+pub struct Looks { list: Vec<Look>, covers: Vec<[u64; 4]> }
+
+@derive(Copy)
+pub struct Shift { x: f64, y: f64, z: f64 }
+
+@inline
+pub fn opposite(side: u64) -> u64 { side ^ 1 }
+
+@inline
+pub fn Look.has(l: Look, flag: u32) -> bool { l.flags & flag != 0 }
+
+fn within(a: [u64; 4], b: [u64; 4]) -> bool { (a[0] & ~b[0]) | (a[1] & ~b[1]) | (a[2] & ~b[2]) | (a[3] & ~b[3]) == 0 }
+
+fn cells(lo: f64, hi: f64) -> (u64, u64) {
+    let from = minecraft.mth.floor(lo * 16.0)
+    let to = minecraft.mth.floor(hi * 16.0)
+    (std.num.max(from, 0).to_u64(), std.num.clamp(to, 0, 16).to_u64())
+}
+
+fn cover(boxes: Vec<minecraft.phys.Aabb>, side: u64) -> [u64; 4] {
+    let out: [u64; 4] = [0; 4]
+    for b in boxes {
+        let reach = [(b.y0, b.y1), (b.y0, b.y1), (b.z0, b.z1), (b.z0, b.z1), (b.x0, b.x1), (b.x0, b.x1)][side]
+        if (if side % 2 == 0 { reach.0 > 1.0e-7 || reach.1 <= 1.0e-7 } else { reach.1 < 0.9999999 || reach.0 >= 0.9999999 }) { continue }
+        let (left, right) = if side < 4 { cells(b.x0, b.x1) } else { cells(b.z0, b.z1) }
+        let (low, high) = if side < 2 { cells(b.z0, b.z1) } else { cells(b.y0, b.y1) }
+        for row in low..high {
+            for column in left..right { out[row / 4] |= 1u64 << (row % 4 * 16 + column) }
+        }
+    }
+    out
+}
+
+fn Looks.add(mut l: Looks, cover: [u64; 4]) -> u16 {
+    if cover == l.covers[0] { return NOTHING }
+    for i in 2..l.covers.len() {
+        if l.covers[i] == cover { return i.to_u16() }
+    }
+    l.covers.push(cover)
+    (l.covers.len() - 1).to_u16()
+}
+
+fn sixteenths(x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> minecraft.phys.Aabb {
+    minecraft.phys.Aabb { x0: x0 / 16.0, y0: y0 / 16.0, z0: z0 / 16.0, x1: x1 / 16.0, y1: y1 / 16.0, z1: z1 / 16.0 }
+}
+
+fn is_plain(edges: Vec<f64>) -> bool { edges.len() == 2 && edges[0] == 0.0 && edges[1] == 1.0 }
+
+fn fence(states: minecraft.block.States, state: minecraft.block.State) -> Vec<minecraft.phys.Aabb> {
+    let out: Vec<minecraft.phys.Aabb> = [sixteenths(6.0, 0.0, 6.0, 10.0, 16.0, 10.0)]
+    let arms = [sixteenths(7.0, 6.0, 0.0, 9.0, 15.0, 8.0), sixteenths(7.0, 6.0, 8.0, 9.0, 15.0, 16.0), sixteenths(0.0, 6.0, 7.0, 8.0, 15.0, 9.0), sixteenths(8.0, 6.0, 7.0, 16.0, 15.0, 9.0)]
+    for i in 0..4u64 {
+        if (states.get(state, FACES[i]) ?? "") == "true" { out.push(arms[i]) }
+    }
+    out
+}
+
+fn fence_gate(states: minecraft.block.States, state: minecraft.block.State) -> Vec<minecraft.phys.Aabb> {
+    let facing = states.get(state, "facing") ?? ""
+    let drop: f64 = if (states.get(state, "in_wall") ?? "") == "true" { 3.0 } else { 0.0 }
+    let low = 5.0 - drop
+    let high = 16.0 - drop
+    if facing == "north" || facing == "south" {
+        [sixteenths(0.0, low, 7.0, 2.0, high, 9.0), sixteenths(14.0, low, 7.0, 16.0, high, 9.0)]
+    } else {
+        [sixteenths(7.0, low, 0.0, 9.0, high, 2.0), sixteenths(7.0, low, 14.0, 9.0, high, 16.0)]
+    }
+}
+
+fn Looks.covers_of(mut l: Looks, states: minecraft.block.States, shapes: minecraft.shapes.Shapes, state: minecraft.block.State, name: str, mut known: Map<u16, [u16; 6]>) -> [u16; 6] {
+    let out: [u16; 6] = [0; 6]
+    if name.ends_with("_fence") || name.ends_with("_fence_gate") {
+        let boxes = if name.ends_with("_gate") { fence_gate(states, state) } else { fence(states, state) }
+        for side in 0..6u64 { out[side] = l.add(cover(boxes, side)) }
+        return out
+    }
+    let zero = minecraft.phys.Pos { x: 0, y: 0, z: 0 }
+    let nobody = minecraft.shapes.Viewer.nobody()
+    let placed = if name == "lectern" || name == "sculk_shrieker" { shapes.collision(state, zero, nobody) } else { shapes.outline(state, zero, nobody) }
+    if known.lookup(placed.shape) is .Some(sides) { return sides }
+    let boxes = shapes.boxes(placed)
+    let plain = [is_plain(shapes.edges(placed, .X)), is_plain(shapes.edges(placed, .Y)), is_plain(shapes.edges(placed, .Z))]
+    for side in 0..6u64 {
+        out[side] = l.add(cover(boxes, side))
+        let axis = [1u64, 1, 2, 2, 0, 0][side]
+        if l.covers[out[side].to_u64()] == [std.u64.MAX; 4] && plain[(axis + 1) % 3] && plain[(axis + 2) % 3] { out[side] = PLAIN }
+    }
+    known.insert(placed.shape, out)
+    out
+}
+
+fn among(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+fn glassy(name: str) -> bool { name == "glass" || name.ends_with("_stained_glass") || name == "tinted_glass" || name.ends_with("copper_grate") }
+
+fn describe(states: minecraft.block.States, shapes: minecraft.shapes.Shapes, state: minecraft.block.State, name: str) -> Look {
+    let fluid = states.fluid(state)
+    let l = Look {
+        light: states.light(state), block: states.block(state).to_u16(), amount: fluid.amount.to_u8(), falling: fluid.falling
+        fluid: match fluid.kind {
+            .Empty => 0,
+            .Water | .FlowingWater => 1,
+            .Lava | .FlowingLava => 2,
+        }
+    }
+    let ice = name == "ice" || name == "frosted_ice"
+    let half = glassy(name) || ice || name == "blue_ice" || name == "slime_block" || name == "honey_block"
+    let leaves = name.ends_with("_leaves")
+    let full = shapes.is_full(state)
+    let dark = (full && !glassy(name) && name != "barrier") || (name == "snow" && (states.get(state, "layers") ?? "") == "8") || name == "soul_sand" || name == "mud"
+    let glows = name == "magma_block" || (name.ends_with("sculk_sensor") && (states.get(state, "sculk_sensor_phase") ?? "") == "active")
+    let solid = states.solid_render(state)
+    let marks = [
+        (SHOWN, !among(INVISIBLE, name)), (EMISSIVE, glows), (DIM, dark), (SOLID, solid), (PERMEABLE, !solid || states.dampening(state) == 0)
+        (FULL, full), (HEAVY, states.legacy_solid(state)), (OVERLAY, half || leaves), (ICE, ice), (LEAVES, leaves),
+    ]
+    for (flag, on) in marks {
+        if on { l.flags |= flag }
+    }
+    for (i, side) in [(0u32, minecraft.block.Side.North), (1, .South), (2, .West), (3, .East)] {
+        if states.sturdy(state, side, .Full) { l.flags |= STURDY << i }
+    }
+    if half || name == "powder_snow" { l.skip = .Same } else if name == "mangrove_roots" { l.skip = .Roots } else if name == "water" || name == "lava" { l.skip = .Liquid }
+    if name.ends_with("_bars") || name.ends_with("glass_pane") {
+        l.skip = .Bars
+        for i in 0..4u64 {
+            if (states.get(state, FACES[i]) ?? "") == "true" { l.arms |= 4u8 << i.to_u8() }
+        }
+    }
+    let upper = (states.get(state, "half") ?? "") == "upper"
+    if upper && (name.ends_with("_door") || name == "pitcher_crop" || among(TALL, name)) { l.seed_side = 0 }
+    if name.ends_with("_bed") && (states.get(state, "part") ?? "") == "foot" {
+        let facing = states.get(state, "facing") ?? ""
+        for i in 0..4u64 {
+            if FACES[i] == facing { l.seed_side = i.to_u8() + 2 }
+        }
+    }
+    if name == "pointed_dripstone" || name == "sulfur_spike" { l.sideways = 0.125 } else if among(SHIFTED, name) || among(LOWERED, name) { l.sideways = 0.25 }
+    if name == "small_dripleaf" { l.down = 0.1f32.to_f64() } else if among(LOWERED, name) { l.down = 0.2f32.to_f64() }
+    l
+}
+
+pub fn Looks.new(states: minecraft.block.States, shapes: minecraft.shapes.Shapes, mut tags: minecraft.block_tags.Tags) -> Looks
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let out = Looks { list: Vec.with_capacity(states.len()), covers: [[0; 4], [std.u64.MAX; 4]] }
+    let bars = tags.get(states, "bars")?
+    let stops = tags.get(states, "blocks_fluid_flow")?
+    let known: Map<u16, [u16; 6]> = Map.new()
+    for block in states.blocks {
+        let name = minecraft.atlas.plain(block.name)
+        for id in block.first..block.first + states.kinds[block.kind].traits.len() {
+            let state = states.at(id)
+            let l = describe(states, shapes, state, name)
+            if bars.contains(state) { l.flags |= BARS }
+            if stops.contains(state) { l.flags |= STOPS_FLOW }
+            if states.occludes(state) { l.covers = out.covers_of(states, shapes, state, name, mut known) }
+            out.list.push(l)
+        }
+    }
+    out
+}
+
+@inline
+pub fn Looks.of(l: Looks, state: u16) -> Look { l.list[state.to_u64()] }
+
+pub fn Look.sturdy(l: Look, side: u64) -> bool { l.flags & (STURDY << (side - 2).to_u32()) != 0 }
+
+fn Look.merges(a: Look, b: Look, side: u64) -> bool {
+    match a.skip {
+        .Never => false,
+        .Same => a.block == b.block,
+        .Liquid => a.fluid == b.fluid,
+        .Roots => a.block == b.block && side < 2,
+        .Bars => {
+            if side < 2 { return a.block == b.block }
+            (a.block == b.block || (a.has(BARS) && b.has(BARS))) && (a.arms >> side.to_u8()) & 1 == 1 && (b.arms >> opposite(side).to_u8()) & 1 == 1
+        },
+    }
+}
+
+pub fn Looks.shows(l: Looks, state: u16, neighbor: u16, side: u64) -> bool {
+    let a = l.of(state)
+    let b = l.of(neighbor)
+    let hidden_by = b.covers[opposite(side)]
+    if hidden_by == PLAIN || a.merges(b, side) { return false }
+    let own = a.covers[side]
+    if hidden_by == NOTHING || own == NOTHING { return true }
+    !within(l.covers[own.to_u64()], l.covers[hidden_by.to_u64()])
+}
+
+pub fn Looks.hides_fluid(l: Looks, state: u16, side: u64, height: f32) -> bool {
+    let cover = l.of(state).covers[opposite(side)]
+    if cover == NOTHING { return false }
+    if cover == PLAIN { return side != 1 || height == 1.0 }
+    let grid = l.covers[cover.to_u64()]
+    let top = height.to_f64()
+    if side < 2 { return (side == 0 || top >= 1.0 - 1.0e-7) && grid == [std.u64.MAX; 4] }
+    for row in 0..16u64 {
+        if row.to_f64() / 16.0 < top - 1.0e-7 && (grid[row / 4] >> (row % 4 * 16)) & 0xFFFF != 0xFFFF { return false }
+    }
+    true
+}
+
+pub fn Look.seed(l: Look, p: minecraft.pos.Pos) -> i64 {
+    let at = if l.seed_side == 6 { p } else { p.plus(minecraft.pos.DIRECTIONS[l.seed_side.to_u64()]) }
+    minecraft.mth.get_seed(at.x, at.y, at.z)
+}
+
+pub fn Look.shift(l: Look, p: minecraft.pos.Pos) -> Shift {
+    if l.sideways == 0.0 { return Shift { x: 0.0, y: 0.0, z: 0.0 } }
+    let seed = minecraft.mth.get_seed(p.x, 0, p.z)
+    let part = [0.0f64; 3]
+    for i in 0..3u64 { part[i] = (((seed >> (i * 4).to_i64()) & 15).to_f32() / 15.0).to_f64() }
+    Shift {
+        x: std.num.clamp((part[0] - 0.5) * 0.5, -l.sideways, l.sideways), y: (part[1] - 1.0) * l.down
+        z: std.num.clamp((part[2] - 0.5) * 0.5, -l.sideways, l.sideways)
+    }
+}

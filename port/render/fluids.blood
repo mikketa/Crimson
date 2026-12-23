@@ -1,0 +1,257 @@
+// The surface of water and lava, like FluidRenderer: heights averaged at the corners, a texture turned with the flow, sides and bottom.
+namespace minecraft.fluids
+
+const LOWERED: f32 = 0.001
+const PI: f64 = 3.141592653589793
+const FULL_HEIGHT: f32 = 0.8888889
+const SIDEWAYS: [u64; 4] = [2, 5, 3, 4]
+
+@derive(Copy)
+pub struct Liquid { still: u64, flowing: u64, overlay: Option<u64>, layer: u8 }
+
+struct Arcs { angles: Vec<f64>, cosines: Vec<f64> }
+
+pub struct Fluids { liquids: Vec<Liquid>, arcs: Arcs }
+
+@derive(Copy)
+pub struct Flow { x: f64, y: f64, z: f64 }
+
+@derive(Copy)
+pub struct Vertex { x: f32, y: f32, z: f32, u: f32, v: f32 }
+
+fn Arcs.new() -> Arcs {
+    let a = Arcs { angles: [], cosines: [] }
+    for i in 0..257u64 {
+        let angle = std.f64.asin(i.to_f64() / 256.0)
+        a.angles.push(angle)
+        a.cosines.push(std.f64.cos(angle))
+    }
+    a
+}
+
+fn Arcs.atan2(a: Arcs, y: f64, x: f64) -> f64 {
+    let bias = std.f64.from_bits(4805340802404319232)
+    let steep = y.abs() > x.abs()
+    let scale = minecraft.mth.fast_inv_sqrt(x * x + y * y)
+    let long = (if steep { y.abs() } else { x.abs() }) * scale
+    let short = (if steep { x.abs() } else { y.abs() }) * scale
+    let rounded = bias + short
+    let index = rounded.to_bits() & 0xFFFFFFFF
+    let sine = short * a.cosines[index] - long * (rounded - bias)
+    let angle = a.angles[index] + (6.0 + sine * sine) * sine * 0.16666666666666666
+    if steep { angle = PI / 2.0 - angle }
+    if x < 0.0 { angle = PI - angle }
+    if y < 0.0 { -angle } else { angle }
+}
+
+fn Liquid.find(a: minecraft.atlas.Atlas, still: str, flowing: str, overlay: str) -> Liquid {
+    let l = Liquid { still: a.find(still) ?? 0, flowing: a.find(flowing) ?? 0, overlay: a.find(overlay), layer: minecraft.models.SOLID }
+    for i in [l.still, l.flowing, l.overlay ?? l.still] {
+        let t = a.sprites[i].transparency
+        l.layer = std.num.max(l.layer, if t.translucent { minecraft.models.TRANSLUCENT } else if t.transparent { minecraft.models.CUTOUT } else { minecraft.models.SOLID })
+    }
+    l
+}
+
+pub fn Fluids.new(a: minecraft.atlas.Atlas) -> Fluids {
+    Fluids {
+        liquids: [Liquid.find(a, "block/water_still", "block/water_flow", "block/water_overlay"), Liquid.find(a, "block/lava_still", "block/lava_flow", "")]
+        arcs: Arcs.new()
+    }
+}
+
+@derive(Copy)
+struct Pool { looks: view minecraft.looks.Looks, s: view minecraft.surroundings.Surroundings, fluid: u8 }
+
+fn Pool.look(p: Pool, cell: u64) -> minecraft.looks.Look { p.looks.of(p.s.states[cell]) }
+
+fn own_height(look: minecraft.looks.Look) -> f32 { look.amount.to_f32() / 9.0 }
+
+fn Pool.height(p: Pool, cell: u64) -> f32 {
+    let look = p.look(cell)
+    if look.fluid != p.fluid { return if look.has(minecraft.looks.HEAVY) { -1.0 } else { 0.0 } }
+    if p.look(minecraft.surroundings.step(cell, 1)).fluid == p.fluid { 1.0 } else { own_height(look) }
+}
+
+@derive(Copy)
+struct Mean { sum: f32 = 0.0, weight: f32 = 0.0 }
+
+fn Mean.add(mut m: Mean, height: f32) {
+    let weight: f32 = if height >= 0.8 { 10.0 } else { 1.0 }
+    if height < 0.0 { return }
+    m.sum += height * weight
+    m.weight += weight
+}
+
+fn Pool.corner(p: Pool, own: f32, along: f32, across: f32, cell: u64) -> f32 {
+    if across >= 1.0 || along >= 1.0 { return 1.0 }
+    let mean = Mean {}
+    if across > 0.0 || along > 0.0 {
+        let height = p.height(cell)
+        if height >= 1.0 { return 1.0 }
+        mean.add(height)
+    }
+    for height in [own, across, along] { mean.add(height) }
+    mean.sum / mean.weight
+}
+
+fn Pool.solid_face(p: Pool, cell: u64, side: u64) -> bool {
+    let look = p.look(cell)
+    look.fluid != p.fluid && !look.has(minecraft.looks.ICE) && look.sturdy(side)
+}
+
+fn normalized(x: f64, y: f64, z: f64) -> [f64; 3] {
+    let length = (x * x + y * y + z * z).sqrt()
+    if length < 1.0e-5f32.to_f64() { [0.0, 0.0, 0.0] } else { [x / length, y / length, z / length] }
+}
+
+fn Pool.flow(p: Pool, cell: u64) -> Flow {
+    let own = p.look(cell)
+    let x = 0.0f64
+    let z = 0.0f64
+    for side in SIDEWAYS {
+        let at = minecraft.surroundings.step(cell, side)
+        let next = p.look(at)
+        if next.fluid != 0 && next.fluid != p.fluid { continue }
+        let height = own_height(next)
+        let distance: f32 = 0.0
+        if height == 0.0 {
+            if !next.has(minecraft.looks.STOPS_FLOW) {
+                let below = p.look(minecraft.surroundings.step(at, 0))
+                if below.fluid == p.fluid { distance = own_height(own) - (own_height(below) - FULL_HEIGHT) }
+            }
+        } else {
+            distance = own_height(own) - height
+        }
+        if distance != 0.0 {
+            let d = minecraft.pos.DIRECTIONS[side]
+            x += (d.x.to_f32() * distance).to_f64()
+            z += (d.z.to_f32() * distance).to_f64()
+        }
+    }
+    let y = 0.0f64
+    if own.falling {
+        for side in SIDEWAYS {
+            let at = minecraft.surroundings.step(cell, side)
+            if p.solid_face(at, side) || p.solid_face(minecraft.surroundings.step(at, 1), side) {
+                let n = normalized(x, 0.0, z)
+                x = n[0]
+                y = n[1] - 6.0
+                z = n[2]
+                break
+            }
+        }
+    }
+    let n = normalized(x, y, z)
+    Flow { x: n[0], y: n[1], z: n[2] }
+}
+
+pub fn flow(looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings, cell: u64) -> Flow {
+    Pool { looks: looks, s: s, fluid: looks.of(s.states[cell]).fluid }.flow(cell)
+}
+
+fn Pool.light(p: Pool, cell: u64) -> u32 {
+    let above = minecraft.surroundings.step(cell, 1)
+    minecraft.shading.brightest(minecraft.shading.light_at(p.s, p.look(cell), cell), minecraft.shading.light_at(p.s, p.look(above), above))
+}
+
+fn Pool.seen_from_below(p: Pool, above: u64) -> bool {
+    for z in -1..2i64 {
+        for x in -1..2i64 {
+            let look = p.look((above.to_i64() + x + z * 48).to_u64())
+            if look.fluid != p.fluid && !look.has(minecraft.looks.SOLID) { return true }
+        }
+    }
+    false
+}
+
+fn face(mut out: Vec<u32>, corners: [Vertex; 4], color: u32, light: u32, both: bool) {
+    for i in 0..4u64 { minecraft.mesh.push(mut out, corners[i], color, light) }
+    if both {
+        for i in 0..4u64 { minecraft.mesh.push(mut out, corners[(4 - i) % 4], color, light) }
+    }
+}
+
+pub fn Fluids.draw(
+    f: Fluids, looks: minecraft.looks.Looks, tints: minecraft.tint.Tints, atlas: minecraft.atlas.Atlas, s: minecraft.surroundings.Surroundings
+    cell: u64, at: minecraft.pos.Pos, mut layers: Vec<Vec<u32>>
+) {
+    let state = s.states[cell]
+    let own = looks.of(state)
+    let p = Pool { looks: looks, s: s, fluid: own.fluid }
+    let next: [u64; 6] = [0; 6]
+    let shown: [bool; 6] = [false; 6]
+    let any = false
+    for side in 0..6u64 {
+        next[side] = minecraft.surroundings.step(cell, side)
+        shown[side] = p.look(next[side]).fluid != own.fluid && (side == 1 || !looks.hides_fluid(state, minecraft.looks.opposite(side), 1.0))
+        if side == 0 && shown[0] { shown[0] = !looks.hides_fluid(s.states[next[0]], 0, FULL_HEIGHT) }
+        any = any || shown[side]
+    }
+    if !any { return }
+    let liquid: view Liquid = f.liquids[own.fluid.to_u64() - 1]
+    let tint = if own.fluid == 1 { tints.blend(s, minecraft.tint.WATER, at) } else { minecraft.tint.WHITE }
+    let h: [f32; 4] = [1.0; 4]
+    let height = p.height(cell)
+    if height < 1.0 {
+        let around: [f32; 6] = [0.0; 6]
+        for side in 2..6u64 { around[side] = p.height(next[side]) }
+        for i in 0..4u64 {
+            let along = [2u64, 3, 3, 2][i]
+            let across = [4u64, 4, 5, 5][i]
+            h[i] = p.corner(height, around[along], around[across], minecraft.surroundings.step(next[along], across))
+        }
+    }
+    let x = (at.x & 15).to_f32()
+    let y = (at.y & 15).to_f32()
+    let z = (at.z & 15).to_f32()
+    let layer = liquid.layer.to_u64()
+    let bottom: f32 = if shown[0] { LOWERED } else { 0.0 }
+    let still: view minecraft.atlas.Sprite = atlas.sprites[liquid.still]
+    let flowing: view minecraft.atlas.Sprite = atlas.sprites[liquid.flowing]
+    if shown[1] && !looks.hides_fluid(s.states[next[1]], 1, minecraft.mth.min(minecraft.mth.min(h[0], h[1]), minecraft.mth.min(h[2], h[3]))) {
+        for i in 0..4u64 { h[i] = h[i] - LOWERED }
+        let flow = p.flow(cell)
+        let us = [still.u0, still.u0, still.u1, still.u1]
+        let vs = [still.v0, still.v1, still.v1, still.v0]
+        if flow.x != 0.0 || flow.z != 0.0 {
+            let angle = f.arcs.atan2(flow.z, flow.x).to_f32() - (PI / 2.0).to_f32()
+            let sine = minecraft.mth.sin(angle.to_f64()) * 0.25
+            let cosine = minecraft.mth.cos(angle.to_f64()) * 0.25
+            us = [flowing.u(0.5 + (-cosine - sine)), flowing.u(0.5 + (-cosine + sine)), flowing.u(0.5 + (cosine + sine)), flowing.u(0.5 + (cosine - sine))]
+            vs = [flowing.v(0.5 + (-cosine + sine)), flowing.v(0.5 + (cosine + sine)), flowing.v(0.5 + (cosine - sine)), flowing.v(0.5 + (-cosine - sine))]
+        }
+        let corners = [
+            Vertex { x: x, y: y + h[0], z: z, u: us[0], v: vs[0] }, Vertex { x: x, y: y + h[1], z: z + 1.0, u: us[1], v: vs[1] }
+            Vertex { x: x + 1.0, y: y + h[2], z: z + 1.0, u: us[2], v: vs[2] }, Vertex { x: x + 1.0, y: y + h[3], z: z, u: us[3], v: vs[3] },
+        ]
+        face(mut layers[layer], corners, minecraft.shading.scale(tint, minecraft.shading.brightness(s, 1)), p.light(cell), p.seen_from_below(next[1]))
+    }
+    if shown[0] {
+        let corners = [
+            Vertex { x: x, y: y + bottom, z: z, u: still.u0, v: still.v0 }, Vertex { x: x + 1.0, y: y + bottom, z: z, u: still.u1, v: still.v0 }
+            Vertex { x: x + 1.0, y: y + bottom, z: z + 1.0, u: still.u1, v: still.v1 }, Vertex { x: x, y: y + bottom, z: z + 1.0, u: still.u0, v: still.v1 },
+        ]
+        face(mut layers[layer], corners, minecraft.shading.scale(tint, minecraft.shading.brightness(s, 0)), p.light(next[0]), false)
+    }
+    let light = p.light(cell)
+    for side in SIDEWAYS {
+        let (left, right, x0, z0, x1, z1) = match side {
+            2 => (h[0], h[3], x, z + LOWERED, x + 1.0, z + LOWERED),
+            3 => (h[2], h[1], x + 1.0, z + 1.0 - LOWERED, x, z + 1.0 - LOWERED),
+            4 => (h[1], h[0], x + LOWERED, z + 1.0, x + LOWERED, z),
+            _ => (h[3], h[2], x + 1.0 - LOWERED, z, x + 1.0 - LOWERED, z + 1.0),
+        }
+        if !shown[side] || looks.hides_fluid(s.states[next[side]], side, minecraft.mth.max(left, right)) { continue }
+        let covered = liquid.overlay.is_some() && p.look(next[side]).has(minecraft.looks.OVERLAY)
+        let sprite: view minecraft.atlas.Sprite = if covered { atlas.sprites[liquid.overlay ?? 0] } else { atlas.sprites[liquid.flowing] }
+        let u0 = sprite.u(0.0)
+        let u1 = sprite.u(0.5)
+        let low = sprite.v(0.5)
+        let corners = [
+            Vertex { x: x0, y: y + left, z: z0, u: u0, v: sprite.v((1.0 - left) * 0.5) }, Vertex { x: x1, y: y + right, z: z1, u: u1, v: sprite.v((1.0 - right) * 0.5) }
+            Vertex { x: x1, y: y + bottom, z: z1, u: u1, v: low }, Vertex { x: x0, y: y + bottom, z: z0, u: u0, v: low },
+        ]
+        face(mut layers[layer], corners, minecraft.shading.scale(tint, minecraft.shading.brightness(s, 1) * minecraft.shading.brightness(s, side)), light, !covered)
+    }
+}

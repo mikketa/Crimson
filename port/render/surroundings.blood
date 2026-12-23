@@ -1,0 +1,90 @@
+// The blocks, light and biomes that decide how a section looks: the section itself and the 26 around it, like RenderSectionRegion.
+// `x`, `y` and `z` are the first block of the section. A cell is numbered from local coordinates, from -16 to 31.
+// A light byte holds the block light, then the sky light. Biomes are stored by quarter chunk.
+namespace minecraft.surroundings
+
+const STEPS: [i64; 6] = [-2304, 2304, -48, 48, -1, 1]
+
+pub struct Surroundings {
+    x: i32
+    y: i32
+    z: i32
+    states: Vec<u16>
+    light: Vec<u8>
+    biomes: Vec<u16>
+    zoom: u64
+    dim_sky: bool = false
+}
+
+pub fn Surroundings.new(x: i32, y: i32, z: i32, zoom: u64) -> Surroundings {
+    let s = Surroundings { x: x, y: y, z: z, states: Vec.with_capacity(110592), light: Vec.with_capacity(110592), biomes: [], zoom: zoom }
+    for _ in 0..110592u64 {
+        s.states.push(0)
+        s.light.push(0)
+    }
+    for _ in 0..1728u64 { s.biomes.push(0) }
+    s
+}
+
+@inline
+pub fn cell(x: i32, y: i32, z: i32) -> u64 { (x + 16 + ((z + 16) + (y + 16) * 48) * 48).to_u64() }
+
+@inline
+pub fn step(cell: u64, side: u64) -> u64 { (cell.to_i64() + STEPS[side]).to_u64() }
+
+pub fn quart(x: i32, y: i32, z: i32) -> u64 { (x + 4 + ((z + 4) + (y + 4) * 12) * 12).to_u64() }
+
+pub fn Surroundings.biome(s: Surroundings, x: i32, y: i32, z: i32) -> u16 {
+    let q = minecraft.biome.zoomed(s.zoom, x, y, z)
+    s.biomes[quart(q.x - (s.x >> 2), q.y - (s.y >> 2), q.z - (s.z >> 2))]
+}
+
+pub struct Area { columns: Vec<minecraft.terrain.Column>, light: minecraft.light.Light, x: i32, z: i32, width: i32 }
+
+pub fn Area.generate(mut t: minecraft.terrain.Terrain, states: minecraft.block.States, x: i32, z: i32, width: i32, has_sky: bool) -> Area {
+    let columns: Vec<minecraft.terrain.Column> = []
+    for i in 0..width * width { columns.push(t.generate(x + i % width, z + i / width)) }
+    let first: view minecraft.chunk.Chunk = columns[0].chunk
+    let light = minecraft.light.Light.new(states, first.min_y, first.height, has_sky)
+    for c in columns { light.load(c.chunk) }
+    for i in 0..width * width { light.spread(x + i % width, z + i / width) }
+    light.run()
+    Area { columns: move columns, light: move light, x: x, z: z, width: width }
+}
+
+pub fn Area.surroundings(a: Area, chunk_x: i32, section: i32, chunk_z: i32, zoom: u64) -> Surroundings {
+    let s = Surroundings.new(chunk_x * 16, section * 16, chunk_z * 16, zoom)
+    for i in 0..9i32 {
+        let dx = i % 3 - 1
+        let dz = i / 3 - 1
+        let column: view minecraft.terrain.Column = a.columns[(chunk_x + dx - a.x + (chunk_z + dz - a.z) * a.width).to_u64()]
+        let bottom = column.chunk.min_y
+        for z in dz * 16..dz * 16 + 16 {
+            for x in dx * 16..dx * 16 + 16 {
+                for y in -16..32i32 {
+                    let at = cell(x, y, z)
+                    s.light[at] = (a.light.block_light(s.x + x, s.y + y, s.z + z) | a.light.sky_light(s.x + x, s.y + y, s.z + z) << 4).to_u8()
+                    s.states[at] = column.chunk.get(x & 15, s.y + y, z & 15).id
+                }
+            }
+        }
+        for y in -4..8i32 {
+            let level = std.num.clamp(section * 4 + y - (bottom >> 2), 0, (column.chunk.height >> 2) - 1)
+            for z in 0..4i32 {
+                for x in 0..4i32 { s.biomes[quart(dx * 4 + x, y, dz * 4 + z)] = column.biomes[(x + (z + level * 4) * 4).to_u64()].to_u16() }
+            }
+        }
+    }
+    s
+}
+
+pub fn Surroundings.is_empty(s: Surroundings) -> bool {
+    for y in 0..16i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                if s.states[cell(x, y, z)] != 0 { return false }
+            }
+        }
+    }
+    true
+}

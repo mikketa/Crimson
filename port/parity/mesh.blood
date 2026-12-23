@@ -1,0 +1,271 @@
+// What becomes of blocks on screen, in the same order as tools/MeshOracle.java: the block atlas, the models of every state,
+// which faces touching blocks hide, then the vertices of sections. `run` writes the sections it made up or generated for the oracle to read.
+namespace minecraft.mesh_parity
+
+fn mix_f(h: u64, v: f32) -> u64 { minecraft.parity.mix(h, v.to_bits().to_u64()) }
+
+fn dump_atlas(mut b: std.bytes.Bytes, a: minecraft.atlas.Atlas) {
+    minecraft.parity.line(mut b, "atlas", a.width << 40 | a.height << 16 | a.mip_level << 8 | a.padding)
+    let order: Vec<u64> = []
+    for i in 0..a.sprites.len() { order.push(i) }
+    order.sort_by { x, y => a.sprites[x].name.cmp(a.sprites[y].name) }
+    for i in order {
+        let s: view minecraft.atlas.Sprite = a.sprites[i]
+        minecraft.parity.line(mut b, "sprite", s.x << 48 | s.y << 32 | s.width << 16 | s.height)
+        let h: u64 = 0
+        for v in [s.u0, s.u1, s.v0, s.v1] { h = mix_f(h, v) }
+        for f in (if s.animated { s.frames.clone() } else { [] }) { h = minecraft.parity.mix(h, f) }
+        h = minecraft.parity.mix(h, (if s.transparency.transparent { 1u64 } else { 0 }) | if s.transparency.translucent { 2 } else { 0 })
+        minecraft.parity.line(mut b, s.name, h)
+        for level in s.levels {
+            let p: u64 = 0
+            for v in level.pixels { p = minecraft.parity.mix(p, v.to_u64()) }
+            minecraft.parity.line(mut b, "pixels", p)
+        }
+    }
+}
+
+fn hash_quad(h: u64, q: minecraft.models.Quad, a: minecraft.atlas.Atlas) -> u64 {
+    let out = h
+    for i in 0..4u64 {
+        out = mix_f(mix_f(mix_f(out, q.pos[i].x), q.pos[i].y), q.pos[i].z)
+        out = mix_f(mix_f(out, q.u[i]), q.v[i])
+    }
+    let s: view minecraft.atlas.Sprite = a.sprites[q.sprite.to_u64()]
+    out = mix_f(mix_f(out, s.u0), s.v0)
+    for v in [q.side.to_u64(), q.layer.to_u64(), q.shade.to_u64(), q.light.to_u64(), q.tint.to_u32().to_u64()] { out = minecraft.parity.mix(out, v) }
+    out
+}
+
+fn dump_models(mut b: std.bytes.Bytes, states: minecraft.block.States, a: minecraft.atlas.Atlas, m: minecraft.models.Models) {
+    let hashes: Vec<u64> = []
+    for p in m.parts {
+        let h: u64 = if p.smooth { 1 } else { 0 }
+        for side in 0..7u64 {
+            h = minecraft.parity.mix(h, p.starts[side + 1] - p.starts[side])
+            for i in p.starts[side]..p.starts[side + 1] { h = hash_quad(h, p.quads[i], a) }
+        }
+        hashes.push(h)
+    }
+    let r = minecraft.random.RandomSource.legacy(0)
+    let chosen: Vec<u32> = []
+    for block in states.blocks {
+        let h: u64 = 0
+        for i in 0..states.kinds[block.kind].traits.len() {
+            for seed in 0..12i64 {
+                m.collect((block.first + i).to_u16(), seed * 7919, mut r, mut chosen)
+                h = minecraft.parity.mix(h, chosen.len())
+                for part in chosen { h = minecraft.parity.mix(h, hashes[part.to_u64()]) }
+            }
+        }
+        minecraft.parity.line(mut b, block.name, h)
+    }
+}
+
+const SHAPED: [str; 26] = [
+    "stone", "glass", "oak_leaves", "oak_stairs", "oak_slab", "oak_fence", "oak_fence_gate", "cobblestone_wall", "iron_bars", "glass_pane", "copper_bars",
+    "mangrove_roots", "snow", "powder_snow", "piston_head", "lectern", "sculk_shrieker", "composter", "end_portal_frame", "white_carpet", "chest",
+    "anvil", "hopper", "ice", "slime_block", "water",
+]
+const COMMON: [str; 40] = [
+    "stone", "stone", "grass_block", "oak_stairs", "oak_slab", "oak_leaves", "glass", "white_stained_glass", "ice", "snow", "oak_fence", "iron_bars"
+    "glass_pane", "short_grass", "tall_grass", "poppy", "vine", "redstone_wire", "water", "water", "lava", "seagrass", "glowstone", "torch", "lantern"
+    "magma_block", "sculk_sensor", "sugar_cane", "pink_petals", "leaf_litter", "water_cauldron", "melon_stem", "lily_pad", "slime_block", "oak_door"
+    "red_bed", "small_dripleaf", "pointed_dripstone", "mangrove_roots", "cobblestone_wall",
+]
+const WALLS: [str; 8] = ["stone", "glass", "oak_stairs", "oak_slab", "ice", "oak_leaves", "oak_fence", "oak_trapdoor"]
+
+struct Scene { around: minecraft.surroundings.Surroundings, camera: minecraft.matrix.Vector, smooth: bool, see_through_leaves: bool }
+
+struct Maker { states: minecraft.block.States, r: minecraft.random.RandomSource, biomes: u64 }
+
+fn dump_looks(mut b: std.bytes.Bytes, states: minecraft.block.States, looks: minecraft.looks.Looks) {
+    let others: Vec<u16> = []
+    for name in SHAPED {
+        let block: view minecraft.block.Block = states.blocks[states.block(states.intern(name))]
+        let count = states.kinds[block.kind].traits.len()
+        for i in 0..3u64 { others.push((block.first + i * 7 % count).to_u16()) }
+    }
+    for block in states.blocks {
+        let hidden: u64 = 0
+        let traits: u64 = 0
+        for id in block.first..block.first + states.kinds[block.kind].traits.len() {
+            let state = id.to_u16()
+            for i in 0..others.len() {
+                if i % 7 != id % 7 { continue }
+                let bits: u64 = 0
+                for side in 0..6u64 { bits = bits * 2 + if (if i % 2 == 0 { looks.shows(state, others[i], side) } else { looks.shows(others[i], state, side) }) { 1 } else { 0 } }
+                hidden = minecraft.parity.mix(hidden, bits)
+            }
+            let l = looks.of(state)
+            let bits: u64 = 0
+            for flag in [minecraft.looks.SHOWN, minecraft.looks.EMISSIVE, minecraft.looks.DIM, minecraft.looks.SOLID, minecraft.looks.PERMEABLE, minecraft.looks.FULL, minecraft.looks.HEAVY] {
+                bits = bits * 2 + if l.has(flag) { 1 } else { 0 }
+            }
+            traits = minecraft.parity.mix(traits, bits)
+            let at = minecraft.pos.at((id * 31 % 1009).to_i32() - 500, (id % 97).to_i32(), (id * 17 % 911).to_i32() - 400)
+            let shift = l.shift(at)
+            for v in [shift.x, shift.y, shift.z] { traits = minecraft.parity.mix(traits, (v + 0.0).to_bits()) }
+            traits = minecraft.parity.mix(traits, l.seed(at).to_u64())
+        }
+        minecraft.parity.line(mut b, "hidden", hidden)
+        minecraft.parity.line(mut b, "traits", traits)
+    }
+}
+
+fn Maker.roll(mut m: Maker, bound: u64) -> u64 { m.r.next_int_bounded(bound.to_i32()).to_u64() }
+
+fn Maker.any_of(mut m: Maker, name: str) -> u16 {
+    let block: view minecraft.block.Block = m.states.blocks[m.states.block(m.states.intern(name))]
+    let count = m.states.kinds[block.kind].traits.len()
+    (block.first + m.roll(count)).to_u16()
+}
+
+fn Maker.block(mut m: Maker, kind: u64) -> u16 {
+    if kind == 0 || m.roll(8) == 0 {
+        let count = m.states.len()
+        return m.roll(count).to_u16()
+    }
+    if kind == 2 { return m.any_of(["water", "water", "lava", "seagrass", "kelp", "bubble_column"][m.roll(6)]) }
+    m.any_of(COMMON[m.roll(COMMON.len())])
+}
+
+fn Maker.scene(mut m: Maker, index: u64) -> Scene {
+    let kind = index % 4
+    let x = (m.roll(2000).to_i32() - 1000) * 16
+    let y = (m.roll(24).to_i32() - 4) * 16
+    let z = (m.roll(2000).to_i32() - 1000) * 16
+    let s = minecraft.surroundings.Surroundings.new(x, y, z, m.r.next_long().to_u64())
+    s.dim_sky = m.roll(4) == 0
+    let filler = if kind == 3 { m.any_of(COMMON[m.roll(COMMON.len())]) } else { 0 }
+    for i in 0..s.states.len() { s.states[i] = filler }
+    let boxes = [2500u64, 1200, 1800, 900][kind]
+    for _ in 0..boxes {
+        let low: [i32; 3] = [0, 0, 0]
+        let high: [i32; 3] = [0, 0, 0]
+        for i in 0..3u64 {
+            low[i] = m.roll(22).to_i32() - 3
+            high[i] = std.num.min(low[i] + 1 + m.roll(4).to_i32(), 19)
+        }
+        let one = m.block(kind)
+        let mixes = m.roll(3) == 0
+        if kind == 2 && m.roll(3) == 0 { one = m.any_of(WALLS[m.roll(WALLS.len())]) }
+        if kind == 3 || m.roll(3) == 0 { one = 0 }
+        for by in low[1]..high[1] {
+            for bz in low[2]..high[2] {
+                for bx in low[0]..high[0] {
+                    if mixes { one = m.block(kind) }
+                    s.states[minecraft.surroundings.cell(bx, by, bz)] = one
+                }
+            }
+        }
+    }
+    let lights = m.roll(4)
+    for i in 0..s.light.len() {
+        s.light[i] = match lights {
+            0 => 0xF0,
+            1 => m.roll(256),
+            2 => m.roll(3) + m.roll(4) * 16,
+            _ => if m.roll(3) == 0 { 0 } else { m.roll(16) * m.roll(2) + m.roll(16) * 16 * m.roll(2) },
+        }.to_u8()
+    }
+    let few = m.roll(2) == 0
+    let first = m.roll(m.biomes)
+    for i in 0..s.biomes.len() { s.biomes[i] = (if few && m.roll(4) != 0 { first } else { m.roll(m.biomes) }).to_u16() }
+    Scene {
+        around: move s, camera: minecraft.matrix.vector(m.r.next_float() * 48.0 - 16.0, m.r.next_float() * 48.0 - 16.0, m.r.next_float() * 48.0 - 16.0)
+        smooth: m.roll(8) != 0, see_through_leaves: m.roll(4) != 0
+    }
+}
+
+fn write_scene(mut b: std.bytes.Bytes, scene: Scene) {
+    let s: view minecraft.surroundings.Surroundings = scene.around
+    for v in [s.x, s.y, s.z] { b.push_u32_le(v.to_u32()) }
+    b.push_u64_le(s.zoom)
+    b.push_u32_le((if s.dim_sky { 1u32 } else { 0 }) | (if scene.smooth { 2 } else { 0 }) | if scene.see_through_leaves { 4 } else { 0 })
+    for v in [scene.camera.x, scene.camera.y, scene.camera.z] { b.push_u32_le(v.to_bits()) }
+    for v in s.states { b.push_u16_le(v) }
+    for v in s.light { b.push_byte(v) }
+    for v in s.biomes { b.push_u16_le(v) }
+}
+
+fn dump_section(mut b: std.bytes.Bytes, section: minecraft.mesh.Section) {
+    for vertices in section.layers {
+        minecraft.parity.line(mut b, "vertices", vertices.len() / 7)
+        let h: u64 = 0
+        for i in 0..vertices.len() {
+            h = minecraft.parity.mix(h, vertices[i].to_u64())
+            if i % 448 == 447 || i + 1 == vertices.len() { minecraft.parity.line(mut b, "quads", h) }
+        }
+    }
+    let h = section.order.len()
+    for q in section.order { h = minecraft.parity.mix(h, q.to_u64()) }
+    minecraft.parity.line(mut b, "order", h)
+    minecraft.parity.line(mut b, "visible", section.visible)
+}
+
+fn dump_flow(mut b: std.bytes.Bytes, looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings) {
+    let h: u64 = 0
+    for y in 0..16i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                let cell = minecraft.surroundings.cell(x, y, z)
+                if looks.of(s.states[cell]).fluid == 0 { continue }
+                let flow = minecraft.fluids.flow(looks, s, cell)
+                for v in [flow.x, flow.y, flow.z] { h = minecraft.parity.mix(h, (v + 0.0).to_bits()) }
+            }
+        }
+    }
+    minecraft.parity.line(mut b, "flow", h)
+}
+
+fn number(text: str) -> i64 fails { std.Malformed } { std.num.parse_i64(text) catch { _ => fail std.Malformed { at: 0 } } }
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let b = std.bytes.Bytes.new()
+    let states = minecraft.block.States.new()
+    let made = number(args[3])?.to_u64()
+    let seeds: Vec<i64> = []
+    for i in 4..args.len() { seeds.push(number(args[i])?) }
+    let terrain = minecraft.terrain.Terrain.load(args[1], "minecraft:overworld", if seeds.is_empty() { 0 } else { seeds[0] })?
+    let names: Vec<str> = []
+    for biome in terrain.biomes.list { names.push(biome.name.clone()) }
+    let mesher = minecraft.mesh.Mesher.load(args[0], args[1], states, names)?
+    dump_atlas(mut b, mesher.atlas)
+    dump_models(mut b, states, mesher.atlas, mesher.models)
+    dump_looks(mut b, states, mesher.looks)
+    let scenes: Vec<Scene> = []
+    let maker = Maker { states: states.clone(), r: minecraft.parity.source(false, 26), biomes: names.len() }
+    for i in 0..made { scenes.push(maker.scene(i)) }
+    for i in 0..seeds.len() {
+        if i > 0 { terrain = minecraft.terrain.Terrain.load(args[1], "minecraft:overworld", seeds[i])? }
+        let area = minecraft.surroundings.Area.generate(mut terrain, states, i.to_i32() * 40, -1, 4, true)
+        for z in 0..2i32 {
+            for x in 0..2i32 {
+                for y in -4..20i32 {
+                    let around = area.surroundings(area.x + 1 + x, y, area.z + 1 + z, minecraft.biome.obfuscate_seed(seeds[i]))
+                    if around.is_empty() { continue }
+                    scenes.push(Scene { around: move around, camera: minecraft.matrix.vector(8.0, 70.0 - y.to_f32() * 16.0, 20.5), smooth: true, see_through_leaves: true })
+                }
+            }
+        }
+    }
+    let file = std.bytes.Bytes.new()
+    file.push_u32_le(names.len().to_u32())
+    for name in names {
+        file.push_u32_le(name.len().to_u32())
+        file.push_str(name)
+    }
+    for scene in scenes {
+        write_scene(mut file, scene)
+        mesher.smooth = scene.smooth
+        mesher.see_through_leaves = scene.see_through_leaves
+        dump_flow(mut b, mesher.looks, scene.around)
+        dump_section(mut b, mesher.build(scene.around, scene.camera))
+    }
+    std.sys.Fs.write_atomic(args[2], file)?
+    std.sys.Stdio.write_out(b)?
+}

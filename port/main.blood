@@ -1,7 +1,7 @@
 // The command line: `slice` draws terrain, `world` saves it for the game, and the `parity` commands print what tools/parity.sh compares.
 namespace minecraft
 
-const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME]\n  crimson world DATA SEED FOLDER [RADIUS] [--dimension NAME]... [--preset NAME]\n  crimson parity DATA FUNCTIONS\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n"
+const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME]\n  crimson world DATA SEED FOLDER [RADIUS] [--dimension NAME]... [--preset NAME]\n  crimson parity DATA FUNCTIONS\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n"
 
 pub fn main()
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
@@ -21,6 +21,8 @@ pub fn main()
         minecraft.nether_end_parity.run(rest)?
     } else if rest.len() == 3 && args[0] == "parity-light" {
         minecraft.light_parity.run(rest)?
+    } else if rest.len() >= 4 && args[0] == "parity-mesh" {
+        minecraft.mesh_parity.run(rest)?
     } else {
         std.sys.Stdio.write_out(std.bytes.of_str(USAGE))?
     }

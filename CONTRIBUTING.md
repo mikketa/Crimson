@@ -60,6 +60,9 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
+| [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
+| [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps, PNG reader | Animated textures, other atlases |
+| [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Shaders, other blend radii than the default |
 
 ## Rules
 

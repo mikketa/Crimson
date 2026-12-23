@@ -1,0 +1,160 @@
+// The colour and light of the four corners of a quad, like BlockModelLighter: smooth, with the shade of the blocks around, or flat.
+// Light is packed as the game sends it to the GPU: sixteen steps per level, block light in the low half and sky light in the high half.
+namespace minecraft.shading
+
+const FULL_BRIGHT: u32 = 0xF000F0
+const NEAR: f32 = 1.0e-4
+const FAR: f32 = 0.9999
+const CORNERS: [[u64; 4]; 6] = [[4, 5, 2, 3], [5, 4, 2, 3], [1, 0, 5, 4], [4, 5, 0, 1], [1, 0, 2, 3], [0, 1, 2, 3]]
+const ORDER: [[u64; 4]; 6] = [[0, 1, 2, 3], [2, 3, 0, 1], [3, 0, 1, 2], [0, 1, 2, 3], [3, 0, 1, 2], [1, 2, 3, 0]]
+const WEIGHTS: [[u8; 32]; 6] = [
+    [10, 3, 10, 9, 4, 9, 4, 3, 10, 2, 10, 8, 4, 8, 4, 2, 11, 2, 11, 8, 5, 8, 5, 2, 11, 3, 11, 9, 5, 9, 5, 3],
+    [5, 3, 5, 9, 11, 9, 11, 3, 5, 2, 5, 8, 11, 8, 11, 2, 4, 2, 4, 8, 10, 8, 10, 2, 4, 3, 4, 9, 10, 9, 10, 3],
+    [1, 10, 1, 4, 7, 4, 7, 10, 1, 11, 1, 5, 7, 5, 7, 11, 0, 11, 0, 5, 6, 5, 6, 11, 0, 10, 0, 4, 6, 4, 6, 10],
+    [1, 10, 7, 10, 7, 4, 1, 4, 0, 10, 6, 10, 6, 4, 0, 4, 0, 11, 6, 11, 6, 5, 0, 5, 1, 11, 7, 11, 7, 5, 1, 5],
+    [1, 3, 1, 9, 7, 9, 7, 3, 1, 2, 1, 8, 7, 8, 7, 2, 0, 2, 0, 8, 6, 8, 6, 2, 0, 3, 0, 9, 6, 9, 6, 3],
+    [6, 3, 6, 9, 0, 9, 0, 3, 6, 2, 6, 8, 0, 8, 0, 2, 7, 2, 7, 8, 1, 8, 1, 2, 7, 3, 7, 9, 1, 9, 1, 3],
+]
+const BRIGHTNESS: [[f32; 6]; 2] = [[0.5, 1.0, 0.8, 0.8, 0.6, 0.6], [0.9, 0.9, 0.8, 0.8, 0.6, 0.6]]
+
+@derive(Copy)
+pub struct Lit { color: [u32; 4] = [0; 4], light: [u32; 4] = [0; 4] }
+
+@derive(Copy)
+struct Form { bounds: [f32; 12], partial: bool, cubic: bool }
+
+@inline
+fn block_of(packed: u32) -> u32 { (packed >> 4) & 15 }
+
+@inline
+fn sky_of(packed: u32) -> u32 { (packed >> 20) & 15 }
+
+pub fn brightest(a: u32, b: u32) -> u32 { std.num.max(block_of(a), block_of(b)) << 4 | std.num.max(sky_of(a), sky_of(b)) << 20 }
+
+pub fn glow(light: u32, emission: u32) -> u32 { if emission == 0 { light } else { brightest(light, emission << 4 | emission << 20) } }
+
+pub fn brightness(s: minecraft.surroundings.Surroundings, side: u64) -> f32 { BRIGHTNESS[if s.dim_sky { 1u64 } else { 0 }][side] }
+
+pub fn gray(value: f32) -> u32 {
+    let channel = minecraft.mth.floor((value * 255.0).to_f64()).to_u32()
+    minecraft.png.argb(255, channel, channel, channel)
+}
+
+fn scaled(channel: u32, by: f32) -> u32 { std.num.clamp((channel.to_f32() * by).to_i32(), 0, 255).to_u32() }
+
+pub fn scale(color: u32, by: f32) -> u32 {
+    minecraft.png.argb(color >> 24, scaled((color >> 16) & 255, by), scaled((color >> 8) & 255, by), scaled(color & 255, by))
+}
+
+pub fn multiply(a: u32, b: u32) -> u32 {
+    if a == minecraft.tint.WHITE { return b }
+    if b == minecraft.tint.WHITE { return a }
+    minecraft.png.argb(
+        (a >> 24) * (b >> 24) / 255, ((a >> 16) & 255) * ((b >> 16) & 255) / 255, ((a >> 8) & 255) * ((b >> 8) & 255) / 255, (a & 255) * (b & 255) / 255
+    )
+}
+
+pub fn light_at(s: minecraft.surroundings.Surroundings, look: minecraft.looks.Look, cell: u64) -> u32 {
+    if look.has(minecraft.looks.EMISSIVE) { return FULL_BRIGHT }
+    let level = s.light[cell].to_u32()
+    std.num.max(level & 15, look.light) << 4 | (level >> 4) << 20
+}
+
+fn mended(light: u32, center: u32) -> u32 { if light == 0 { center } else if sky_of(light) == 0 { light | (center & 0xFF0000) } else { light } }
+
+fn blend(a: u32, b: u32, c: u32, center: u32) -> u32 {
+    if sky_of(center) > 2 || block_of(center) > 2 { return ((mended(a, center) + mended(b, center) + mended(c, center) + center) >> 2) & 0xFF00FF }
+    ((a + b + c + center) >> 2) & 0xFF00FF
+}
+
+fn mixed(parts: [u32; 4], weights: [f32; 4], shift: u32) -> u32 {
+    let sum = ((parts[0] >> shift) & 255).to_f32() * weights[0] + ((parts[1] >> shift) & 255).to_f32() * weights[1]
+        + ((parts[2] >> shift) & 255).to_f32() * weights[2] + ((parts[3] >> shift) & 255).to_f32() * weights[3]
+    (sum.to_i32() & 255).to_u32() << shift
+}
+
+fn form(q: minecraft.models.Quad, look: minecraft.looks.Look) -> Form {
+    let f = Form { bounds: [32.0, -32.0, 32.0, -32.0, 32.0, -32.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], partial: false, cubic: false }
+    for p in q.pos {
+        for axis in 0..3u64 {
+            let v = p.along([1u64, 2, 0][axis])
+            f.bounds[axis * 2] = minecraft.mth.min(f.bounds[axis * 2], v)
+            f.bounds[axis * 2 + 1] = minecraft.mth.max(f.bounds[axis * 2 + 1], v)
+        }
+    }
+    for i in 0..6u64 { f.bounds[i + 6] = 1.0 - f.bounds[i] }
+    let own = q.side.to_u64() / 2
+    for axis in 0..3u64 {
+        if axis != own && (f.bounds[axis * 2] >= NEAR || f.bounds[axis * 2 + 1] <= FAR) { f.partial = true }
+    }
+    let low = f.bounds[own * 2]
+    let high = f.bounds[own * 2 + 1]
+    f.cubic = low == high && ((if q.side % 2 == 0 { low < NEAR } else { high > FAR }) || look.has(minecraft.looks.FULL))
+    f
+}
+
+fn directional(s: minecraft.surroundings.Surroundings, q: minecraft.models.Quad) -> f32 {
+    brightness(s, if q.shade == minecraft.models.NO_SIDE { q.side } else { q.shade }.to_u64())
+}
+
+fn shade(look: minecraft.looks.Look) -> f32 { if look.has(minecraft.looks.DIM) { 0.2 } else { 1.0 } }
+
+pub fn smooth(looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings, cell: u64, look: minecraft.looks.Look, q: minecraft.models.Quad) -> Lit {
+    let f = form(q, look)
+    let side = q.side.to_u64()
+    let next = minecraft.surroundings.step(cell, side)
+    let base = if f.cubic { next } else { cell }
+    let corners = CORNERS[side]
+    let lights: [u32; 4] = [0; 4]
+    let shades: [f32; 4] = [0.0; 4]
+    let open: [bool; 4] = [false; 4]
+    for i in 0..4u64 {
+        let at = minecraft.surroundings.step(base, corners[i])
+        let there = looks.of(s.states[at])
+        lights[i] = light_at(s, there, at)
+        shades[i] = shade(there)
+        open[i] = looks.of(s.states[minecraft.surroundings.step(at, side)]).has(minecraft.looks.PERMEABLE)
+    }
+    let next_look = looks.of(s.states[next])
+    let center_light = if f.cubic || !next_look.has(minecraft.looks.SOLID) { light_at(s, next_look, next) } else { light_at(s, look, cell) }
+    let center_shade = shade(looks.of(s.states[base]))
+    let levels: [f32; 4] = [0.0; 4]
+    let blended: [u32; 4] = [0; 4]
+    for i in 0..4u64 {
+        let a = [0u64, 0, 1, 1][i]
+        let b = [3u64, 2, 2, 3][i]
+        let far_shade = shades[0]
+        let far_light = lights[0]
+        if open[a] || open[b] {
+            let at = minecraft.surroundings.step(minecraft.surroundings.step(base, corners[a]), corners[b])
+            let there = looks.of(s.states[at])
+            far_shade = shade(there)
+            far_light = light_at(s, there, at)
+        }
+        levels[i] = (shades[b] + shades[a] + far_shade + center_shade) * 0.25
+        blended[i] = blend(lights[b], lights[a], far_light, center_light)
+    }
+    let out = Lit {}
+    let by = directional(s, q)
+    for i in 0..4u64 {
+        let to = ORDER[side][i]
+        if !f.partial {
+            out.color[to] = scale(gray(levels[i]), by)
+            out.light[to] = blended[i]
+            continue
+        }
+        let w: [f32; 4] = [0.0; 4]
+        for j in 0..4u64 { w[j] = f.bounds[WEIGHTS[side][i * 8 + j * 2].to_u64()] * f.bounds[WEIGHTS[side][i * 8 + j * 2 + 1].to_u64()] }
+        let level = levels[0] * w[0] + levels[1] * w[1] + levels[2] * w[2] + levels[3] * w[3]
+        out.color[to] = scale(gray(minecraft.mth.clamp(level, 0.0, 1.0)), by)
+        out.light[to] = mixed(blended, w, 0) | mixed(blended, w, 16)
+    }
+    out
+}
+
+pub fn flat(s: minecraft.surroundings.Surroundings, cell: u64, look: minecraft.looks.Look, q: minecraft.models.Quad, hidden_by: u64) -> Lit {
+    let side = if hidden_by < 6 { hidden_by } else if form(q, look).cubic { q.side.to_u64() } else { 6 }
+    let light = light_at(s, look, if side < 6 { minecraft.surroundings.step(cell, side) } else { cell })
+    let color = gray(directional(s, q))
+    Lit { color: [color, color, color, color], light: [light, light, light, light] }
+}
