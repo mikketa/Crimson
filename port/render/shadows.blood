@@ -1,0 +1,40 @@
+// The soft round shadow under an entity: a square of a round picture on the top of every full block near its feet, paler with depth and with distance.
+namespace minecraft.shadows
+
+pub const PICTURE: str = "misc/shadow"
+
+pub struct Caster { at: [f64; 3], radius: f32, distance: f64, ambient: f32 }
+
+fn alpha(power: f32, ambient: f32, level: i32) -> f32 {
+    let v = level.to_f32() / 15.0
+    let curved = v / (4.0 - 3.0 * v)
+    minecraft.mth.clamp(power * 0.5 * (curved + ambient * (1.0 - curved)), 0.0, 1.0)
+}
+
+pub fn draw(mut out: Vec<u32>, c: Caster, pose: minecraft.poses.Pose, level_at: (i32, i32, i32) -> i32) {
+    let power = (1.0 - c.distance / 256.0).to_f32()
+    if c.radius <= 0.0 || power <= 0.0 { return }
+    let reach = c.radius.to_f64()
+    let depth = std.num.min(power / 0.5 - 1.0, c.radius)
+    for z in minecraft.mth.floor(c.at[2] - reach)..=minecraft.mth.floor(c.at[2] + reach) {
+        for x in minecraft.mth.floor(c.at[0] - reach)..=minecraft.mth.floor(c.at[0] + reach) {
+            for y in minecraft.mth.floor(c.at[1] - depth.to_f64())..=minecraft.mth.floor(c.at[1]) {
+                let level = level_at(x, y, z)
+                if level <= 3 { continue }
+                let shade = alpha(power - (c.at[1] - y.to_f64()).to_f32() * 0.5, c.ambient, level)
+                let color = minecraft.mth.floor((shade * 255.0).to_f64()).to_u32() << 24 | 0xFFFFFF
+                let west = (x.to_f64() - c.at[0]).to_f32() + 0.0
+                let north = (z.to_f64() - c.at[2]).to_f32() + 0.0
+                let up = (y.to_f64() - c.at[1]).to_f32() + 0.0
+                for corner in [[west, north], [west, north + 1.0], [west + 1.0, north + 1.0], [west + 1.0, north]] {
+                    let p = pose.point(corner[0], up, corner[1])
+                    for v in p { out.push(v.to_bits()) }
+                    out.push(minecraft.parts.packed([0.0, 1.0, 0.0]))
+                    for v in corner { out.push((-v / 2.0 / c.radius + 0.5).to_bits()) }
+                    out.push(15728880)
+                    out.push(color)
+                }
+            }
+        }
+    }
+}

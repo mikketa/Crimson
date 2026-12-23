@@ -1,0 +1,590 @@
+// Animals, creatures and objects as generation leaves them, drawn like the renderers of net.minecraft.client.renderer.entity do for an entity that just
+// appeared: which model and which textures, the pose at rest, then the layers above (wool, markings, clothes, saddle, armor).
+// The input is the NBT that minecraft.mob_save writes. `Look` lists what is drawn in the order of the game: `order` sorts it, then opaque things come first.
+// The eye of an elder guardian looks straight ahead instead of at the player, and its tail, which the game bends at random, is straight.
+// Moving limbs, names, leashes, trims, enchanted glints and colors of leather aren't ported: generation never gives them.
+namespace minecraft.mobs
+
+const PI: f64 = 3.141592653589793
+const RADIAN: f32 = (PI / 180.0).to_f32()
+const TEXTURES: str = """
+    armadillo/armadillo{,_baby} camel/camel{,_baby} chicken/chicken_{temperate,warm,cold}{,_baby} cow/cow_{temperate,warm,cold}{,_baby}
+    horse/donkey{,_baby} fox/fox{,_snow}{,_baby} frog/frog_{temperate,warm,cold} goat/goat{,_baby}
+    horse/horse_{white,creamy,chestnut,brown,black,gray,darkbrown}{,_baby} horse/horse_markings_{white,whitefield,whitedots,blackdots}{,_baby}
+    llama/llama_{creamy,white,brown,gray}{,_baby} cow/mooshroom_{red,brown}{,_baby} panda/panda{,_baby,_lazy,_worried,_playful,_brown,_weak,_aggressive}
+    panda/{lazy,worried,playful,brown,weak,aggressive}_panda_baby parrot/parrot_{red_blue,blue,green,yellow_blue,grey} pig/pig_{temperate,warm,cold}{,_baby}
+    bear/polarbear{,_baby} rabbit/rabbit_{brown,white,black,white_splotched,gold,salt,caerbannog}{,_baby} sheep/sheep{,_baby} sheep/sheep_wool{,_baby,_undercoat}
+    strider/strider{,_baby} turtle/turtle{,_baby} wolf/wolf{,_ashen,_black,_chestnut,_rusty,_snowy,_spotted,_striped,_woods}{,_baby}
+    equipment/{strider,pig,donkey}_saddle/saddle equipment/humanoid{,_leggings}/{gold,iron} allay/allay armorstand/armorstand
+    piglin/piglin{,_baby,_brute} piglin/zombified_piglin{,_baby} hoglin/hoglin{,_baby} iron_golem/iron_golem
+    villager/villager{,_baby} zombie_villager/zombie_villager{,_baby} {villager,zombie_villager}/{type,baby}/{desert,jungle,plains,savanna,snow,swamp,taiga}
+    {villager,zombie_villager}/profession/{armorer,butcher,cartographer,cleric,farmer,fisherman,fletcher,leatherworker,librarian,mason,nitwit,shepherd,toolsmith,weaponsmith}
+    {villager,zombie_villager}/profession_level/{stone,iron,gold,emerald,diamond}
+    cat/cat_{all_black,black,british_shorthair,calico,jellie,persian,ragdoll,red,siamese,tabby,white}{,_baby} nautilus/zombie_nautilus{,_coral}
+    guardian/guardian_elder shulker/shulker{,_white,_orange,_magenta,_light_blue,_yellow,_lime,_pink,_gray,_light_gray,_cyan,_purple,_blue,_brown,_green,_red,_black}
+    witch/witch illager/{evoker,vindicator} zombie/drowned{,_baby,_outer_layer,_outer_layer_baby} minecart/minecart end_crystal/end_crystal
+    cushion/{white,orange,magenta,light_blue,yellow,lime,pink,gray,light_gray,cyan,purple,blue,brown,green,red,black}_cushion
+    """
+const COLORS: [str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+]
+const DYES: [u32; 16] = [16383998, 16351261, 13061821, 3847130, 16701501, 8439583, 15961002, 4673362, 10329495, 1481884, 8991416, 3949738, 8606770, 6192150, 11546150, 1908001]
+const HORSES: [str; 7] = ["white", "creamy", "chestnut", "brown", "black", "gray", "darkbrown"]
+const MARKINGS: [str; 5] = ["", "white", "whitefield", "whitedots", "blackdots"]
+const LLAMAS: [str; 4] = ["creamy", "white", "brown", "gray"]
+const PARROTS: [str; 5] = ["red_blue", "blue", "green", "yellow_blue", "grey"]
+const RABBITS: [str; 6] = ["brown", "white", "black", "white_splotched", "gold", "salt"]
+const LEVELS: [str; 5] = ["stone", "iron", "gold", "emerald", "diamond"]
+const SPIKES: [[f32; 3]; 12] = [
+    [0.0, -8.0, 8.0], [0.0, -8.0, -8.0], [8.0, -8.0, 0.0], [-8.0, -8.0, 0.0], [-8.0, 0.0, -8.0], [8.0, 0.0, -8.0]
+    [8.0, 0.0, 8.0], [-8.0, 0.0, 8.0], [0.0, 8.0, 8.0], [0.0, 8.0, -8.0], [8.0, 8.0, 0.0], [-8.0, 8.0, 0.0],
+]
+const QUADRUPEDS: str = "cow mooshroom pig sheep goat panda polar_bear turtle"
+const HUMANOIDS: str = "piglin piglin_brute zombified_piglin zombie_villager drowned armor_stand"
+const LEGS: [str; 4] = ["right_front_leg", "left_front_leg", "right_hind_leg", "left_hind_leg"]
+
+@derive(Copy, Eq)
+pub enum Pass { Cutout, Culled, Shifted, Translucent, Armor }
+
+@derive(Copy)
+pub struct Draw { texture: u64, pass: Pass, order: i32, first: u64 }
+
+pub struct Look { draws: Vec<Draw>, vertices: Vec<u32> }
+
+@derive(Copy, Eq)
+enum Hat { None, Partial, Full }
+
+struct Cloth { texture: u64, hat: Hat }
+
+pub struct Wardrobe { models: Vec<minecraft.parts.Model>, textures: Vec<str>, places: Vec<[f32; 4]>, cloths: Vec<Cloth> }
+
+struct Body { name: str, baby: bool, yaw: f32, pitch: f32, lefty: bool, riding: bool, ridden: bool, flying: bool, light: u32, items: [str; 2] }
+
+struct Wear { model: str, texture: str, pass: Pass = Pass.Cutout, order: i32 = 0, tint: u32 = 0xFFFFFFFF, above: bool = true }
+
+@derive(Copy)
+pub struct Size { width: f32, height: f32, eye: f32, shadow: f32 }
+
+struct Sizes { name: str, grown: Size, young: Size = NOTHING }
+
+const NOTHING: Size = Size { width: 0.0, height: 0.0, eye: 0.0, shadow: 0.0 }
+const SIZES: [Sizes; 39] = [
+    Sizes { name: "armadillo", grown: Size { width: 0.7, height: 0.65, eye: 0.26, shadow: 0.4 }, young: Size { width: 0.42000002, height: 0.39000001, eye: 0.21875, shadow: 0.24000001 } }
+    Sizes { name: "camel", grown: Size { width: 1.7, height: 2.375, eye: 2.275, shadow: 0.7 }, young: Size { width: 0.95, height: 1.4, eye: 1.38, shadow: 0.42000002 } }
+    Sizes { name: "chicken", grown: Size { width: 0.4, height: 0.7, eye: 0.644, shadow: 0.3 }, young: Size { width: 0.3, height: 0.4, eye: 0.28125, shadow: 0.15 } }
+    Sizes { name: "cow", grown: Size { width: 0.9, height: 1.4, eye: 1.3, shadow: 0.7 }, young: Size { width: 0.45, height: 0.7, eye: 0.69, shadow: 0.35 } }
+    Sizes { name: "donkey", grown: Size { width: 1.3964844, height: 1.5, eye: 1.425, shadow: 0.75 }, young: Size { width: 0.6982422, height: 0.75, eye: 0.7125, shadow: 0.375 } }
+    Sizes { name: "fox", grown: Size { width: 0.6, height: 0.7, eye: 0.4, shadow: 0.4 }, young: Size { width: 0.36, height: 0.42000002, eye: 0.34375, shadow: 0.2 } }
+    Sizes { name: "frog", grown: Size { width: 0.5, height: 0.5, eye: 0.425, shadow: 0.3 } }
+    Sizes { name: "goat", grown: Size { width: 0.9, height: 1.3, eye: 1.105, shadow: 0.7 }, young: Size { width: 0.45, height: 0.65, eye: 0.59375, shadow: 0.385 } }
+    Sizes { name: "horse", grown: Size { width: 1.3964844, height: 1.6, eye: 1.52, shadow: 0.75 }, young: Size { width: 0.97753906, height: 1.12, eye: 1.064, shadow: 0.375 } }
+    Sizes { name: "llama", grown: Size { width: 0.9, height: 1.87, eye: 1.7765, shadow: 0.7 }, young: Size { width: 0.45, height: 0.935, eye: 0.88825, shadow: 0.35 } }
+    Sizes { name: "mooshroom", grown: Size { width: 0.9, height: 1.4, eye: 1.3, shadow: 0.7 }, young: Size { width: 0.45, height: 0.7, eye: 0.69, shadow: 0.35 } }
+    Sizes { name: "panda", grown: Size { width: 1.3, height: 1.25, eye: 1.0625, shadow: 0.9 }, young: Size { width: 0.65, height: 0.625, eye: 0.28125, shadow: 0.45 } }
+    Sizes { name: "parrot", grown: Size { width: 0.5, height: 0.9, eye: 0.54, shadow: 0.3 } }
+    Sizes { name: "pig", grown: Size { width: 0.9, height: 0.9, eye: 0.765, shadow: 0.7 }, young: Size { width: 0.45, height: 0.45, eye: 0.40625, shadow: 0.35 } }
+    Sizes { name: "polar_bear", grown: Size { width: 1.4, height: 1.4, eye: 1.19, shadow: 0.9 }, young: Size { width: 0.7, height: 0.7, eye: 0.34375, shadow: 0.45 } }
+    Sizes { name: "rabbit", grown: Size { width: 0.49, height: 0.6, eye: 0.59, shadow: 0.3 }, young: Size { width: 0.24, height: 0.4, eye: 0.39, shadow: 0.15 } }
+    Sizes { name: "sheep", grown: Size { width: 0.9, height: 1.3, eye: 1.235, shadow: 0.7 }, young: Size { width: 0.45, height: 0.65, eye: 0.65625, shadow: 0.35 } }
+    Sizes { name: "strider", grown: Size { width: 0.9, height: 1.7, eye: 1.445, shadow: 0.5 }, young: Size { width: 0.45, height: 0.85, eye: 0.4375, shadow: 0.125 } }
+    Sizes { name: "zombified_piglin", grown: Size { width: 0.6, height: 1.95, eye: 1.79, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.78, shadow: 0.25 } }
+    Sizes { name: "turtle", grown: Size { width: 1.2, height: 0.4, eye: 0.34, shadow: 0.7 }, young: Size { width: 0.36, height: 0.120000005, eye: 0.102000006, shadow: 0.1743 } }
+    Sizes { name: "wolf", grown: Size { width: 0.6, height: 0.85, eye: 0.68, shadow: 0.5 }, young: Size { width: 0.3, height: 0.425, eye: 0.34375, shadow: 0.25 } }
+    Sizes { name: "allay", grown: Size { width: 0.35, height: 0.6, eye: 0.36, shadow: 0.4 } }
+    Sizes { name: "armor_stand", grown: Size { width: 0.5, height: 1.975, eye: 1.7775, shadow: 0.0 } }
+    Sizes { name: "piglin", grown: Size { width: 0.6, height: 1.95, eye: 1.79, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.78, shadow: 0.25 } }
+    Sizes { name: "piglin_brute", grown: Size { width: 0.6, height: 1.95, eye: 1.79, shadow: 0.5 } }
+    Sizes { name: "hoglin", grown: Size { width: 1.3964844, height: 1.4, eye: 1.19, shadow: 0.7 }, young: Size { width: 0.75, height: 0.85, eye: 0.625, shadow: 0.35 } }
+    Sizes { name: "iron_golem", grown: Size { width: 1.4, height: 2.7, eye: 2.295, shadow: 0.7 } }
+    Sizes { name: "cat", grown: Size { width: 0.6, height: 0.7, eye: 0.35, shadow: 0.4 }, young: Size { width: 0.3, height: 0.35, eye: 0.34375, shadow: 0.2 } }
+    Sizes { name: "zombie_nautilus", grown: Size { width: 0.875, height: 0.95, eye: 0.2751, shadow: 0.7 } }
+    Sizes { name: "drowned", grown: Size { width: 0.6, height: 1.95, eye: 1.74, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.775, shadow: 0.25 } }
+    Sizes { name: "elder_guardian", grown: Size { width: 1.9975, height: 1.9975, eye: 0.99875, shadow: 1.2 } }
+    Sizes { name: "shulker", grown: Size { width: 1.0, height: 1.0, eye: 0.5, shadow: 0.0 } }
+    Sizes { name: "witch", grown: Size { width: 0.6, height: 1.95, eye: 1.62, shadow: 0.5 } }
+    Sizes { name: "evoker", grown: Size { width: 0.6, height: 1.95, eye: 1.6575, shadow: 0.5 } }
+    Sizes { name: "vindicator", grown: Size { width: 0.6, height: 1.95, eye: 1.6575, shadow: 0.5 } }
+    Sizes { name: "zombie_villager", grown: Size { width: 0.6, height: 1.95, eye: 1.74, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.67, shadow: 0.25 } }
+    Sizes { name: "end_crystal", grown: Size { width: 2.0, height: 2.0, eye: 1.7, shadow: 0.5 } }
+    Sizes { name: "cushion", grown: Size { width: 1.0, height: 0.25, eye: 0.2125, shadow: 0.0 } }
+    Sizes { name: "villager", grown: Size { width: 0.6, height: 1.95, eye: 1.62, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.63, shadow: 0.125 } },
+]
+
+pub fn Look.new() -> Look { Look { draws: [], vertices: [] } }
+
+fn place_of(text: str, wanted: u8) -> u64 {
+    for i in 0..text.len() { if text.byte(i) == wanted { return i } }
+    text.len()
+}
+
+pub fn spread(text: str) -> Vec<str> {
+    let left: Vec<str> = []
+    for line in text.lines() { for word in line.trim().split(" ") { if !word.is_empty() { left.push(word.clone()) } } }
+    let out: Vec<str> = []
+    for word in left {
+        let made: Vec<str> = [""]
+        let rest = word.clone()
+        while rest.contains("{") {
+            let open = place_of(rest, '{')
+            let close = place_of(rest, '}')
+            let next: Vec<str> = []
+            let before = rest[0..open].clone()
+            let choices = rest[open + 1..close].clone()
+            for m in made { for choice in choices.split(",") { next.push("$m$before$choice") } }
+            made = move next
+            rest = rest[close + 1..rest.len()].clone()
+        }
+        for m in made { out.push("$m$rest") }
+    }
+    out
+}
+
+pub fn Wardrobe.new() -> Wardrobe {
+    let w = Wardrobe { models: [], textures: spread(TEXTURES), places: [], cloths: [] }
+    minecraft.parts.read(mut w.models, minecraft.layers.TEXT)
+    minecraft.parts.read(mut w.models, minecraft.more_layers.TEXT)
+    for _ in w.textures { w.places.push([0.0, 0.0, 1.0, 1.0]) }
+    w
+}
+
+pub fn Wardrobe.read_hats(mut w: Wardrobe, assets: str) needs { std.sys.Fs } {
+    for i in 0..w.textures.len() {
+        if !w.textures[i].contains("/type/") && !w.textures[i].contains("/profession/") { continue }
+        let .Ok(bytes) = try std.sys.Fs.read("$assets/minecraft/textures/entity/${w.textures[i]}.png.mcmeta") else { continue }
+        let text = std.text.from_utf8_lossy(bytes)
+        w.cloths.push(Cloth { texture: i, hat: if text.contains("\"full\"") { .Full } else if text.contains("\"partial\"") { .Partial } else { .None } })
+    }
+}
+
+fn Wardrobe.texture(w: Wardrobe, name: str) -> u64 {
+    for i in 0..w.textures.len() { if w.textures[i] == name { return i } }
+    0
+}
+
+fn Wardrobe.hat(w: Wardrobe, name: str) -> Hat {
+    let i = w.texture(name)
+    for c in w.cloths { if c.texture == i { return c.hat } }
+    .None
+}
+
+fn Wardrobe.model(w: Wardrobe, name: str) -> minecraft.parts.Model {
+    for m in w.models { if m.name == name { return m.clone() } }
+    w.models[0].clone()
+}
+
+pub fn number(c: minecraft.nbt.Compound, name: str) -> i32 {
+    let .Some(t) = minecraft.structure_template.child(c, name) else { return 0 }
+    match t {
+        .Byte(v) => v.to_i32(),
+        .Short(v) => v.to_i32(),
+        .Int(v) => v,
+        _ => 0,
+    }
+}
+
+fn plain(id: str) -> str { if id.starts_with("minecraft:") { id[10..id.len()].clone() } else { id.clone() } }
+
+pub fn word(c: minecraft.nbt.Compound, name: str, usual: str) -> str { plain(minecraft.structure_template.text_of(c, name, usual)) }
+
+fn list_of(c: minecraft.nbt.Compound, name: str, usual: [f64; 3]) -> [f64; 3] {
+    let out = usual
+    if minecraft.structure_template.child(c, name) is .Some(t) && t is .List(items) {
+        for i in 0..items.len() {
+            if i > 2 { break }
+            out[i] = match items[i] {
+                .Double(v) => v,
+                .Float(v) => v.to_f64(),
+                _ => 0.0,
+            }
+        }
+    }
+    out
+}
+
+pub fn position(c: minecraft.nbt.Compound) -> [f64; 3] {
+    let p = list_of(c, "Pos", [0.0, 0.0, 0.0])
+    if word(c, "id", "") != "shulker" { return p }
+    [p[0].floor() + 0.5, (p[1] + 0.5).floor(), p[2].floor() + 0.5]
+}
+
+pub fn item(c: minecraft.nbt.Compound, slot: str) -> str {
+    let .Some(t) = minecraft.structure_template.child(c, "equipment") else { return "" }
+    let .Compound(items) = t else { return "" }
+    let .Some(found) = minecraft.structure_template.child(items, slot) else { return "" }
+    let .Compound(stack) = found else { return "" }
+    word(stack, "id", "")
+}
+
+fn among(name: str, words: str) -> bool {
+    for w in words.split(" ") { if w == name { return true } }
+    false
+}
+
+pub fn is_baby(c: minecraft.nbt.Compound) -> bool { number(c, "Age") < 0 || number(c, "IsBaby") != 0 || number(c, "Small") != 0 }
+
+fn hold_spear(mut m: minecraft.parts.Model, arm: str, side: f32) {
+    let head = m.turned("head")
+    let across = -0.1 * side + head[1]
+    let up = (-PI / 2.0).to_f32() + head[0] + 0.8
+    let degree: f32 = 180.0 / PI.to_f32()
+    m.turn(arm, 1, RADIAN * minecraft.mth.clamp(degree * across, -60.0, 60.0))
+    m.turn(arm, 0, RADIAN * minecraft.mth.clamp(degree * up, -120.0, 30.0))
+}
+
+fn stand_humanoid(mut m: minecraft.parts.Model, b: Body) {
+    for arm in ["right_arm", "left_arm"] { m.turn(arm, 0, if b.riding { 0.0 + (-PI / 5.0).to_f32() } else { 0.0 }) }
+    for side in 0..2u64 {
+        let leg = ["right_leg", "left_leg"][side]
+        let sign: f32 = if side == 0 { 1.0 } else { -1.0 }
+        m.turn(leg, 0, if b.riding { -1.4137167 } else { 0.0 })
+        m.turn(leg, 1, sign * if b.riding { (PI / 10.0).to_f32() } else { 0.005 })
+        m.turn(leg, 2, sign * if b.riding { 0.07853982 } else { 0.005 })
+    }
+    let spear = false
+    for side in 0..2u64 {
+        let arm = ["right_arm", "left_arm"][side]
+        if b.items[if b.lefty { 1 - side } else { side }].ends_with("_spear") {
+            hold_spear(mut m, arm, if side == 0 { 1.0 } else { -1.0 })
+            spear = true
+        } else { m.turn(arm, 1, 0.0) }
+    }
+    if among(b.name, "zombified_piglin zombie_villager drowned") && !spear {
+        let raised = !b.baby || b.items[0] == ""
+        for side in 0..2u64 {
+            let arm = ["right_arm", "left_arm"][side]
+            m.turn(arm, 0, if raised { -PI.to_f32() / 2.25 } else { 0.0 })
+            m.turn(arm, 1, if raised == (side == 0) { -0.1 } else { 0.1 })
+            m.turn(arm, 2, 0.0)
+        }
+    }
+    let bob = 1.0f32 * 0.05 + 0.05
+    m.turn("right_arm", 2, m.turned("right_arm")[2] + bob)
+    m.turn("left_arm", 2, m.turned("left_arm")[2] - bob)
+    if !b.name.contains("piglin") { return }
+    let ear = (if b.baby { 5.0f32 } else { 30.0 }) * RADIAN
+    m.turn("left_ear", 2, -ear - 0.08)
+    m.turn("right_ear", 2, ear + 0.08)
+}
+
+fn stand_equine(mut m: minecraft.parts.Model, b: Body) {
+    let tilt = b.pitch * RADIAN
+    let level = (PI / 6.0).to_f32()
+    m.turn("head_parts", 0, level + tilt)
+    let front = m.at("left_front_leg")
+    m.place("right_front_leg", 1, front[1])
+    m.place("right_front_leg", 2, front[2])
+    for leg in LEGS { m.turn(leg, 0, 0.0) }
+    let tail: f32 = if !b.baby { 0.0 } else if b.name == "horse" { (-PI / 2.0).to_f32() } else { (-PI / 4.0).to_f32() }
+    m.turn("tail", 0, tail + level)
+    m.turn("tail", 1, 0.0)
+    if b.name == "donkey" {
+        if b.baby { m.turn("head_parts", 0, level + -30.0 * RADIAN) }
+        for chest in ["left_chest", "right_chest"] { m.show(chest, false) }
+    }
+}
+
+fn set(mut m: minecraft.parts.Model, part: str, v: [f64; 3]) { for i in 0..3u64 { m.turn(part, i, RADIAN * v[i].to_f32()) } }
+
+fn stand_armor(mut m: minecraft.parts.Model, b: Body, c: minecraft.nbt.Compound) {
+    let given = minecraft.nbt.Compound.new()
+    if minecraft.structure_template.child(c, "Pose") is .Some(t) && t is .Compound(found) { given = found.clone() }
+    set(mut m, "head", list_of(given, "Head", [0.0, 0.0, 0.0]))
+    for part in ["body", "right_body_stick", "left_body_stick", "shoulder_stick"] { set(mut m, part, list_of(given, "Body", [0.0, 0.0, 0.0])) }
+    set(mut m, "left_arm", list_of(given, "LeftArm", [-10.0, 0.0, -10.0]))
+    set(mut m, "right_arm", list_of(given, "RightArm", [-15.0, 0.0, 10.0]))
+    set(mut m, "left_leg", list_of(given, "LeftLeg", [-1.0, 0.0, -1.0]))
+    set(mut m, "right_leg", list_of(given, "RightLeg", [1.0, 0.0, 1.0]))
+    m.turn("base_plate", 1, RADIAN * -b.yaw)
+    if m.name == "armor_stand" {
+        m.show("hat", false)
+        m.show("base_plate", number(c, "NoBasePlate") == 0)
+        for arm in ["left_arm", "right_arm"] { m.show(arm, number(c, "ShowArms") != 0) }
+    }
+}
+
+fn float(mut m: minecraft.parts.Model) {
+    let flap = PI.to_f32() * 0.15 + 0.0
+    let quarter = (PI / 4.0).to_f32()
+    m.turn("right_wing", 0, 0.43633232)
+    m.turn("right_wing", 1, -quarter + flap)
+    m.turn("left_wing", 0, 0.43633232)
+    m.turn("left_wing", 1, quarter - flap)
+    m.turn("body", 0, 0.0)
+    m.place("root", 1, m.at("root")[1] + 0.25)
+    let bob = 0.43633232 - minecraft.mth.cos((PI * 3.0 / 2.0).to_f32().to_f64()) * PI.to_f32() * 0.075
+    for arm in ["right_arm", "left_arm"] {
+        m.turn(arm, 0, 0.0)
+        m.turn(arm, 1, 0.0)
+    }
+    m.turn("left_arm", 2, -bob)
+    m.turn("right_arm", 2, bob)
+}
+
+fn stand(mut m: minecraft.parts.Model, b: Body, c: minecraft.nbt.Compound) {
+    let tilt = b.pitch * RADIAN
+    if !(b.name == "chicken" && b.baby) && !among(b.name, "strider zombie_nautilus shulker frog horse donkey") {
+        m.turn("head", 0, tilt)
+        m.turn("head", 1, 0.0)
+    }
+    if among(b.name, QUADRUPEDS) || among(b.name, "llama wolf cat hoglin") { for leg in LEGS { m.turn(leg, 0, 0.0) } }
+    if among(b.name, "villager witch evoker vindicator iron_golem") {
+        for leg in ["right_leg", "left_leg"] {
+            m.turn(leg, 0, 0.0)
+            m.turn(leg, 1, 0.0)
+        }
+    }
+    if among(b.name, HUMANOIDS) { stand_humanoid(mut m, b) }
+    match b.name {
+        "armor_stand" => stand_armor(mut m, b, c),
+        "horse" | "donkey" => stand_equine(mut m, b),
+        "allay" => float(mut m),
+        "armadillo" => {
+            m.turn("head", 0, minecraft.mth.clamp(b.pitch, -22.5, 25.0) * RADIAN)
+            m.show("cube", false)
+        },
+        "camel" => m.turn("head", 0, minecraft.mth.clamp(b.pitch, -25.0, 45.0) * RADIAN),
+        "chicken" => {
+            for wing in ["right_wing", "left_wing"] { m.turn(wing, 2, 0.0) }
+            for leg in ["right_leg", "left_leg"] { m.turn(leg, 0, 0.0) }
+        },
+        "cat" => {
+            if !b.baby { m.turn("body", 0, (PI / 2.0).to_f32()) }
+            m.turn("tail2", 0, 1.7278761)
+        },
+        "frog" => m.show("croaking_body", false),
+        "goat" => {
+            m.show("left_horn", number(c, "HasLeftHorn") != 0)
+            m.show("right_horn", number(c, "HasRightHorn") != 0)
+            if b.baby { m.turn("head", 0, (PI / 8.0).to_f32()) }
+        },
+        "hoglin" => {
+            m.turn("head", 0, 0.87266463)
+            m.turn("right_ear", 2, (-PI * 2.0 / 9.0).to_f32())
+            m.turn("left_ear", 2, (PI * 2.0 / 9.0).to_f32())
+        },
+        "llama" => for chest in ["left_chest", "right_chest"] { m.show(chest, !b.baby && number(c, "ChestedHorse") != 0) },
+        "parrot" => {
+            if b.flying { for leg in ["left_leg", "right_leg"] { m.turn(leg, 0, m.turned(leg)[0] + (PI * 2.0 / 9.0).to_f32()) } }
+            m.turn("left_wing", 2, -0.0873)
+            m.turn("right_wing", 2, 0.0873)
+        },
+        "strider" => {
+            m.turn("body", 0, if b.ridden { 0.0 } else { tilt })
+            m.place("body", 1, if b.baby { 17.25 } else { 2.0 })
+            for leg in ["left_leg", "right_leg"] { m.place(leg, 1, if b.baby { 20.0 } else { 8.0 }) }
+            for row in [("top", 0.87266463f32), ("middle", 1.134464), ("bottom", 1.2217305)] {
+                m.turn("right_${row.0}_bristle", 2, -row.1)
+                m.turn("left_${row.0}_bristle", 2, row.1)
+            }
+        },
+        "turtle" => m.show("egg_belly", number(c, "has_egg") != 0),
+        "wolf" => {
+            m.turn("tail", 0, (PI / 5.0).to_f32())
+            m.turn("tail", 1, 0.0)
+        },
+        "witch" => m.turn("nose", 2, 2.5 * RADIAN),
+        "evoker" | "vindicator" => for part in ["hat", "left_arm", "right_arm"] { m.show(part, false) },
+        "zombie_nautilus" => m.turn("body", 0, minecraft.mth.clamp(b.pitch, -10.0, 10.0) * RADIAN),
+        "elder_guardian" => for i in 0..SPIKES.len() {
+            let away = 1.0 + minecraft.mth.cos(i.to_f64()) * 0.01 - 0.55
+            for axis in 0..3u64 { m.place("spike$i", axis, (if axis == 1 { 16.0f32 } else { 0.0 }) + SPIKES[i][axis] * away) }
+        },
+        "shulker" => {
+            m.place("lid", 1, 24.0)
+            m.turn("head", 0, tilt)
+            m.turn("head", 1, (b.yaw - 180.0) * RADIAN)
+        },
+        _ => {},
+    }
+}
+
+fn wool(color: i32) -> u32 {
+    if color == 0 { return 0xFFE6E6E6 }
+    let dye = DYES[color.to_u64() & 15]
+    let out: u32 = 255
+    for shift in [16u32, 8, 0] { out = out << 8 | ((dye >> shift & 255).to_f32() * 0.75).to_u32() }
+    out
+}
+
+fn gene(c: minecraft.nbt.Compound) -> str {
+    let main = word(c, "MainGene", "normal")
+    if (main == "brown" || main == "weak") && word(c, "HiddenGene", "normal") != main { "normal" } else { main }
+}
+
+fn colored(names: [str], index: i32) -> str { names[std.num.min(index.to_u64(), names.len() - 1)].clone() }
+
+fn skin(b: Body, c: minecraft.nbt.Compound) -> str {
+    let young = if b.baby { "_baby" } else { "" }
+    let variant = word(c, "variant", "temperate")
+    match b.name {
+        "cow" | "pig" | "chicken" | "cat" => "${b.name}/${b.name}_$variant$young",
+        "frog" => "frog/frog_$variant",
+        "wolf" => if variant == "pale" { "wolf/wolf$young" } else { "wolf/wolf_$variant$young" },
+        "zombie_nautilus" => if variant == "warm" { "nautilus/zombie_nautilus_coral" } else { "nautilus/zombie_nautilus" },
+        "donkey" => "horse/donkey$young",
+        "horse" => "horse/horse_${colored(HORSES, (number(c, "Variant") & 255) % 7)}$young",
+        "llama" => "llama/llama_${colored(LLAMAS, number(c, "Variant"))}$young",
+        "parrot" => "parrot/parrot_${colored(PARROTS, number(c, "Variant"))}",
+        "rabbit" => "rabbit/rabbit_${if number(c, "RabbitType") == 99 { "caerbannog" } else { colored(RABBITS, number(c, "RabbitType")) }}$young",
+        "mooshroom" => "cow/mooshroom_${word(c, "Type", "red")}$young",
+        "fox" => if word(c, "Type", "red") == "snow" { "fox/fox_snow$young" } else { "fox/fox$young" },
+        "panda" => {
+            let g = gene(c)
+            if g == "normal" { "panda/panda$young" } else if b.baby { "panda/${g}_panda_baby" } else { "panda/panda_$g" }
+        },
+        "polar_bear" => "bear/polarbear$young",
+        "piglin_brute" => "piglin/piglin_brute",
+        "zombified_piglin" => "piglin/zombified_piglin$young",
+        "elder_guardian" => "guardian/guardian_elder",
+        "evoker" | "vindicator" => "illager/${b.name}",
+        "drowned" => "zombie/drowned$young",
+        "armor_stand" => "armorstand/armorstand",
+        "shulker" => {
+            let color = number(c, "Color")
+            if color == 16 { "shulker/shulker" } else { "shulker/shulker_${colored(COLORS, color)}" }
+        },
+        _ => "${b.name}/${b.name}$young",
+    }
+}
+
+fn shape(b: Body, c: minecraft.nbt.Compound) -> str {
+    let young = if b.baby { "_baby" } else { "" }
+    let variant = word(c, "variant", "temperate")
+    match b.name {
+        "cow" if variant != "temperate" => "${variant}_cow$young",
+        "pig" if variant == "cold" && !b.baby => "cold_pig",
+        "chicken" if variant == "cold" && !b.baby => "cold_chicken",
+        "zombie_nautilus" if variant == "warm" => "zombie_nautilus_coral",
+        _ => "${b.name}$young",
+    }
+}
+
+fn Wardrobe.villager(w: Wardrobe, mut out: Vec<Wear>, b: Body, c: minecraft.nbt.Compound) {
+    let data = minecraft.nbt.Compound.new()
+    if minecraft.structure_template.child(c, "VillagerData") is .Some(t) && t is .Compound(found) { data = found.clone() }
+    let kind = word(data, "type", "plains")
+    let job = word(data, "profession", "none")
+    let folder = b.name.clone()
+    let hat = w.hat("$folder/profession/$job")
+    let shown = hat == .None || hat == .Partial && w.hat("$folder/type/$kind") != .Full
+    let young = if b.baby { "_baby" } else { "" }
+    let bare = if shown { "" } else { "_no_hat" }
+    out.push(Wear { model: "$folder$young$bare", texture: "$folder/${if b.baby { "baby" } else { "type" }}/$kind", order: 1 })
+    if job == "none" || b.baby { return }
+    out.push(Wear { model: folder.clone(), texture: "$folder/profession/$job", order: 2 })
+    if job == "nitwit" { return }
+    let level = std.num.clamp(if minecraft.structure_template.child(data, "level").is_some() { number(data, "level") } else { 1 }, 1, 5)
+    out.push(Wear { model: folder.clone(), texture: "$folder/profession_level/${LEVELS[(level - 1).to_u64()]}", order: 3 })
+}
+
+fn metal(item: str) -> str { if item.starts_with("golden_") { "gold" } else if item.starts_with("iron_") { "iron" } else { "" } }
+
+fn Wardrobe.wears(w: Wardrobe, b: Body, c: minecraft.nbt.Compound) -> Vec<Wear> {
+    let out: Vec<Wear> = []
+    let name = b.name.clone()
+    let young = if b.baby { "_baby" } else { "" }
+    let pass: Pass = if name.contains("piglin") || name == "allay" { .Translucent } else if name == "shulker" { .Shifted } else if name == "turtle" && b.baby { .Culled }
+        else { .Cutout }
+    out.push(Wear { model: shape(b, c), texture: skin(b, c), pass: pass })
+    if name.contains("piglin") || name == "armor_stand" {
+        for slot in ["chest", "legs", "feet", "head"] {
+            let material = metal(item(c, slot))
+            if material == "" { continue }
+            let sort = if slot == "legs" { "humanoid_leggings" } else { "humanoid" }
+            out.push(Wear {
+                model: "${if name == "armor_stand" { name } else { "piglin" }}_armor_$slot", texture: "equipment/$sort/$material", pass: .Armor, order: 1
+            })
+        }
+    }
+    match name {
+        "sheep" => {
+            let color = number(c, "Color")
+            let tint = wool(color)
+            if color != 0 && !b.baby { out.push(Wear { model: "sheep_wool_undercoat", texture: "sheep/sheep_wool_undercoat", order: 1, tint: tint }) }
+            if number(c, "Sheared") == 0 {
+                out.push(Wear {
+                    model: if b.baby { "sheep_baby_wool" } else { "sheep_wool" }, texture: "sheep/sheep_wool$young", order: if b.baby { 1 } else { 0 }, tint: tint
+                })
+            }
+        },
+        "horse" => {
+            let marking = (number(c, "Variant") >> 8 & 255) % 5
+            if marking != 0 {
+                out.push(Wear { model: shape(b, c), texture: "horse/horse_markings_${colored(MARKINGS, marking)}$young", pass: .Translucent, order: 1 })
+            }
+        },
+        "villager" | "zombie_villager" => w.villager(mut out, b, c),
+        "drowned" => out.push(Wear { model: "drowned${young}_outer_layer", texture: "zombie/drowned_outer_layer$young", order: 1 }),
+        "strider" => if item(c, "saddle") != "" && !b.baby { out.push(Wear { model: "strider_saddle", texture: "equipment/strider_saddle/saddle", pass: .Armor }) },
+        _ => {},
+    }
+    out
+}
+
+fn Wardrobe.draw(w: Wardrobe, mut out: Look, m: minecraft.parts.Model, at: minecraft.poses.Pose, wear: Wear, light: u32) {
+    let texture = w.texture(wear.texture)
+    out.draws.push(Draw { texture: texture, pass: wear.pass, order: wear.order, first: out.vertices.len() })
+    m.draw(mut out.vertices, at, minecraft.parts.Ink { light: light, tint: wear.tint, place: w.places[texture] })
+}
+
+fn face_turn(side: i32) -> minecraft.matrix4.Quaternion {
+    let half = (PI / 2.0).to_f32()
+    match side {
+        0 => minecraft.matrix4.Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+        1 => minecraft.poses.angles_xyz(PI.to_f32(), 0.0, 0.0),
+        2 => minecraft.poses.angles_xyz(half, 0.0, 0.0),
+        3 => minecraft.poses.angles_xyz(half, 0.0, PI.to_f32()),
+        4 => minecraft.poses.angles_xyz(half, 0.0, -half),
+        _ => minecraft.poses.angles_xyz(half, 0.0, half),
+    }
+}
+
+fn Wardrobe.living(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
+    let own = at.degrees(1, if b.name == "shulker" { 0.0 } else { 180.0 - b.yaw })
+    if b.name == "shulker" { own = own.around(face_turn(number(c, "AttachFace")), 0.0, 0.5, 0.0) }
+    own = own.scaled(-1.0, -1.0, 1.0).moved(0.0, -1.501, 0.0)
+    for wear in w.wears(b, c) {
+        let m = w.model(wear.model)
+        stand(mut m, b, c)
+        w.draw(mut out, m, own, wear, b.light)
+    }
+}
+
+fn quarter_yaw(yaw: f32) -> f32 { (minecraft.mth.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_f32() * 90.0 }
+
+fn Wardrobe.thing(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
+    match b.name {
+        "cushion" => {
+            let own = at.degrees(1, 180.0 - quarter_yaw(b.yaw)).degrees(0, 180.0).moved(0.0, -0.25, 0.0)
+            w.draw(mut out, w.model("cushion"), own, Wear { model: "", texture: "cushion/${word(c, "color", "red")}_cushion" }, b.light)
+        },
+        "end_crystal" => {
+            let m = w.model("end_crystal")
+            m.show("base", minecraft.structure_template.child(c, "ShowBottom") is .None || number(c, "ShowBottom") != 0)
+            m.place("outer_glass", 1, m.at("outer_glass")[1] + -8.7999997)
+            for axis in 0..3u64 {
+                m.turn("outer_glass", axis, [0.6847192f32, -0.25268027, 0.6847192][axis])
+                for part in ["inner_glass", "cube"] { m.turn(part, axis, [0.68471915f32, -0.25268024, 0.68471915][axis]) }
+            }
+            w.draw(mut out, m, at.scaled(2.0, 2.0, 2.0).moved(0.0, -0.5, 0.0), Wear { model: "", texture: "end_crystal/end_crystal" }, b.light)
+        },
+        _ => {},
+    }
+}
+
+pub fn Wardrobe.size(w: Wardrobe, c: minecraft.nbt.Compound) -> Size {
+    let name = word(c, "id", "")
+    for s in SIZES { if s.name == name { return if is_baby(c) { s.young } else { s.grown } } }
+    NOTHING
+}
+
+pub fn Wardrobe.dress(w: Wardrobe, mut out: Look, c: minecraft.nbt.Compound, at: minecraft.poses.Pose, light: u32, riding: bool) {
+    let turn = list_of(c, "Rotation", [0.0, 0.0, 0.0])
+    let name = word(c, "id", "")
+    let b = Body {
+        name: name.clone(), baby: is_baby(c), yaw: turn[0].to_f32(), pitch: turn[1].to_f32(), lefty: number(c, "LeftHanded") != 0, riding: riding
+        ridden: minecraft.structure_template.child(c, "Passengers").is_some(), flying: number(c, "OnGround") == 0, light: if name == "allay" { light | 240 } else { light }
+        items: [item(c, "mainhand"), item(c, "offhand")]
+    }
+    if among(name, "cushion item_frame chest_minecart end_crystal") { w.thing(mut out, b, c, at) } else { w.living(mut out, b, c, at) }
+}

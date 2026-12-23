@@ -1,0 +1,171 @@
+// Models of entities: a tree of parts, each with boxes, a position and a rotation. Port of ModelPart and of the part of CubeListBuilder that makes corners.
+// `read` takes the notation of minecraft.layers: a line per part, indented by depth, with its name, position, rotation and scale (0 0 0, 0 0 0 and 1 1 1
+// when absent), then a box after each |: the corner of its texture, its low corner, its size, what it grows by (+all or +x +y +z) and m if it is mirrored.
+// A vertex has the 7 numbers of minecraft.props, then the color of the whole model.
+namespace minecraft.parts
+
+const CORNERS: [[u64; 4]; 6] = [[5, 4, 0, 1], [2, 3, 7, 6], [0, 4, 7, 3], [1, 0, 3, 2], [5, 1, 2, 6], [4, 5, 6, 7]]
+
+@derive(Copy)
+struct Cube { u: f32, v: f32, low: [f32; 3], size: [f32; 3], grow: [f32; 3], mirror: bool }
+
+struct Part { name: str, depth: u64, at: [f32; 3], turn: [f32; 3], stretch: [f32; 3], cubes: Vec<Cube>, shown: bool }
+
+pub struct Model { name: str, width: f32, height: f32, parts: Vec<Part> }
+
+@derive(Copy)
+pub struct Ink { light: u32, tint: u32 = 0xFFFFFFFF, place: [f32; 4] = [0.0, 0.0, 1.0, 1.0] }
+
+fn number(word: str) -> f32 { (try std.num.parse_f32_bytes(std.bytes.of_str(word))).ok() ?? 0.0 }
+
+fn numbers(text: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for word in text.trim().split(" ") { if !word.is_empty() && word != "m" { out.push(number(if word.starts_with("+") { word[1..word.len()] } else { word })) } }
+    out
+}
+
+fn cube(text: str) -> Cube {
+    let n = numbers(text)
+    let grow: [f32; 3] = [0.0, 0.0, 0.0]
+    if n.len() > 8 { for i in 0..3u64 { grow[i] = if n.len() > 10 { n[8 + i] } else { n[8] } } }
+    Cube { u: n[0], v: n[1], low: [n[2], n[3], n[4]], size: [n[5], n[6], n[7]], grow: grow, mirror: text.trim().ends_with(" m") }
+}
+
+fn part(line: str) -> Part {
+    let pieces = line.split("|")
+    let words = pieces[0].trim()
+    let name = words.split(" ")[0]
+    let n = numbers(words[name.len()..words.len()])
+    let out = Part {
+        name: name.clone(), depth: line.len() - line.trim_start().len(), at: [0.0, 0.0, 0.0], turn: [0.0, 0.0, 0.0], stretch: [1.0, 1.0, 1.0], cubes: [], shown: true
+    }
+    for i in 0..3u64 {
+        if n.len() > i { out.at[i] = n[i] }
+        if n.len() > 3 + i { out.turn[i] = n[3 + i] }
+        if n.len() > 6 + i { out.stretch[i] = n[6 + i] }
+    }
+    for i in 1..pieces.len() { out.cubes.push(cube(pieces[i])) }
+    out
+}
+
+pub fn read(mut out: Vec<Model>, text: str) {
+    for l in text.lines() {
+        let line = l.clone()
+        if line.is_empty() { continue }
+        if !line.starts_with("==") {
+            let last = out.len() - 1
+            out[last].parts.push(part(line))
+            continue
+        }
+        let head = line[2..line.len()].clone()
+        let words = head.split(" ")
+        if words[1] != "=" {
+            out.push(Model { name: words[0].clone(), width: number(words[1]), height: number(words[2]), parts: [] })
+            continue
+        }
+        for i in 0..out.len() {
+            if out[i].name == words[2] {
+                out.push(Model { name: words[0].clone(), ..out[i].clone() })
+                break
+            }
+        }
+    }
+}
+
+fn Model.find(m: Model, name: str) -> u64 {
+    for i in 1..m.parts.len() { if m.parts[i].name == name { return i } }
+    0
+}
+
+pub fn Model.at(m: Model, name: str) -> [f32; 3] { m.parts[m.find(name)].at }
+
+pub fn Model.turned(m: Model, name: str) -> [f32; 3] { m.parts[m.find(name)].turn }
+
+pub fn Model.place(mut m: Model, name: str, axis: u64, value: f32) {
+    let i = m.find(name)
+    if i > 0 { m.parts[i].at[axis] = value }
+}
+
+pub fn Model.turn(mut m: Model, name: str, axis: u64, value: f32) {
+    let i = m.find(name)
+    if i > 0 { m.parts[i].turn[axis] = value }
+}
+
+pub fn Model.show(mut m: Model, name: str, shown: bool) {
+    let i = m.find(name)
+    if i > 0 { m.parts[i].shown = shown }
+}
+
+fn Part.enter(p: Part, at: minecraft.poses.Pose) -> minecraft.poses.Pose {
+    let out = at.moved(p.at[0] / 16.0, p.at[1] / 16.0, p.at[2] / 16.0)
+    if p.turn[0] != 0.0 || p.turn[1] != 0.0 || p.turn[2] != 0.0 { out = out.turned(minecraft.poses.angles_zyx(p.turn[2], p.turn[1], p.turn[0])) }
+    if p.stretch[0] != 1.0 || p.stretch[1] != 1.0 || p.stretch[2] != 1.0 { out = out.scaled(p.stretch[0], p.stretch[1], p.stretch[2]) }
+    out
+}
+
+pub fn Model.enter(m: Model, at: minecraft.poses.Pose, names: [str]) -> minecraft.poses.Pose {
+    let out = m.parts[0].enter(at)
+    for name in names { out = m.parts[m.find(name)].enter(out) }
+    out
+}
+
+pub fn signed_byte(v: f32) -> u32 { (std.num.clamp(v, -1.0, 1.0) * 127.0).to_i32().to_u32() & 255 }
+
+pub fn packed(normal: [f32; 3]) -> u32 { signed_byte(normal[0]) | signed_byte(normal[1]) << 8 | signed_byte(normal[2]) << 16 }
+
+fn Cube.draw(c: Cube, mut out: Vec<u32>, at: minecraft.poses.Pose, width: f32, height: f32, ink: Ink) {
+    let low = c.low
+    let high = c.low
+    for i in 0..3u64 {
+        high[i] = c.low[i] + c.size[i] + c.grow[i]
+        low[i] = c.low[i] - c.grow[i]
+    }
+    if c.mirror {
+        let swapped = high[0]
+        high[0] = low[0]
+        low[0] = swapped
+    }
+    let across = c.size[0]
+    let deep = c.size[2]
+    let u1 = c.u + deep
+    let u2 = c.u + deep + across
+    let u3 = c.u + deep + across + deep
+    let v1 = c.v + deep
+    let v2 = c.v + deep + c.size[1]
+    let maps: [[f32; 4]; 6] = [
+        [u1, c.v, u2, v1], [u2, v1, c.u + deep + across + across, c.v], [c.u, v1, u1, v2], [u1, v1, u2, v2], [u2, v1, u3, v2]
+        [u3, v1, c.u + deep + across + deep + across, v2]
+    ]
+    for face in 0..6u64 {
+        let side = [0u64, 1, 4, 2, 5, 3][face]
+        let normal = packed(at.facing(if c.mirror && side > 3 { 9 - side } else { side }))
+        for j in 0..4u64 {
+            let i = if c.mirror { 3 - j } else { j }
+            let k = CORNERS[face][i]
+            let x = if k % 4 == 1 || k % 4 == 2 { high[0] } else { low[0] }
+            let y = if k % 4 >= 2 { high[1] } else { low[1] }
+            let z = if k >= 4 { high[2] } else { low[2] }
+            for v in at.point(x / 16.0, y / 16.0, z / 16.0) { out.push(v.to_bits()) }
+            let u = maps[face][if i == 0 || i == 3 { 2u64 } else { 0 }] / width
+            let v = maps[face][if i < 2 { 1u64 } else { 3 }] / height
+            out.push(normal)
+            out.push((ink.place[0] + (ink.place[2] - ink.place[0]) * u).to_bits())
+            out.push((ink.place[1] + (ink.place[3] - ink.place[1]) * v).to_bits())
+            out.push(ink.light)
+            out.push(ink.tint)
+        }
+    }
+}
+
+fn Model.draw_from(m: Model, i: u64, mut out: Vec<u32>, at: minecraft.poses.Pose, ink: Ink) -> u64 {
+    let p: view Part = m.parts[i]
+    let own = p.enter(at)
+    if p.shown { for c in p.cubes { c.draw(mut out, own, m.width, m.height, ink) } }
+    let next = i + 1
+    while next < m.parts.len() && m.parts[next].depth > p.depth {
+        if p.shown { next = m.draw_from(next, mut out, own, ink) } else { next += 1 }
+    }
+    next
+}
+
+pub fn Model.draw(m: Model, mut out: Vec<u32>, at: minecraft.poses.Pose, ink: Ink) { let _ = m.draw_from(0, mut out, at, ink) }

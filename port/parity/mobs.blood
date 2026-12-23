@@ -1,0 +1,344 @@
+// Entities that generation can leave, drawn at rest, in the same order as tools/MobsOracle.java: the first call writes them to a file, then prints what is drawn.
+// A line of `GUESTS` is a kind, then fields with their values in the notation of minecraft.mob_save, @slot item for equipment, and ^ before a rider.
+// Each one stands at several places, turns and tilts. The light is made up from the block where its eyes are.
+namespace minecraft.mobs_parity
+
+const GUESTS: str = """
+    armadillo
+    armadillo Age -24000
+    camel
+    camel Age -24000
+    chicken variant temperate
+    chicken variant warm
+    chicken variant cold
+    chicken variant temperate Age -24000
+    chicken variant warm Age -24000
+    chicken variant cold Age -24000
+    cow variant temperate
+    cow variant warm
+    cow variant cold
+    cow variant temperate Age -24000
+    cow variant warm Age -24000
+    cow variant cold Age -24000
+    donkey
+    donkey Age -24000
+    fox Type =red
+    fox Type =snow
+    fox Type =red Age -24000
+    fox Type =snow Age -24000
+    frog variant temperate
+    frog variant warm
+    frog variant cold
+    goat
+    goat HasLeftHorn 0b
+    goat HasRightHorn 0b Age -24000
+    goat Age -24000
+    horse Variant 0
+    horse Variant 257
+    horse Variant 514
+    horse Variant 771
+    horse Variant 1028
+    horse Variant 5
+    horse Variant 262
+    horse Variant 0 Age -24000
+    horse Variant 257 Age -24000
+    horse Variant 514 Age -24000
+    horse Variant 771 Age -24000
+    horse Variant 1028 Age -24000
+    horse Variant 5 Age -24000
+    horse Variant 6 Age -24000
+    llama Variant 0
+    llama Variant 1
+    llama Variant 2
+    llama Variant 3
+    llama Variant 0 Age -24000
+    llama Variant 1 Age -24000
+    llama Variant 2 Age -24000
+    llama Variant 3 Age -24000
+    mooshroom Type =red
+    mooshroom Type =brown
+    mooshroom Type =red Age -24000
+    mooshroom Type =brown Age -24000
+    panda MainGene =normal HiddenGene =lazy
+    panda MainGene =lazy HiddenGene =normal
+    panda MainGene =worried HiddenGene =normal
+    panda MainGene =playful HiddenGene =weak
+    panda MainGene =aggressive HiddenGene =brown
+    panda MainGene =brown HiddenGene =brown
+    panda MainGene =brown HiddenGene =weak
+    panda MainGene =weak HiddenGene =weak
+    panda MainGene =weak HiddenGene =normal
+    panda Age -24000
+    panda MainGene =lazy Age -24000
+    panda MainGene =worried Age -24000
+    panda MainGene =playful Age -24000
+    panda MainGene =aggressive Age -24000
+    panda MainGene =brown HiddenGene =brown Age -24000
+    panda MainGene =weak HiddenGene =weak Age -24000
+    parrot Variant 0
+    parrot Variant 1 OnGround 1b
+    parrot Variant 2
+    parrot Variant 3 OnGround 1b
+    parrot Variant 4
+    pig variant temperate
+    pig variant warm
+    pig variant cold
+    pig variant temperate Age -24000
+    pig variant warm Age -24000
+    pig variant cold Age -24000
+    polar_bear
+    polar_bear Age -24000
+    rabbit RabbitType 0
+    rabbit RabbitType 1
+    rabbit RabbitType 2
+    rabbit RabbitType 3
+    rabbit RabbitType 4
+    rabbit RabbitType 5
+    rabbit RabbitType 0 Age -24000
+    rabbit RabbitType 1 Age -24000
+    rabbit RabbitType 2 Age -24000
+    rabbit RabbitType 3 Age -24000
+    rabbit RabbitType 4 Age -24000
+    rabbit RabbitType 5 Age -24000
+    sheep Color 0b
+    sheep Color 6b
+    sheep Color 7b
+    sheep Color 8b
+    sheep Color 12b
+    sheep Color 15b
+    sheep Color 3b Sheared 1b
+    sheep Color 0b Age -24000
+    sheep Color 12b Age -24000
+    sheep Color 15b Age -24000
+    strider
+    strider Age -24000
+    strider @saddle saddle ^ zombified_piglin @mainhand warped_fungus_on_a_stick
+    strider @saddle saddle ^ zombified_piglin IsBaby 1b @mainhand warped_fungus_on_a_stick
+    strider ^ strider Age -24000
+    turtle
+    turtle Age -24000
+    wolf variant pale
+    wolf variant ashen
+    wolf variant black
+    wolf variant chestnut
+    wolf variant rusty
+    wolf variant snowy
+    wolf variant spotted
+    wolf variant striped
+    wolf variant woods
+    wolf variant pale Age -24000
+    wolf variant striped Age -24000
+    allay
+    armor_stand
+    armor_stand @head iron_helmet
+    armor_stand @chest iron_chestplate Pose =tilted
+    piglin @mainhand golden_sword
+    piglin @mainhand crossbow
+    piglin @mainhand crossbow LeftHanded 1b @head golden_helmet
+    piglin @mainhand golden_sword @head golden_helmet @chest golden_chestplate @legs golden_leggings @feet golden_boots
+    piglin IsBaby 1b
+    piglin @mainhand golden_spear
+    piglin LeftHanded 1b @mainhand golden_spear
+    piglin_brute @mainhand golden_axe
+    hoglin
+    hoglin Age -24000
+    iron_golem
+    cat variant black
+    cat variant all_black
+    cat variant british_shorthair
+    cat variant calico
+    cat variant jellie
+    cat variant persian
+    cat variant ragdoll
+    cat variant red
+    cat variant siamese
+    cat variant tabby
+    cat variant white
+    cat variant tabby Age -24000
+    cat variant all_black Age -24000
+    zombie_nautilus variant temperate
+    zombie_nautilus variant warm
+    zombie_nautilus variant temperate ^ drowned @mainhand trident
+    elder_guardian
+    shulker Color 16b
+    shulker Color 0b AttachFace 1b
+    shulker Color 10b AttachFace 2b
+    shulker Color 15b AttachFace 3b
+    shulker Color 16b AttachFace 4b
+    shulker Color 16b AttachFace 5b
+    witch
+    evoker
+    vindicator @mainhand iron_axe
+    zombified_piglin @mainhand golden_sword
+    zombified_piglin @mainhand golden_spear
+    zombified_piglin IsBaby 1b
+    zombified_piglin IsBaby 1b @mainhand golden_sword
+    drowned
+    drowned @mainhand trident
+    drowned @mainhand fishing_rod @offhand nautilus_shell LeftHanded 1b
+    drowned IsBaby 1b
+    drowned IsBaby 1b @mainhand trident
+    end_crystal
+    end_crystal ShowBottom 0b
+    cushion color =white
+    cushion color =red
+    cushion color =light_blue
+    """
+const BIOMES: [str; 7] = ["desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"]
+const JOBS: [str; 15] = [
+    "none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith"
+    "weaponsmith",
+]
+
+fn angles(v: [f32; 3]) -> minecraft.nbt.Tag { .List([.Float(v[0]), .Float(v[1]), .Float(v[2])]) }
+
+fn guest(line: str) -> minecraft.nbt.Compound {
+    let words = line.trim().split(" ")
+    let given = minecraft.nbt.Compound.new()
+    let i: u64 = 1
+    while i + 1 < words.len() {
+        if words[i] == "^" { break }
+        if words[i] == "Pose" {
+            let pose = minecraft.mob_save.single("Head", angles([12.0, -7.5, 3.0]))
+            pose.put("Body", angles([0.0, 2.0, 1.5]))
+            pose.put("LeftArm", angles([-20.0, 0.0, -10.0]))
+            given.put("Pose", .Compound(move pose))
+        } else if !words[i].starts_with("@") { given.put(words[i], minecraft.mob_save.value_of(words[i + 1])) }
+        i += 2
+    }
+    let m = minecraft.mob_save.Mob.fresh(words[0])
+    if minecraft.mob_save.Mob.load(words[0], given) is .Some(made) { m = made.clone() }
+    if words[0] == "end_crystal" {
+        m.body.put("id", minecraft.nbt.Tag.text("minecraft:end_crystal"))
+        if minecraft.structure_template.child(given, "ShowBottom") is .Some(t) { m.body.put("ShowBottom", t.to_owned()) }
+    }
+    i = 1
+    while i + 1 < words.len() {
+        if words[i] == "^" { break }
+        if words[i].starts_with("@") { m.equip(words[i][1..words[i].len()], words[i + 1]) }
+        i += 2
+    }
+    m.body.clone()
+}
+
+fn stand(mut c: minecraft.nbt.Compound, at: [f64; 3], yaw: f32, pitch: f32) {
+    c.put("Pos", minecraft.mob_save.doubles(at[0], at[1], at[2]))
+    c.put("Rotation", .List([.Float(yaw), .Float(pitch)]))
+}
+
+fn villagers(mut out: Vec<minecraft.nbt.Compound>) {
+    for i in 0..240u64 {
+        let armed = if i % 4 == 1 { " @mainhand iron_shovel" } else if i % 4 == 2 { " @mainhand iron_spear" } else { "" }
+        let c = guest(if i < 105 { "villager" } else if i < 210 { "zombie_villager$armed" } else if i < 225 { "villager Age -24000" } else { "zombie_villager IsBaby 1b$armed" })
+        let data = minecraft.mob_save.single("type", minecraft.nbt.Tag.text("minecraft:${BIOMES[i % 7]}"))
+        data.put("profession", minecraft.nbt.Tag.text("minecraft:${JOBS[i % 15]}"))
+        data.put("level", .Int((i % 5).to_i32() + 1))
+        c.put("VillagerData", .Compound(move data))
+        out.push(move c)
+    }
+}
+
+pub fn light_at(p: [f64; 3]) -> u32 {
+    let x = minecraft.mth.floor(p[0])
+    let y = minecraft.mth.floor(p[1])
+    let z = minecraft.mth.floor(p[2])
+    ((x + y * 11 + z * 13) & 15).to_u32() << 20 | ((x * 7 + y * 3 + z * 5) & 15).to_u32() << 4
+}
+
+fn pass_name(pass: minecraft.mobs.Pass) -> str {
+    match pass {
+        .Cutout => "entity_cutout",
+        .Culled => "entity_cutout_cull",
+        .Shifted => "entity_cutout_z_offset",
+        .Translucent => "entity_translucent",
+        .Armor => "armor_cutout_no_cull",
+    }
+}
+
+fn f(bits: u32) -> f32 { f32.from_bits(bits) + 0.0 }
+
+fn tell(mut out: std.bytes.Bytes, title: str, vertices: view Vec<u32>, first: u64, end: u64, talk: bool) {
+    let h: u64 = 0
+    for j in first..end {
+        let v = vertices[j]
+        h = minecraft.parity.mix(h, (if j % 8 < 3 || j % 8 == 4 || j % 8 == 5 { (f32.from_bits(v) + 0.0).to_bits() } else { v }).to_u64())
+    }
+    out.push_str(" $title ${(end - first) / 8} $h\n")
+    if !talk { return }
+    for j in 0..(end - first) / 8 {
+        let v = vertices[first + j * 8..first + j * 8 + 8]
+        out.push_str("  ${f(v[0])} ${f(v[1])} ${f(v[2])} n${v[3]} ${f(v[4])} ${f(v[5])} l${v[6]} c${v[7]}\n")
+    }
+}
+
+fn show(mut out: std.bytes.Bytes, mut drawn: u64, w: minecraft.mobs.Wardrobe, c: minecraft.nbt.Compound, from: [f64; 3], riding: bool, talk: bool) {
+    let size = w.size(c)
+    let p = minecraft.mobs.position(c)
+    out.push_str("${minecraft.mobs.word(c, "id", "")} ${size.eye.to_bits()} ${size.width.to_bits()} ${size.height.to_bits()} ${size.shadow.to_bits()}\n")
+    let look = minecraft.mobs.Look.new()
+    let at = minecraft.poses.START.moved((p[0] - from[0]).to_f32(), (p[1] - from[1]).to_f32(), (p[2] - from[2]).to_f32())
+    w.dress(mut look, c, at, light_at([p[0], p[1] + size.eye.to_f64(), p[2]]), riding)
+    for i in 0..look.draws.len() {
+        let d = look.draws[i]
+        let end = if i + 1 < look.draws.len() { look.draws[i + 1].first } else { look.vertices.len() }
+        tell(mut out, "${d.order} ${pass_name(d.pass)} textures/entity/${w.textures[d.texture]}.png", look.vertices, d.first, end, talk)
+    }
+    let shade: Vec<u32> = []
+    let caster = minecraft.shadows.Caster { at: p, radius: size.shadow, distance: (drawn * 37 % 300).to_f64(), ambient: if drawn % 2 == 0 { 0.0 } else { 0.1 } }
+    minecraft.shadows.draw(mut shade, caster, at) { x, y, z =>
+        if [true, false, true, false, false, true, true, false][((x * 5 + (y - 1) * 3 + z * 7) & 7).to_u64()] {
+            let light = light_at([x.to_f64(), y.to_f64(), z.to_f64()])
+            std.num.max((light >> 20).to_i32(), (light >> 4 & 15).to_i32())
+        } else { 0 }
+    }
+    if !shade.is_empty() { tell(mut out, "shadow", shade, 0, shade.len(), talk) }
+    drawn += 1
+    if minecraft.structure_template.child(c, "Passengers") is .Some(t) && t is .List(riders) {
+        for r in riders { if r is .Compound(rider) { show(mut out, mut drawn, w, rider, from, true, talk) } }
+    }
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let guests: Vec<minecraft.nbt.Compound> = []
+    let r = minecraft.random.RandomSource.legacy(263)
+    let made: Vec<minecraft.nbt.Compound> = []
+    let riders: Vec<Option<minecraft.nbt.Compound>> = []
+    for line in GUESTS.lines() {
+        if line.trim().is_empty() { continue }
+        let halves = line.trim().split(" ^ ")
+        made.push(guest(halves[0]))
+        riders.push(if halves.len() > 1 { .Some(guest(halves[1])) } else { .None })
+    }
+    villagers(mut made)
+    for i in 0..made.len() {
+        for turn in 0..3u64 {
+            if i >= riders.len() && turn != i % 3 { continue }
+            let c = made[i].clone()
+            let at = [(r.next_double() - 0.5) * 2000.0, r.next_double() * 200.0 - 60.0, (r.next_double() - 0.5) * 2000.0]
+            let yaw = if turn == 0 { 0.0 } else { r.next_float() * 360.0 }
+            let pitch = if turn == 2 { r.next_float() * 120.0 - 60.0 } else { 0.0 }
+            stand(mut c, at, yaw, pitch)
+            if i < riders.len() && riders[i] is .Some(found) {
+                let rider = found.clone()
+                stand(mut rider, [at[0], at[1] + 0.75, at[2]], yaw, pitch)
+                c.put("Passengers", .List([.Compound(move rider)]))
+            }
+            guests.push(move c)
+        }
+    }
+    let tags: Vec<minecraft.nbt.Tag> = []
+    for c in guests { tags.push(.Compound(c.clone())) }
+    std.sys.Fs.write_atomic(args[1], minecraft.nbt.write(.Compound(minecraft.mob_save.single("entities", .List(move tags)))))?
+    let w = minecraft.mobs.Wardrobe.new()
+    w.read_hats(args[0])
+    let out = std.bytes.Bytes.new()
+    let drawn: u64 = 0
+    for c in guests {
+        let p = minecraft.mobs.position(c)
+        show(mut out, mut drawn, w, c, [p[0].floor(), p[1].floor(), p[2].floor()], false, args.len() > 2)
+    }
+    std.sys.Stdio.write_out(out)?
+}

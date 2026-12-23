@@ -24,6 +24,11 @@ fn cosine(sin: f32, angle: f32) -> f32 {
     if b >= PI { -cos } else { cos }
 }
 
+pub fn sine_cosine(angle: f32) -> (f32, f32) {
+    let s = sine(angle)
+    (s, cosine(s, angle))
+}
+
 pub fn turn(y: f32, x: f32) -> Quaternion {
     let sx = sine(x * 0.5)
     let cx = cosine(sx, x * 0.5)
