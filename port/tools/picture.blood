@@ -1,8 +1,9 @@
-// Draws generated terrain seen by a camera as a BMP picture, with a small software renderer: a way to look at what render/ builds.
+// Draws a generated world seen by a camera as a BMP picture, with a small software renderer: a way to look at what render/ builds.
 // The window package has the real shaders and needs a graphics card, this doesn't. Its sky, fog and light levels are only close to those of a clear noon,
-// and so are the choice of a mipmap level and the smoothing of edges. Block entities, clouds and plants are missing.
+// and so are the choice of a mipmap level and the smoothing of edges. Block entities, such as chests, mobs and clouds are missing.
 // Arguments: the assets folder, the data folder, the seed, the output file, then optionally x, z, y (0 for just above the ground),
-// yaw, pitch, the distance in chunks, the width and the height. --dimension and --preset choose the terrain, as in minecraft.options.
+// yaw, pitch, the distance in chunks, the width and the height. --dimension and --preset choose the world and --bare leaves
+// the terrain alone, as in minecraft.options.
 namespace minecraft.picture
 
 const NEAR: f32 = 0.05
@@ -190,7 +191,7 @@ pub fn run(all: Vec<str>)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let minecraft.options.Options { plain: args, dimensions, preset, .. } = minecraft.options.Options.read(all)?
+    let minecraft.options.Options { plain: args, dimensions, preset, bare } = minecraft.options.Options.read(all)?
     if args.len() < 4 || args.len() > 12 { fail std.Malformed { at: args.len() } }
     if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions in one picture" } }
     let seed = minecraft.slice.option(args, 2, 0)?
@@ -204,14 +205,24 @@ pub fn run(all: Vec<str>)
     let height = minecraft.slice.option(args, 11, 480)?.to_u64() * SAMPLES
     let id = if dimensions.is_empty() { "minecraft:overworld" } else { dimensions[0].clone() }
     let bright = id == "minecraft:overworld"
-    let terrain = minecraft.terrain.Terrain.open(args[1], minecraft.dimension.Dimension.read(args[1], preset, id)?, seed)?
+    let dimension = minecraft.dimension.Dimension.read(args[1], preset, id)?
+    let first_x = (x >> 4) - radius - 1
+    let first_z = (z >> 4) - radius - 1
+    let size = radius * 2 + 3
     let names: Vec<str> = []
-    for biome in terrain.biomes.list { names.push(biome.name.clone()) }
     let states = minecraft.block.States.new()
+    let area = if bare {
+        let terrain = minecraft.terrain.Terrain.open(args[1], dimension, seed)?
+        for biome in terrain.biomes.list { names.push(biome.name.clone()) }
+        minecraft.surroundings.Area.generate(mut terrain, states, first_x, first_z, size, bright)
+    } else {
+        let decorator = minecraft.decoration.Decorator.open(args[1], dimension, seed)?
+        for biome in decorator.level.terrain.biomes.list { names.push(biome.name.clone()) }
+        minecraft.surroundings.Area.decorate(mut decorator, decorator.level.terrain.generator.states.clone(), first_x, first_z, size, size, bright)
+    }
     let mesher = minecraft.mesh.Mesher.load(args[0], args[1], states, names)?
     let textures: Vec<minecraft.png.Image> = []
     for level in 0..=mesher.atlas.mip_level { textures.push(mesher.atlas.pixels(level)) }
-    let area = minecraft.surroundings.Area.generate(mut terrain, states, (x >> 4) - radius - 1, (z >> 4) - radius - 1, radius * 2 + 3, bright)
     let eye_y = if y != 0 { y } else { ground(area, x, z) + EYES }
     let eye = Eye.new([x.to_f64() + 0.5, eye_y.to_f64() + 0.62, z.to_f64() + 0.5], yaw, pitch, height)
     let canvas = Canvas {

@@ -44,12 +44,16 @@ pub struct Area { columns: Vec<minecraft.terrain.Column>, light: minecraft.light
 pub fn Area.generate(mut t: minecraft.terrain.Terrain, states: minecraft.block.States, x: i32, z: i32, width: i32, has_sky: bool) -> Area {
     let columns: Vec<minecraft.terrain.Column> = []
     for i in 0..width * width { columns.push(t.generate(x + i % width, z + i / width)) }
-    let first: view minecraft.chunk.Chunk = columns[0].chunk
-    let light = minecraft.light.Light.new(states, first.min_y, first.height, has_sky)
-    for c in columns { light.load(c.chunk) }
-    for i in 0..width * width { light.spread(x + i % width, z + i / width) }
+    Area.lit(move columns, states, x, z, width, has_sky)
+}
+
+fn Area.lit(move columns: Vec<minecraft.terrain.Column>, states: minecraft.block.States, x: i32, z: i32, width: i32, has_sky: bool) -> Area {
+    let all = move columns
+    let light = minecraft.light.Light.new(states, all[0].chunk.min_y, all[0].chunk.height, has_sky)
+    for c in all { light.load(c.chunk) }
+    for c in all { light.spread(c.chunk.x, c.chunk.z) }
     light.run()
-    Area { columns: move columns, light: move light, x: x, z: z, width: width }
+    Area { columns: move all, light: move light, x: x, z: z, width: width }
 }
 
 pub fn Surroundings.fill(mut s: Surroundings, column: minecraft.terrain.Column, light: minecraft.light.Light, dx: i32, dz: i32) {
@@ -68,6 +72,18 @@ pub fn Surroundings.fill(mut s: Surroundings, column: minecraft.terrain.Column, 
             for x in 0..4i32 { s.biomes[quart(dx * 4 + x, y, dz * 4 + z)] = column.biomes[(x + (z + level * 4) * 4).to_u64()].to_u16() }
         }
     }
+}
+
+pub fn Area.decorate(mut d: minecraft.decoration.Decorator, states: minecraft.block.States, x: i32, z: i32, width: i32, depth: i32, has_sky: bool) -> Area {
+    for cz in z - 1..=z + depth {
+        for cx in x - 1..=x + width { d.decorate(cx, cz) }
+    }
+    let columns: Vec<minecraft.terrain.Column> = []
+    for i in 0..width * depth {
+        let slot = d.level.load(x + i % width, z + i / width)
+        columns.push(minecraft.terrain.Column { chunk: d.level.slots[slot].chunk.clone(), biomes: d.level.slots[slot].biomes.clone() })
+    }
+    Area.lit(move columns, states, x, z, width, has_sky)
 }
 
 pub fn Area.surroundings(a: Area, chunk_x: i32, section: i32, chunk_z: i32, zoom: u64) -> Surroundings {

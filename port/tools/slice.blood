@@ -1,6 +1,6 @@
-// Draws a vertical slice of generated terrain as a BMP picture, one pixel per block.
+// Draws a vertical slice of a generated world as a BMP picture, one pixel per block. Colors are close to those of the game, by name.
 // Arguments: the game's data folder, the seed, the output file, then optionally the first chunk x, the block z and the width in chunks.
-// --dimension and --preset choose the terrain, as in minecraft.options.
+// --dimension and --preset choose the world and --bare leaves the terrain alone, as in minecraft.options.
 namespace minecraft.slice
 
 const UNKNOWN: u32 = 0xE040E0
@@ -54,8 +54,46 @@ fn color(name: str) -> u32 {
         "warped_nylium" => 0x1FA08A,
         "warped_wart_block" => 0x177A78,
         "end_stone" => 0xDDE0A5,
-        _ => UNKNOWN,
+        _ => blend(name),
     }
+}
+
+const PARTS: [(str, u32); 150] = [
+    ("bubble_column", 0x2D69C8), ("flowering", 0x66822F), ("dandelion", 0xF5D32C), ("sunflower", 0xF5D32C), ("poppy", 0xD0281E), ("cornflower", 0x4A6FD8),
+    ("daisy", 0xEDEDED), ("bluet", 0xEDEDED), ("tulip", 0xE0702A), ("eyeblossom", 0xC9C4C0), ("spore_blossom", 0xD667A0), ("wildflowers", 0xF0D860),
+    ("sulfur", 0xDCD04A), ("cinnabar", 0xB23A3A), ("spawner", 0x2A3A45), ("vault", 0x3C4A50), ("rail", 0x8A7A5A), ("iron", 0xB8B8B8), ("hopper",
+    0x4C4C4C), ("dispenser", 0x6F6F6F), ("barrel", 0x7D5C34), ("candle", 0xD8C9A8), ("pot", 0x7C4536), ("skull", 0xD0D0C8), ("chorus", 0x8A6A8A),
+    ("purpur", 0xA97BA9), ("shulker", 0x946A94), ("end_rod", 0xE8E0D0), ("sponge", 0xC3C04A), ("crafting_table", 0x8A5A33), ("bookshelf", 0x8A5A33),
+    ("composter", 0x6E4627), ("lectern", 0x9A7440), ("bell", 0xE6C840), ("banner", 0xC8C8C8), ("concrete", 0xA0A0A0), ("dripleaf", 0x6C9A35), ("wheat",
+    0xC9B458), ("cherry_leaves", 0xF0B5CC), ("pale_oak_leaves", 0x7F8680), ("spruce_leaves", 0x3F6A41), ("birch_leaves", 0x76994A), ("azalea", 0x66822F),
+    ("leaf_litter", 0x9A6B3A), ("leaves", 0x47892B), ("diamond", 0x5DE0DC), ("emerald", 0x35C465), ("redstone", 0xB02418), ("lapis", 0x2A56B5), ("gold",
+    0xE6C840), ("iron_ore", 0xB08C74), ("coal", 0x333333), ("quartz", 0xC9A79D), ("copper", 0xC0705A), ("debris", 0x5F4338), ("amethyst", 0x8A63C4),
+    ("obsidian", 0x1B1229), ("dripstone", 0x86695A), ("andesite", 0x888888), ("diorite", 0xBDBDBE), ("sculk", 0x0D2A33), ("magma", 0x8E3F1F),
+    ("glow_lichen", 0x70837A), ("shroomlight", 0xF19348), ("glowstone", 0xD9A95A), ("soul_fire", 0x3BC2C6), ("fire", 0xEE8A20), ("torch", 0xFFD35C),
+    ("lantern", 0xE5A64B), ("snow", 0xFAFEFE), ("ice", 0x8DB4F8), ("cobweb", 0xE4E9EA), ("crimson_stem", 0x7A2D45), ("crimson", 0x9E1B2B), ("warped_stem",
+    0x2F6E6D), ("warped", 0x188F87), ("weeping", 0x8C1010), ("twisting", 0x159C8B), ("nether_wart", 0x780B0B), ("polished_blackstone", 0x353038),
+    ("blackstone", 0x2E2630), ("nether_brick", 0x2E161B), ("smooth_basalt", 0x48484E), ("basalt", 0x5A5A60), ("bone", 0xDDD8C2), ("birch_log", 0xD7D7D2),
+    ("birch", 0xC5B37B), ("spruce_log", 0x3B2611), ("spruce", 0x735532), ("dark_oak", 0x43301A), ("pale_oak", 0xE3D9D6), ("acacia_log", 0x676157),
+    ("acacia", 0xA95C33), ("mangrove", 0x763631), ("jungle", 0xA07451), ("cherry", 0xE2B3AC), ("oak_log", 0x6D5533), ("oak", 0xA2834F), ("mushroom_stem",
+    0xCBC4B9), ("red_mushroom", 0xC82E2C), ("mushroom", 0x97714F), ("pale_moss", 0x6C716A), ("moss", 0x596E2D), ("grass", 0x5FAE3C), ("fern", 0x5FAE3C),
+    ("bush", 0x5C8A3A), ("kelp", 0x4C8A35), ("vine", 0x4D7F2B), ("lily", 0x4D7F2B), ("cactus", 0x57802A), ("sugar_cane", 0x90B95A), ("bamboo", 0x5F9A20),
+    ("pumpkin", 0xC57719), ("melon", 0x73921F), ("hay", 0xA78B12), ("farmland", 0x5A3A20), ("path", 0x947A41), ("clay", 0xA0A6B3), ("glass", 0xC5DEE3),
+    ("prismarine", 0x639C97), ("chest", 0xA5722B), ("bed", 0x9A2A2A), ("wool", 0xC8C8C8), ("carpet", 0xC8C8C8), ("terracotta", 0x985E44), ("tuff",
+    0x66695F), ("deepslate", 0x4A4A50), ("stone", 0x7F7F7F), ("bricks", 0x96614F), ("mud",
+    0x3D3A41),
+    ("sprouts", 0x188F87), ("gravel", 0x8E8783), ("ladder", 0x8A6A3A), ("tripwire", 0x9A9A9A), ("carrots", 0xD88A2A), ("beetroots", 0x9A3A3A), ("jigsaw",
+    0x4A3A4A), ("creaking_heart", 0x6A5A4A), ("dried_ghast", 0xC0B8B8), ("roots", 0x7A5A3A), ("sea_pickle", 0x6A7A3A), ("coral", 0xC05080), ("loom",
+    0xA08A6A), ("furnace", 0x6F6F6F), ("smoker", 0x6A5A48), ("beehive", 0xB8904A), ("bee_nest", 0xC89A40), ("slime", 0x70B860), ("dirt", 0x86603F),
+    ("sand",
+    0xE0D39F),
+]
+
+fn blend(name: str) -> u32 {
+    for i in 0..PARTS.len() {
+        let (part, rgb) = PARTS[i]
+        if name.contains(part) { return rgb }
+    }
+    UNKNOWN
 }
 
 fn background(dimension: str, y: i32) -> u32 {
@@ -78,13 +116,7 @@ fn header(width: i32, height: i32, size: u32) -> std.bytes.Bytes {
     b
 }
 
-fn draw(mut t: minecraft.terrain.Terrain, dimension: str, first: i32, z: i32, count: i32) -> std.bytes.Bytes {
-    let chunks: Vec<minecraft.chunk.Chunk> = []
-    for i in 0..count {
-        let minecraft.terrain.Column { chunk, .. } = t.generate(first + i, z >> 4)
-        chunks.push(move chunk)
-    }
-    let g: view minecraft.generator.Generator = t.generator
+fn draw(chunks: Vec<minecraft.chunk.Chunk>, g: minecraft.generator.Generator, dimension: str, z: i32, count: i32) -> std.bytes.Bytes {
     let colors: Vec<u32> = []
     for block in g.states.blocks { colors.push(color(block.name)) }
     let b = header(count * 16, g.height, (count * 16 * 3 * g.height).to_u32())
@@ -92,7 +124,7 @@ fn draw(mut t: minecraft.terrain.Terrain, dimension: str, first: i32, z: i32, co
         for i in 0..chunks.len() {
             for x in 0..16i32 {
                 let state = chunks[i].get(x, y, z & 15)
-                let rgb = if state == minecraft.block.AIR { background(dimension, y) } else { colors[g.states.block(state)] }
+                let rgb = if state.is_air() { background(dimension, y) } else { colors[g.states.block(state)] }
                 for shift in [0u32, 8, 16] { b.push_byte(((rgb >> shift) & 255).to_u8()) }
             }
         }
@@ -104,7 +136,7 @@ pub fn run(all: Vec<str>)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let minecraft.options.Options { plain: args, dimensions, preset, .. } = minecraft.options.Options.read(all)?
+    let minecraft.options.Options { plain: args, dimensions, preset, bare } = minecraft.options.Options.read(all)?
     if args.len() < 3 || args.len() > 6 { fail std.Malformed { at: args.len() } }
     if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions in one picture" } }
     let seed = option(args, 1, 0)?
@@ -112,6 +144,24 @@ pub fn run(all: Vec<str>)
     let z = option(args, 4, 0)?.to_i32()
     let count = option(args, 5, 48)?.to_i32()
     let id = if dimensions.is_empty() { "minecraft:overworld" } else { dimensions[0].clone() }
-    let t = minecraft.terrain.Terrain.open(args[0], minecraft.dimension.Dimension.read(args[0], preset, id)?, seed)?
-    std.sys.Fs.write_atomic(args[2], draw(mut t, id, first, z, count))?
+    let wanted = minecraft.dimension.Dimension.read(args[0], preset, id)?
+    let chunks: Vec<minecraft.chunk.Chunk> = []
+    if bare {
+        let t = minecraft.terrain.Terrain.open(args[0], wanted, seed)?
+        for i in 0..count {
+            let minecraft.terrain.Column { chunk, .. } = t.generate(first + i, z >> 4)
+            chunks.push(move chunk)
+        }
+        std.sys.Fs.write_atomic(args[2], draw(chunks, t.generator, id, z, count))?
+        return
+    }
+    let d = minecraft.decoration.Decorator.open(args[0], wanted, seed)?
+    for row in (z >> 4) - 1..=(z >> 4) + 1 {
+        for i in -1..=count { d.decorate(first + i, row) }
+    }
+    for i in 0..count {
+        let slot = d.level.load(first + i, z >> 4)
+        chunks.push(d.level.slots[slot].chunk.clone())
+    }
+    std.sys.Fs.write_atomic(args[2], draw(chunks, d.level.terrain.generator, id, z, count))?
 }
