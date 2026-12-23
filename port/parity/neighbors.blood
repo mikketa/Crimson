@@ -1,9 +1,9 @@
-// BlockState.updateShape for every block in the scenes of parity/survival.blood, then walls and fences beside or under every state.
+// BlockState.updateShape for every block in the scenes of parity/survival.blood, then walls, fences and repeaters beside or under every state.
 // The same order as tools/NeighborsOracle.java. Blocks that minecraft.neighbors leaves out are skipped on both sides.
 namespace minecraft.neighbors_parity
 
-const SKIPPED: [str; 3] = ["minecraft:note_block", "minecraft:repeater", "minecraft:nether_portal"]
-const EVERYWHERE: [str; 5] = ["cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves"]
+const SKIPPED: [str; 2] = ["minecraft:note_block", "minecraft:nether_portal"]
+const EVERYWHERE: [str; 6] = ["cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves", "repeater"]
 
 fn steps_aside(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
     let s: view minecraft.block.States = l.terrain.generator.states

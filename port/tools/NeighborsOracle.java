@@ -13,8 +13,8 @@ import net.minecraft.world.level.material.*;
 import net.minecraft.world.ticks.*;
 
 class NeighborsOracle {
-    static final Set<Block> SKIPPED = Set.of(Blocks.NOTE_BLOCK, Blocks.REPEATER, Blocks.NETHER_PORTAL);
-    static final String[] EVERYWHERE = {"cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves"};
+    static final Set<Block> SKIPPED = Set.of(Blocks.NOTE_BLOCK, Blocks.NETHER_PORTAL);
+    static final String[] EVERYWHERE = {"cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves", "repeater"};
     static final List<Fluid> FLUIDS = List.of(Fluids.EMPTY, Fluids.WATER, Fluids.FLOWING_WATER, Fluids.LAVA, Fluids.FLOWING_LAVA);
     static final List<Object> TICKS = new ArrayList<>();
     static WorldGenLevel level;

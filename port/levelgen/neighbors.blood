@@ -1,7 +1,7 @@
 // BlockState.updateShape for every block: what a block becomes, and the ticks it asks for, when the block on one side has changed.
 // Most rules follow minecraft.survival, because a block that can't stay turns to air or waits for a tick.
-// Not ported, as nothing places them near trees: note blocks, the lock of repeaters, nether portals, and walls under
-// speleothems or bamboo, whose shape moves with their position.
+// Not ported, as nothing places them near trees: note blocks, nether portals, and walls under
+// speleothems or bamboo, whose shape moves with their position. A comparator next to a repeater counts as off.
 namespace minecraft.neighbors
 
 @derive(Copy)
@@ -18,6 +18,7 @@ pub enum Reaction {
     Coral(Edge)
     CoralBlock
     Growing
+    Repeater
     Multiface
     Vine
     PaleCarpet
@@ -136,6 +137,7 @@ fn named(s: minecraft.block.States, v: minecraft.survival.Survival, block: u64, 
     if name.starts_with("attached_") {
         return .Stem { fruit: s.intern(name[9..name.len() - 5]), stem: s.intern(name[9..name.len()]) }
     }
+    if name == "repeater" { return .Repeater }
     if name == "sand" || name == "red_sand" || name == "gravel" { return .Falls }
     let coral = name.contains("coral") && !name.starts_with("dead_")
     let dry = coral || name == "ladder"
@@ -189,6 +191,15 @@ fn same(l: minecraft.level.Level, a: minecraft.block.State, b: minecraft.block.S
 
 fn beside(l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) -> minecraft.block.State {
     l.get(p.plus(minecraft.survival.step(side)))
+}
+
+fn locked(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let turned = clockwise(facing(l, state))
+    for side in [turned, minecraft.survival.opposite(turned)] {
+        let other = beside(l, p, side)
+        if same(l, other, state) && is(l, other, "powered", "true") && facing(l, other) == side { return true }
+    }
+    false
 }
 
 fn level_side(side: minecraft.block.Side) -> bool { side != .Up && side != .Down }
@@ -408,6 +419,10 @@ pub fn updated(
         .Mushroom => if same(l, other, state) { put(l, state, minecraft.survival.side_name(side), "false") } else { state },
         .Snowy => if side == .Up { put(l, state, "snowy", flag(l.traits.has(l.neighbors.snow, other))) } else { state },
         .Campfire(hay) => if side == .Down { put(l, state, "signal_fire", flag(same(l, other, hay))) } else { state },
+        .Repeater => {
+            if side == .Down && !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+            if level_side(side) && on_x(side) == on_x(facing(l, state)) { state } else { put(l, state, "locked", flag(locked(l, state, p))) }
+        },
         .Observer => {
             if side == facing(l, state) && is(l, state, "powered", "false") { l.schedule(p, state, false) }
             state
