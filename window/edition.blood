@@ -1,0 +1,6 @@
+// Whether this build is meant to be released. Only window/tools/build.sh --published changes it, in a copy of the sources.
+// The offline mode plays without checking the Minecraft account, so it is for developers and a released build refuses it.
+// Signing in isn't ported: until it is, a released build can't play at all.
+namespace window.edition
+
+pub const PUBLISHED: bool = false

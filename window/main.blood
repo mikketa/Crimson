@@ -1,0 +1,28 @@
+// The game in a window. This package is apart from port/, which stays without any C library: its tests and its comparisons run where SDL3 isn't installed.
+// It is called window because that is all it adds: a window, a keyboard and a mouse, and the graphics card. What the player sees is computed in port/client.
+// `offline` plays alone in generated terrain without a Minecraft account: it is for developers, and refused by a released build (window/edition.blood).
+namespace window
+
+const USAGE: str = "usage:\n  crimson-window offline ASSETS DATA SHADERS [--seed N] [--dimension NAME] [--preset NAME] [--chunks N] [--time TICKS] [--fly]\n    [--at X,Y,Z] [--look YAW,PITCH] [--size WIDTH,HEIGHT] [--details] [--shot FILE.bmp [--walk TICKS] [--fade SHARE]]\n"
+const REFUSED: str = "The offline mode is for developers: a released build needs a Minecraft account, and signing in isn't ported yet.\n"
+
+pub struct Refused {}
+
+pub fn main()
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails {
+        Refused, window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported
+    }
+{
+    let args = std.os.args()
+    if args.is_empty() || args[0] != "offline" {
+        std.sys.Stdio.write_out(std.bytes.of_str(USAGE))?
+        return
+    }
+    if window.edition.PUBLISHED {
+        std.sys.Stdio.write_out(std.bytes.of_str(REFUSED))?
+        fail Refused {}
+    }
+    let launch = window.launch.Launch.read(args.slice(1, args.len()))?
+    provide { window.sdl.Sdl, std.Unsafe, std.tasks.PoolTasks } { window.play.run(move launch)? }
+}

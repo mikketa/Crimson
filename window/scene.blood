@@ -1,0 +1,361 @@
+// Draws a frame like LevelRenderer: the sky, then the solid and cutout layers from near to far, then the translucent one from far to near.
+// Sections live on the card in the slots of minecraft.sections.Grid. The quads of a translucent layer are sorted again when the camera sees them
+// from another side: close sections at once, the others a few per frame. Depth is reversed and starts at 0.
+// The sky isn't drawn from inside lava or powder snow. Clouds, weather, entities, block entities and particles aren't ported.
+namespace window.scene
+
+const QUADS: u32 = 65536
+const FADE: f32 = 750.0
+const PER_FRAME: u64 = 15
+
+struct Model { at: minecraft.sections.Place, vertices: [u64; 3], quads: [u32; 3], order: u64, water: Vec<u32>, since: i64, side: [i32; 3] }
+
+@derive(Copy)
+struct Piece { first: u32, indices: u32, vertex: i32 }
+
+@derive(Copy)
+struct Looks { solid: u64, cutout: u64, translucent: u64, disc: u64, soft: u64, glowing: u64, lights: u64 }
+
+pub struct Scene {
+    gpu: window.gpu.Gpu
+    grid: minecraft.sections.Grid
+    models: Vec<Model>
+    looks: Looks
+    target: window.gpu.Target
+    blocks: u64
+    lights: window.gpu.Target
+    white: u64
+    sun: u64
+    moons: Vec<u64>
+    end: u64
+    font: window.text.Font
+    smooth: u64
+    crisp: u64
+    tiled: u64
+    even: u64
+    quads: u64
+    shapes: u64
+    corners: u64
+    pieces: [Piece; 7]
+    tree: Option<minecraft.sections.Tree>
+    cell: minecraft.sections.Place
+    block: minecraft.phys.Pos
+    turn: u64
+    drawn: u64
+}
+
+pub struct Frame {
+    projection: minecraft.matrix4.Matrix4
+    culling: minecraft.matrix4.Matrix4
+    view: minecraft.matrix4.Matrix4
+    at: minecraft.phys.Vec3
+    fog: minecraft.fog.Fog
+    sky: Vec<minecraft.sky.Draw>
+    phase: u64
+    lights: Option<[f32; 12]>
+    now: i64
+    settled: Option<f32>
+    lines: Vec<str>
+}
+
+fn nothing() -> Model {
+    Model { at: minecraft.sections.place(0, 0, 0), vertices: [0; 3], quads: [0; 3], order: 0, water: [], since: 0, side: [0; 3] }
+}
+
+fn rgba(i: minecraft.png.Image) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(i.pixels.len())
+    for p in i.pixels { out.push(p & 0xFF00FF00 | (p & 255) << 16 | p >> 16 & 255) }
+    out
+}
+
+fn picture(g: window.gpu.Gpu, pass: u64, i: minecraft.png.Image) -> u64 needs { window.sdl.Sdl } {
+    let texture = g.texture(i.width.to_u32(), i.height.to_u32(), 1)
+    g.paint(pass, texture, 0, i.width.to_u32(), i.height.to_u32(), rgba(i))
+    texture
+}
+
+struct Shapes { vertices: Vec<u32>, corners: Vec<u32>, pieces: [Piece; 7] }
+
+fn Shapes.add(mut s: Shapes, shape: u64, values: Vec<f32>, width: u64, fan: bool, colors: |u64| -> u32) {
+    let first = s.corners.len().to_u32()
+    let base = (s.vertices.len() / 6).to_i32()
+    let count = values.len() / width
+    for i in 0..count {
+        for j in 0..5u64 { s.vertices.push(if j < width { values[i * width + j].to_bits() } else { 0 }) }
+        s.vertices.push(colors(i))
+    }
+    if fan {
+        for i in 1..count - 1 {
+            for corner in [0u64, i, i + 1] { s.corners.push(corner.to_u32()) }
+        }
+    } else {
+        for q in 0..count / 4 {
+            for corner in [0u64, 1, 2, 2, 3, 0] { s.corners.push((q * 4 + corner).to_u32()) }
+        }
+    }
+    s.pieces[shape] = Piece { first: first, indices: s.corners.len().to_u32() - first, vertex: base }
+}
+
+fn shapes() -> Shapes {
+    let s = Shapes { vertices: [], corners: [], pieces: [Piece { first: 0, indices: 0, vertex: 0 }; 7] }
+    let white = 0xFFFF_FFFFu32
+    s.add(0, minecraft.sky.disc(16.0), 3, true) { _ => white }
+    s.add(1, minecraft.sky.sunrise(), 3, true) { i => if i == 0 { white } else { 0x00FF_FFFF } }
+    s.add(2, minecraft.sky.body(false), 5, false) { _ => white }
+    s.add(3, minecraft.sky.body(true), 5, false) { _ => white }
+    s.add(4, minecraft.sky.stars(), 3, false) { _ => white }
+    s.add(5, minecraft.sky.disc(-16.0), 3, true) { _ => white }
+    s.add(6, minecraft.sky.end(), 5, false) { _ => 0xFF28_2828 }
+    s
+}
+
+pub fn Scene.new(g: window.gpu.Gpu, assets: str, shaders: str, mesher: minecraft.mesh.Mesher, chunks: i32, low: i32, height: i32) -> Scene
+    needs { window.sdl.Sdl, std.sys.Fs }
+    fails { window.gpu.Broken, std.sys.IoError, std.Malformed }
+{
+    let terrain = window.gpu.Look { blend: .Opaque, depth: true, terrain: true, samplers: 1, vertex_values: 2, fragment_values: 1 }
+    let flat = window.gpu.Look { blend: .Opaque, depth: false, terrain: false, samplers: 1, vertex_values: 1, fragment_values: 1 }
+    let looks = Looks {
+        solid: g.pipeline(shaders, "terrain", "solid", terrain)?, cutout: g.pipeline(shaders, "terrain", "cutout", terrain)?
+        translucent: g.pipeline(shaders, "terrain", "translucent", window.gpu.Look { blend: .Translucent, ..terrain })?
+        disc: g.pipeline(shaders, "sky", "sky", window.gpu.Look { samplers: 0, fragment_values: 2, ..flat })?
+        soft: g.pipeline(shaders, "picture", "picture", window.gpu.Look { blend: .Translucent, ..flat })?
+        glowing: g.pipeline(shaders, "picture", "picture", window.gpu.Look { blend: .Glowing, ..flat })?
+        lights: g.pipeline(shaders, "lights", "lights", window.gpu.Look { samplers: 0, vertex_values: 0, ..flat })?
+    }
+    let grid = minecraft.sections.Grid.new(chunks, low, height)
+    let models: Vec<Model> = []
+    for _ in 0..grid.kinds.len() { models.push(nothing()) }
+    let folder = "${assets}/minecraft/textures"
+    let sky = "${folder}/environment"
+    let sun = minecraft.png.read("${sky}/celestial/sun.png")?
+    let end = minecraft.png.read("${sky}/end_sky.png")?
+    let letters = minecraft.png.read("${folder}/font/ascii.png")?
+    let phases: Vec<minecraft.png.Image> = []
+    for name in minecraft.environment.PHASES { phases.push(minecraft.png.read("${sky}/celestial/moon/${name}.png")?) }
+    let font = window.text.Font.read(letters)
+    let commands = window.sdl.Sdl.commands(g.device)
+    let pass = window.sdl.Sdl.copy(commands)
+    let width = mesher.atlas.width.to_u32()
+    let tall = mesher.atlas.height.to_u32()
+    let blocks = g.texture(width, tall, mesher.atlas.mip_level.to_u32() + 1)
+    for level in 0..=mesher.atlas.mip_level.to_u32() { g.paint(pass, blocks, level, width >> level, tall >> level, rgba(mesher.atlas.pixels(level.to_u64()))) }
+    let moons: Vec<u64> = []
+    for phase in phases { moons.push(picture(g, pass, phase)) }
+    font.texture = picture(g, pass, letters)
+    let corners: Vec<u32> = Vec.with_capacity(QUADS.to_u64() * 6)
+    for q in 0..QUADS {
+        for corner in [0u32, 1, 2, 2, 3, 0] { corners.push(q * 4 + corner) }
+    }
+    let made = shapes()
+    let s = Scene {
+        gpu: g, grid: move grid, models: move models, looks: looks, target: g.target(1, 1), blocks: blocks, lights: g.target(16, 16)
+        white: picture(g, pass, minecraft.png.Image.filled(1, 1, 0xFFFF_FFFF)), sun: picture(g, pass, sun), moons: move moons, end: picture(g, pass, end)
+        font: move font, smooth: g.sampler(true, false), crisp: g.sampler(false, false), tiled: g.sampler(false, true), even: g.sampler(true, false)
+        quads: g.buffer(pass, corners, true), shapes: g.buffer(pass, made.vertices, false), corners: g.buffer(pass, made.corners, true), pieces: made.pieces
+        tree: .None, cell: minecraft.sections.place(0, 0, 0), block: minecraft.phys.Pos { x: 0, y: 0, z: 0 }, turn: 0, drawn: 0
+    }
+    window.sdl.Sdl.end_copy(pass)
+    let _ = window.sdl.Sdl.submit(commands)
+    s
+}
+
+fn Scene.clear(mut s: Scene, slot: u64) needs { window.sdl.Sdl } {
+    for buffer in s.models[slot].vertices { s.gpu.drop(buffer) }
+    s.gpu.drop(s.models[slot].order)
+    s.models[slot] = nothing()
+}
+
+pub fn Scene.follow(mut s: Scene, center: minecraft.sections.Place) needs { window.sdl.Sdl } {
+    s.grid.center = center
+    s.tree = .None
+    for slot in 0..s.models.len() {
+        if s.grid.kinds[slot] is .Missing || s.grid.holds(s.models[slot].at) { continue }
+        s.grid.put(s.models[slot].at, .Missing, 0)
+        s.clear(slot)
+    }
+}
+
+pub fn Scene.put(mut s: Scene, pass: u64, at: minecraft.sections.Place, section: Option<minecraft.mesh.Section>, now: i64) needs { window.sdl.Sdl } {
+    if !s.grid.holds(at) { return }
+    let slot = s.grid.index(at)
+    s.clear(slot)
+    s.models[slot].at = at
+    s.tree = .None
+    let built = section ?? {
+        s.grid.put(at, .Empty, 0)
+        return
+    }
+    let filled = built.layers.any { layer => !layer.is_empty() }
+    s.grid.put(at, if filled { .Filled } else { .Empty }, built.visible)
+    if !filled { return }
+    s.models[slot].since = now
+    for layer in 0..3u64 {
+        if built.layers[layer].is_empty() { continue }
+        s.models[slot].vertices[layer] = s.gpu.buffer(pass, built.layers[layer], false)
+        s.models[slot].quads[layer] = std.num.min((built.layers[layer].len() / 28).to_u32(), QUADS)
+    }
+    s.models[slot].side = [9; 3]
+    s.models[slot].water = built.layers[2].clone()
+}
+
+fn sign(v: i32) -> i32 { std.num.clamp(v, -1, 1) }
+
+fn Scene.sort(mut s: Scene, pass: u64, at: minecraft.sections.Place, eye: minecraft.phys.Vec3, moved: bool, close: bool) needs { window.sdl.Sdl } {
+    let slot = s.grid.index(at)
+    if s.models[slot].quads[2] == 0 { return }
+    let block = eye.block()
+    let side = [sign((block.x >> 4) - at.x), sign((block.y >> 4) - at.y), sign((block.z >> 4) - at.z)]
+    let turned = side != s.models[slot].side
+    if !turned && !(moved && (close || side.any { v => v == 0 })) { return }
+    s.models[slot].side = side
+    let camera = minecraft.matrix.vector((eye.x - (at.x * 16).to_f64()).to_f32(), (eye.y - (at.y * 16).to_f64()).to_f32(), (eye.z - (at.z * 16).to_f64()).to_f32())
+    let corners: Vec<u32> = []
+    for q in minecraft.mesh.sorted(s.models[slot].water, camera) {
+        for corner in [0u32, 1, 2, 2, 3, 0] { corners.push(q * 4 + corner) }
+    }
+    if s.models[slot].order == 0 { s.models[slot].order = s.gpu.buffer(pass, corners, true) } else { s.gpu.refill(pass, s.models[slot].order, corners) }
+}
+
+fn Scene.sort_all(mut s: Scene, pass: u64, shown: minecraft.sections.Shown, f: Frame) needs { window.sdl.Sdl } {
+    let block = f.at.block()
+    let moved = block.x != s.block.x || block.y != s.block.y || block.z != s.block.z || f.settled.is_some()
+    s.block = block
+    for at in shown.near { s.sort(pass, at, f.at, moved, true) }
+    let count = shown.sections.len()
+    if count == 0 { return }
+    let batch = if f.settled.is_some() { count } else { std.num.min(std.num.max(count / 8, PER_FRAME), count) }
+    for i in 0..batch { s.sort(pass, shown.sections[(s.turn + i) % count], f.at, moved, f.settled.is_some()) }
+    for at in shown.sections {
+        if s.models[s.grid.index(at)].order == 0 { s.sort(pass, at, f.at, moved, false) }
+    }
+    s.turn = (s.turn + batch) % count
+}
+
+fn shape_index(shape: minecraft.sky.Shape) -> u64 {
+    match shape {
+        .Disc => 0,
+        .Sunrise => 1,
+        .Sun => 2,
+        .Moon => 3,
+        .Stars => 4,
+        .Void => 5,
+        .End => 6,
+    }
+}
+
+fn place_values(commands: u64, projection: minecraft.matrix4.Matrix4, view: minecraft.matrix4.Matrix4, camera: [f32; 3]) needs { window.sdl.Sdl } {
+    let values: Vec<f32> = Vec.with_capacity(36)
+    for v in projection.m { values.push(v) }
+    for v in view.m { values.push(v) }
+    for v in camera { values.push(v) }
+    values.push(0.0)
+    window.sdl.Sdl.vertex_values(commands, 0, values, 144)
+}
+
+fn Scene.sky(s: Scene, commands: u64, pass: u64, f: Frame) needs { window.sdl.Sdl } {
+    if f.sky.is_empty() { return }
+    window.sdl.Sdl.use_vertices(pass, 0, [s.shapes, 0], 1)
+    window.sdl.Sdl.use_indices(pass, [s.corners, 0], 1)
+    for d in f.sky {
+        let piece = s.pieces[shape_index(d.shape)]
+        let disc = d.shape is .Disc | .Void
+        window.sdl.Sdl.use_pipeline(pass, if disc { s.looks.disc } else if d.shape is .Sunrise | .End { s.looks.soft } else { s.looks.glowing })
+        place_values(commands, f.projection, d.matrix, [0.0; 3])
+        window.sdl.Sdl.fragment_values(commands, if disc { 1 } else { 0 }, d.color, 16)
+        if disc { s.haze(commands, f) } else {
+            let texture = match d.shape {
+                .Sun => s.sun,
+                .Moon => s.moons[f.phase],
+                .End => s.end,
+                _ => s.white,
+            }
+            window.sdl.Sdl.fragment_texture(pass, 0, [texture, if d.shape is .End { s.tiled } else { s.crisp }], 1)
+        }
+        window.sdl.Sdl.triangles(pass, piece.indices, 1, piece.first, piece.vertex, 0)
+    }
+}
+
+fn Scene.haze(s: Scene, commands: u64, f: Frame) needs { window.sdl.Sdl } {
+    let c = f.fog.color
+    window.sdl.Sdl.fragment_values(commands, 0, [c[0], c[1], c[2], 1.0, f.fog.start, f.fog.end, f.fog.far_start, f.fog.far_end, f.fog.sky_end, 0.0, 0.0, 0.0], 48)
+}
+
+fn Scene.layer(s: Scene, commands: u64, pass: u64, shown: Vec<minecraft.sections.Place>, f: Frame, layer: u64) needs { window.sdl.Sdl } {
+    let block = f.at.block()
+    window.sdl.Sdl.use_pipeline(pass, [s.looks.solid, s.looks.cutout, s.looks.translucent][layer])
+    window.sdl.Sdl.vertex_texture(pass, 0, [s.lights.color, s.even], 1)
+    window.sdl.Sdl.fragment_texture(pass, 0, [s.blocks, s.smooth], 1)
+    if layer != 2 { window.sdl.Sdl.use_indices(pass, [s.quads, 0], 1) }
+    for i in 0..shown.len() {
+        let at = shown[if layer == 2 { shown.len() - 1 - i } else { i }]
+        let slot = s.grid.index(at)
+        let quads = s.models[slot].quads[layer]
+        if quads == 0 { continue }
+        let shade = f.settled ?? minecraft.mth.min((f.now - s.models[slot].since).to_f32() / FADE, 1.0)
+        window.sdl.Sdl.vertex_values(commands, 1, [(at.x * 16 - block.x).to_f32(), (at.y * 16 - block.y).to_f32(), (at.z * 16 - block.z).to_f32(), shade], 16)
+        window.sdl.Sdl.use_vertices(pass, 0, [s.models[slot].vertices[layer], 0], 1)
+        if layer == 2 { window.sdl.Sdl.use_indices(pass, [s.models[slot].order, 0], 1) }
+        window.sdl.Sdl.triangles(pass, quads * 6, 1, 0, 0, 0)
+    }
+}
+
+fn Scene.light(s: Scene, commands: u64, values: [f32; 12]) needs { window.sdl.Sdl } {
+    let pass = window.gpu.begin(commands, s.lights, [0.0; 3])
+    window.sdl.Sdl.use_pipeline(pass, s.looks.lights)
+    window.sdl.Sdl.use_vertices(pass, 0, [s.shapes, 0], 1)
+    window.sdl.Sdl.use_indices(pass, [s.quads, 0], 1)
+    window.sdl.Sdl.fragment_values(commands, 0, values, 48)
+    window.sdl.Sdl.triangles(pass, 3, 1, 0, 0, 0)
+    window.sdl.Sdl.end_draw(pass)
+}
+
+pub fn Scene.resize(mut s: Scene, width: u32, height: u32) needs { window.sdl.Sdl } {
+    if s.target.width == width && s.target.height == height { return }
+    s.gpu.drop_target(s.target)
+    s.target = s.gpu.target(width, height)
+}
+
+fn Scene.choose(mut s: Scene, f: Frame) -> minecraft.sections.Shown {
+    let cell = minecraft.sections.place(
+        minecraft.mth.floor(f.at.x / 8.0), minecraft.mth.floor(f.at.y / 8.0), minecraft.mth.floor(f.at.z / 8.0)
+    )
+    if s.tree is .None || cell.x != s.cell.x || cell.y != s.cell.y || cell.z != s.cell.z { s.tree = .Some(s.grid.walk(f.at)) }
+    s.cell = cell
+    let frustum = minecraft.sections.Frustum.new(f.culling, f.view, f.at).widened()
+    if s.tree is .Some(tree) { tree.shown(frustum) } else { minecraft.sections.Shown { sections: [], near: [] } }
+}
+
+pub fn Scene.draw(mut s: Scene, commands: u64, pass: u64, f: Frame) needs { window.sdl.Sdl } {
+    let shown = s.choose(f)
+    s.drawn = shown.sections.len()
+    s.sort_all(pass, shown, f)
+    let boxes = s.font.boxes(f.lines)
+    let letters = s.font.letters(f.lines)
+    let first = if boxes.is_empty() { 0 } else { s.gpu.buffer(pass, boxes, false) }
+    let second = if letters.is_empty() { 0 } else { s.gpu.buffer(pass, letters, false) }
+    window.sdl.Sdl.end_copy(pass)
+    if f.lights is .Some(values) { s.light(commands, values) }
+    let drawing = window.gpu.begin(commands, s.target, f.fog.color)
+    s.sky(commands, drawing, f)
+    let block = f.at.block()
+    place_values(commands, f.projection, f.view, [(block.x.to_f64() - f.at.x).to_f32(), (block.y.to_f64() - f.at.y).to_f32(), (block.z.to_f64() - f.at.z).to_f32()])
+    s.haze(commands, f)
+    for layer in 0..3u64 { s.layer(commands, drawing, shown.sections, f, layer) }
+    if first != 0 && second != 0 {
+        let scale = window.text.scale(s.target.width, s.target.height).to_f32()
+        let flat = minecraft.matrix4.IDENTITY.moved(-1.0, 1.0, 0.0).scaled(2.0 * scale / s.target.width.to_f32(), -2.0 * scale / s.target.height.to_f32(), 1.0)
+        window.sdl.Sdl.use_pipeline(drawing, s.looks.soft)
+        window.sdl.Sdl.use_indices(drawing, [s.quads, 0], 1)
+        place_values(commands, flat, minecraft.matrix4.IDENTITY, [0.0; 3])
+        window.sdl.Sdl.fragment_values(commands, 0, [1.0, 1.0, 1.0, 1.0], 16)
+        for (buffer, count, texture) in [(first, boxes.len(), s.white), (second, letters.len(), s.font.texture)] {
+            window.sdl.Sdl.use_vertices(drawing, 0, [buffer, 0], 1)
+            window.sdl.Sdl.fragment_texture(drawing, 0, [texture, s.crisp], 1)
+            window.sdl.Sdl.triangles(drawing, (count / 24 * 6).to_u32(), 1, 0, 0, 0)
+        }
+    }
+    window.sdl.Sdl.end_draw(drawing)
+    s.gpu.drop(first)
+    s.gpu.drop(second)
+}

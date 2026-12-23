@@ -1,0 +1,60 @@
+// What the player can touch: the generated chunks the builder sent, as the `Level` that movement and the camera read.
+namespace window.world
+
+pub struct World { columns: Vec<minecraft.terrain.Column>, places: Map<u64, u64>, free: Vec<u64>, low: i32 }
+
+pub fn World.new(low: i32) -> World { World { columns: [], places: Map.new(), free: [], low: low } }
+
+pub fn World.put(mut w: World, x: i32, z: i32, move column: minecraft.terrain.Column) {
+    let k = window.builder.key(x, z)
+    let at = w.places.lookup(k) ?? w.free.pop() ?? w.columns.len()
+    if at == w.columns.len() { w.columns.push(move column) } else { w.columns[at] = move column }
+    w.places.insert(k, at)
+}
+
+pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) {
+    for k in w.places.keys() {
+        let at = w.places.lookup(k) ?? continue
+        if !window.builder.far(center, w.columns[at].chunk.x, w.columns[at].chunk.z, reach) { continue }
+        w.columns[at] = minecraft.terrain.Column { chunk: minecraft.chunk.Chunk.new(0, 0, 0, 0), biomes: [] }
+        w.free.push(at)
+        let _ = w.places.remove(k)
+    }
+}
+
+impl minecraft.collision.Level for World {
+    fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State {
+        let at = s.places.lookup(window.builder.key(pos.x >> 4, pos.z >> 4)) ?? return minecraft.block.AIR
+        s.columns[at].chunk.get(pos.x & 15, pos.y, pos.z & 15)
+    }
+    fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.places.contains(window.builder.key(x >> 4, z >> 4)) }
+    fn min_y(s: Self) -> i32 { s.low }
+}
+
+pub fn World.is_ready(w: World, x: i32, z: i32) -> bool {
+    for i in 0..9i32 {
+        if !w.places.contains(window.builder.key(x + i % 3 - 1, z + i / 3 - 1)) { return false }
+    }
+    true
+}
+
+pub fn World.biome(w: World, x: i32, y: i32, z: i32) -> u64 {
+    let at = w.places.lookup(window.builder.key(x >> 2, z >> 2)) ?? return 0
+    let height = w.columns[at].chunk.height >> 2
+    let level = std.num.clamp(y - (w.low >> 2), 0, height - 1)
+    w.columns[at].biomes[((x & 3) + ((z & 3) + level * 4) * 4).to_u64()].to_u64()
+}
+
+pub fn World.floor(w: World, states: minecraft.block.States, x: i32, z: i32, covered: bool) -> Option<i32> {
+    let at = w.places.lookup(window.builder.key(x >> 4, z >> 4)) ?? return .None
+    let chunk: view minecraft.chunk.Chunk = w.columns[at].chunk
+    if covered {
+        for y in w.low + 32..w.low + 120 {
+            let ground = chunk.get(x & 15, y - 1, z & 15)
+            if ground.blocks_motion() && chunk.get(x & 15, y, z & 15).is_air() && chunk.get(x & 15, y + 1, z & 15).is_air() { return .Some(y) }
+        }
+        return .None
+    }
+    let y = chunk.surface(x & 15, z & 15)
+    if y == w.low || states.fluid(chunk.get(x & 15, y - 1, z & 15)).kind is .Water | .FlowingWater { .None } else { .Some(y) }
+}

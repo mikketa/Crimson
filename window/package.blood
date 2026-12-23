@@ -1,0 +1,6 @@
+Package {
+    name: "window"
+    entry: "window.main"
+    deps: [Dep { name: "minecraft", source: .Path { path: "../port" } }]
+    ffi: .Some { value: Ffi { symbols: ["SDL_*"], linux: Link { libs: ["SDL3"] } } }
+}

@@ -1,5 +1,5 @@
 // Draws generated terrain seen by a camera as a BMP picture, with a small software renderer: a way to look at what render/ builds.
-// It does not replace the game's shaders, which are still to be ported. Its sky, fog and light levels are only close to those of a clear noon,
+// The window package has the real shaders and needs a graphics card, this doesn't. Its sky, fog and light levels are only close to those of a clear noon,
 // and so are the choice of a mipmap level and the smoothing of edges. Block entities, clouds and plants are missing.
 // Arguments: the assets folder, the data folder, the seed, the output file, then optionally x, z, y (0 for just above the ground),
 // yaw, pitch, the distance in chunks, the width and the height. --dimension and --preset choose the terrain, as in minecraft.options.

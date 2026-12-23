@@ -1,0 +1,188 @@
+// The graphics card through the GPU API of SDL3: shaders, pipelines, textures, buffers, and pictures read back.
+// SDL was chosen because it opens the window, reads the keyboard and the mouse, and draws with Vulkan, Metal or Direct3D 12 through one C library.
+// Shaders are the SPIR-V files made by tools/shaders.sh. SDL wants the textures of a vertex shader in set 0 and its values in set 1,
+// those of a fragment shader in sets 2 and 3. Everything stays alive until the program ends, except buffers and textures given to `drop`.
+namespace window.gpu
+
+pub const COLORS: u32 = 4
+const DEPTHS: u32 = 60
+const SPIRV: u32 = 2
+const SRC_ALPHA: u32 = 7
+const ONE_MINUS_SRC_ALPHA: u32 = 8
+const ONE: u32 = 2
+const ZERO: u32 = 1
+
+pub struct Broken { what: str }
+
+@derive(Copy, Eq)
+pub enum Blend { Opaque, Translucent, Glowing }
+
+@derive(Copy)
+pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32 }
+
+@derive(Copy)
+pub struct Gpu { device: u64, window: u64, screen: bool, format: u32 }
+
+@derive(Copy)
+pub struct Target { color: u64, depth: u64, width: u32, height: u32 }
+
+fn two(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
+
+fn reals(a: f32, b: f32) -> u64 { two(a.to_bits(), b.to_bits()) }
+
+fn why(doing: str) -> Broken needs { window.sdl.Sdl } {
+    let reason = try { window.sdl.Sdl.error().to_str()? } catch { std.Malformed { .. } => "an unreadable reason" }
+    Broken { what: "SDL can't ${doing}: ${reason}" }
+}
+
+pub fn Gpu.open(width: i32, height: i32, hidden: bool) -> Gpu needs { window.sdl.Sdl } fails { Broken } {
+    if hidden { let _ = window.sdl.Sdl.hint(c"SDL_VIDEO_DRIVER", c"offscreen") }
+    if window.sdl.Sdl.init(32) == 0 { fail why("start") }
+    let opened = window.sdl.Sdl.window(c"Crimson (offline, for developers)", width, height, if hidden { 8 } else { 8224 })
+    if opened == 0 { fail why("open a window") }
+    let device = window.sdl.Sdl.device(SPIRV, 0, 0)
+    if device == 0 { fail why("use the graphics card") }
+    if !hidden && window.sdl.Sdl.claim(device, opened) == 0 { fail why("draw in the window") }
+    Gpu { device: device, window: opened, screen: !hidden, format: COLORS }
+}
+
+pub fn Gpu.size(g: Gpu) -> (u32, u32) needs { window.sdl.Sdl } {
+    let width = [1i32]
+    let height = [1i32]
+    let _ = window.sdl.Sdl.pixels(g.window, mut width, mut height)
+    (std.num.max(width[0], 1).to_u32(), std.num.max(height[0], 1).to_u32())
+}
+
+fn longs(values: [u64]) -> u64 needs { window.sdl.Sdl } {
+    window.sdl.Sdl.copy_longs(window.sdl.Sdl.allocate(values.len() * 8), values, values.len() * 8)
+}
+
+fn words(values: [u32]) -> u64 needs { window.sdl.Sdl } {
+    window.sdl.Sdl.copy_words(window.sdl.Sdl.allocate(values.len() * 4), values, values.len() * 4)
+}
+
+fn Gpu.shader(g: Gpu, path: str, fragment: bool, look: Look) -> u64 needs { window.sdl.Sdl, std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let code = std.sys.Fs.read(path)?
+    let held = window.sdl.Sdl.copy_bytes(window.sdl.Sdl.allocate(code.len()), code, code.len())
+    let samplers = if fragment { look.samplers } else if look.terrain { 1 } else { 0 }
+    let values = if fragment { look.fragment_values } else { look.vertex_values }
+    let info = [code.len(), held, c"main".as_ptr(), two(SPIRV, if fragment { 1 } else { 0 }), two(samplers, 0), two(0, values), 0]
+    let shader = window.sdl.Sdl.shader(g.device, info)
+    window.sdl.Sdl.free(held)
+    if shader == 0 { fail why("read the shader ${path}") }
+    shader
+}
+
+fn blending(blend: Blend, format: u32) -> [u32; 9] {
+    match blend {
+        .Opaque => [format, 0, 0, 0, 0, 0, 0, 0, 0],
+        .Translucent => [format, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, 1, ONE, ONE_MINUS_SRC_ALPHA, 1, 256, 0],
+        .Glowing => [format, SRC_ALPHA, ONE, 1, ONE, ZERO, 1, 256, 0],
+    }
+}
+
+pub fn Gpu.pipeline(g: Gpu, folder: str, vertex: str, fragment: str, look: Look) -> u64
+    needs { window.sdl.Sdl, std.sys.Fs }
+    fails { Broken, std.sys.IoError }
+{
+    let first = g.shader("${folder}/${vertex}.vert.spv", false, look)?
+    let second = g.shader("${folder}/${fragment}.frag.spv", true, look)?
+    let buffers = words([0, if look.terrain { 28 } else { 24 }, 0, 0])
+    let fields = if look.terrain {
+        words([0, 0, 11, 0, 1, 0, 20, 12, 2, 0, 10, 16, 3, 0, 21, 24])
+    } else {
+        words([0, 0, 11, 0, 1, 0, 10, 12, 2, 0, 20, 20])
+    }
+    let colors = words(blending(look.blend, g.format))
+    let tests: u64 = if look.depth { 0x0101_0000 } else { 0 }
+    let info = [
+        first, second, buffers, 1, fields, if look.terrain { 4 } else { 3 }, 0, two(2, 0), 0, two(0, 0x0100), 0, two(0, if look.depth { 7 } else { 0 })
+        0, 0, 0, 0, tests, colors, two(1, DEPTHS), 1, 0,
+    ]
+    let pipeline = window.sdl.Sdl.pipeline(g.device, info)
+    for held in [buffers, fields, colors] { window.sdl.Sdl.free(held) }
+    if pipeline == 0 { fail why("prepare the shaders ${vertex} and ${fragment}") }
+    pipeline
+}
+
+pub fn Gpu.sampler(g: Gpu, linear: bool, repeats: bool) -> u64 needs { window.sdl.Sdl } {
+    let filter: u32 = if linear { 1 } else { 0 }
+    let edge: u32 = if repeats { 0 } else { 2 }
+    window.sdl.Sdl.sampler(g.device, [filter, filter, filter, edge, edge, edge, 0, 0, 0, 0, 1000.0f32.to_bits(), 0, 0])
+}
+
+pub fn Gpu.texture(g: Gpu, width: u32, height: u32, levels: u32) -> u64 needs { window.sdl.Sdl } {
+    window.sdl.Sdl.texture(g.device, [0, COLORS, 1, width, height, 1, levels, 0, 0])
+}
+
+pub fn Gpu.target(g: Gpu, width: u32, height: u32) -> Target needs { window.sdl.Sdl } {
+    let color = window.sdl.Sdl.texture(g.device, [0, COLORS, 3, width, height, 1, 1, 0, 0])
+    Target { color: color, depth: window.sdl.Sdl.texture(g.device, [0, DEPTHS, 4, width, height, 1, 1, 0, 0]), width: width, height: height }
+}
+
+pub fn Gpu.drop_target(g: Gpu, t: Target) needs { window.sdl.Sdl } {
+    window.sdl.Sdl.drop_texture(g.device, t.color)
+    window.sdl.Sdl.drop_texture(g.device, t.depth)
+}
+
+fn Gpu.staged(g: Gpu, values: [u32]) -> u64 needs { window.sdl.Sdl } {
+    let size = values.len() * 4
+    let buffer = window.sdl.Sdl.transfer(g.device, [0, size.to_u32(), 0])
+    let _ = window.sdl.Sdl.copy_words(window.sdl.Sdl.map(g.device, buffer, 0), values, size)
+    window.sdl.Sdl.unmap(g.device, buffer)
+    buffer
+}
+
+pub fn Gpu.paint(g: Gpu, pass: u64, texture: u64, level: u32, width: u32, height: u32, rgba: [u32]) needs { window.sdl.Sdl } {
+    let staged = g.staged(rgba)
+    window.sdl.Sdl.upload_texture(pass, [staged, 0, 0], [texture, two(level, 0), 0, two(0, width), two(height, 1)], 0)
+    window.sdl.Sdl.drop_transfer(g.device, staged)
+}
+
+pub fn Gpu.buffer(g: Gpu, pass: u64, values: [u32], indices: bool) -> u64 needs { window.sdl.Sdl } {
+    let buffer = window.sdl.Sdl.buffer(g.device, [if indices { 2 } else { 1 }, (values.len() * 4).to_u32(), 0])
+    g.refill(pass, buffer, values)
+    buffer
+}
+
+pub fn Gpu.refill(g: Gpu, pass: u64, buffer: u64, values: [u32]) needs { window.sdl.Sdl } {
+    let staged = g.staged(values)
+    window.sdl.Sdl.upload_buffer(pass, [staged, 0], [buffer, two(0, (values.len() * 4).to_u32())], 1)
+    window.sdl.Sdl.drop_transfer(g.device, staged)
+}
+
+pub fn Gpu.drop(g: Gpu, buffer: u64) needs { window.sdl.Sdl } {
+    if buffer != 0 { window.sdl.Sdl.drop_buffer(g.device, buffer) }
+}
+
+pub fn begin(commands: u64, t: Target, color: [f32; 3]) -> u64 needs { window.sdl.Sdl } {
+    let colors = [t.color, 0, reals(color[0], color[1]), reals(color[2], 0.0), 1, 0, 0, 0]
+    window.sdl.Sdl.draw(commands, colors, 1, [t.depth, two(0, 1), two(1, 2), 1])
+}
+
+pub fn Gpu.show(g: Gpu, commands: u64, t: Target) -> bool needs { window.sdl.Sdl } {
+    let texture = [0u64]
+    let width = [0u32]
+    let height = [0u32]
+    if window.sdl.Sdl.screen(commands, g.window, mut texture, mut width, mut height) == 0 || texture[0] == 0 { return false }
+    window.sdl.Sdl.blit(commands, [t.color, 0, 0, two(t.width, t.height), texture[0], 0, 0, two(width[0], height[0]), 2, 0, 0, 0])
+    true
+}
+
+pub fn Gpu.read(g: Gpu, t: Target) -> Vec<u32> needs { window.sdl.Sdl, std.Unsafe } {
+    let count = t.width.to_u64() * t.height.to_u64()
+    let buffer = window.sdl.Sdl.transfer(g.device, [1, (count * 4).to_u32(), 0])
+    let commands = window.sdl.Sdl.commands(g.device)
+    let pass = window.sdl.Sdl.copy(commands)
+    window.sdl.Sdl.download(pass, [t.color, 0, 0, two(0, t.width), two(t.height, 1)], [buffer, 0, 0])
+    window.sdl.Sdl.end_copy(pass)
+    let fence = window.sdl.Sdl.submit_fenced(commands)
+    let _ = window.sdl.Sdl.wait(g.device, 1, [fence], 1)
+    window.sdl.Sdl.drop_fence(g.device, fence)
+    let pixels = std.ffi.Ptr.from_raw<u32>(window.sdl.Sdl.map(g.device, buffer, 0))
+    let out: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count { out.push(pixels.read_at(i)) }
+    window.sdl.Sdl.unmap(g.device, buffer)
+    window.sdl.Sdl.drop_transfer(g.device, buffer)
+    out
+}

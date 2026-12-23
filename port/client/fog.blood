@@ -1,5 +1,7 @@
-// The color and the distances of the fog, and the 16 by 16 texture that turns light levels into colors.
-// Port of FogRenderer and its environments, of LightmapRenderStateExtractor and of what the lightmap shader computes.
+// The color and the distances of the fog, and the values that turn light levels into colors.
+// Port of FogRenderer and its environments and of LightmapRenderStateExtractor.
+// `Lighting.values` is what window/shaders/lights.frag takes: the tint and the strength of light from blocks, the color and the strength of light
+// from the sky, the ambient color, then the gamma.
 // `Lighting.tick` goes with the tick of the camera: it makes light from blocks flicker, at random in the game too.
 // Not ported: rain, the Wither's fog, darkness and blindness, night vision, conduits, spectators and fire resistance.
 namespace minecraft.fog
@@ -86,35 +88,10 @@ pub fn Fog.at(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, ch
     f
 }
 
-fn brightness(level: u64) -> f32 {
-    let l = level.to_f32() / 15.0
-    l / (4.0f32 - 3.0f32 * l)
-}
-
-pub fn Lighting.texture(l: Lighting, mut p: minecraft.environment.Probe, gamma: f32) -> Vec<u32> {
+pub fn Lighting.values(l: Lighting, mut p: minecraft.environment.Probe, gamma: f32) -> [f32; 12] {
     let tint = p.value(minecraft.environment.BLOCK_LIGHT_TINT, 1.0)
-    let sky_color = p.value(minecraft.environment.SKY_LIGHT_COLOR, 1.0)
-    let sky_factor = p.value(minecraft.environment.SKY_LIGHT_FACTOR, 1.0)[0]
+    let sky = p.value(minecraft.environment.SKY_LIGHT_COLOR, 1.0)
+    let factor = p.value(minecraft.environment.SKY_LIGHT_FACTOR, 1.0)[0]
     let ambient = p.value(minecraft.environment.AMBIENT_LIGHT, 1.0)
-    let out: Vec<u32> = []
-    for y in 0..16u64 {
-        for x in 0..16u64 {
-            let level = x.to_f32() / 15.0
-            let block = brightness(x) * (l.flicker + 1.4)
-            let sky = brightness(y) * sky_factor
-            let warm = 0.9f32 * ((2.0f32 * level - 1.0) * (2.0f32 * level - 1.0))
-            let c: [f32; 3] = [0.0; 3]
-            for i in 0..3u64 { c[i] = minecraft.mth.clamp(ambient[i] + sky_color[i] * sky + (tint[i] * (1.0f32 - warm) + warm) * block, 0.0, 1.0) }
-            let most = minecraft.mth.max(minecraft.mth.max(c[0], c[1]), c[2])
-            let texel: u32 = 0xFF00_0000
-            for i in 0..3u64 {
-                let rest = 1.0f32 - most
-                let bright = if most > 0.0 { c[i] * ((1.0f32 - rest * rest * rest * rest) / most) } else { 0.0 }
-                let v = c[i] * (1.0f32 - gamma) + bright * gamma
-                texel = texel | (v * 255.0 + 0.5).to_u32() << (i * 8).to_u32()
-            }
-            out.push(texel)
-        }
-    }
-    out
+    [tint[0], tint[1], tint[2], l.flicker + 1.4, sky[0], sky[1], sky[2], factor, ambient[0], ambient[1], ambient[2], gamma]
 }

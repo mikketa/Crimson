@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Draws the same places with our shaders and with the client's own, and wants the same pixels. It needs a graphics card, so verify.sh doesn't run it.
+# It compares shaders only: sections, matrices and colors come from Crimson both times, and tools/parity.sh of port/ compares those.
+# Arguments: the folder made by build.sh, the assets folder, the data folder, then the client jar. Pictures stay in the `compared` folder.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+[ $# -eq 4 ] || { echo "usage: compare_shaders.sh BUILD ASSETS DATA CLIENT.jar"; exit 1; }
+out="$1/compared"
+mkdir -p "$out/original" "$out/plain"
+python3 "$here/original_shaders.py" "$4" "$out/original"
+python3 "$here/original_shaders.py" "$4" "$out/plain" position_tex
+cp "$1/shaders/lights.vert.spv" "$out/original/"
+cp "$1/shaders/lights.vert.spv" "$out/plain/"
+count=0
+draw() {
+    local originals="$1"
+    shift
+    count=$((count + 1))
+    "$build/crimson-window" offline "$assets" "$data" "$build/shaders" --shot "$out/$count.ours.bmp" "$@" > /dev/null
+    "$build/crimson-window" offline "$assets" "$data" "$out/$originals" --shot "$out/$count.theirs.bmp" "$@" > /dev/null
+    cmp "$out/$count.ours.bmp" "$out/$count.theirs.bmp" || { echo "the shaders differ: $*"; exit 1; }
+}
+build="$1"
+assets="$2"
+data="$3"
+draw original --seed 42 --chunks 4 --at 8.5,90,8.5 --look 30,40 --walk 30
+draw original --seed 42 --chunks 5 --at 8.5,60,8.5 --look 100,-20 --fade 0.6
+draw original --seed 1 --chunks 5 --at 200.5,69,200.5 --look 90,-5 --time 12700
+draw original --seed 1 --chunks 5 --at 200.5,69,200.5 --look -90,-40 --time 18000
+draw plain --seed 1 --chunks 3 --at 200.5,69,200.5 --look 0,-85 --time 6000
+draw original --seed 1 --chunks 4 --dimension nether --at 40.5,36,8.5 --look 220,10 --fade 0.6
+draw original --seed 1 --chunks 4 --dimension end --look 40,-5 --details
+echo "shaders: $count pictures, identical with the client's own shaders"

@@ -1,0 +1,372 @@
+// The game loop: 20 ticks per second, then a frame between two ticks, in the order of Minecraft.runTick.
+// Keys are the game's defaults: W, A, S and D, Space, left Shift, left Control, F3 for the details and F11 for the full screen.
+// Escape gives the mouse back, a click takes it again. Closing the window ends the game.
+// The game starts on the first dry ground around the origin, or where --at says, and the player waits, frozen, until the chunks around it exist. `--shot` is the same loop without a window: it waits for the whole view,
+// walks, then keeps one picture, always the same for the same arguments.
+namespace window.play
+
+const SETTLING: i32 = 40
+const TICKS_PER_FRAME: i32 = 10
+const TRIES: i32 = 80
+const STRIDE: i32 = 6
+const UPLOADS: u64 = 64
+const GAMMA: f32 = 0.5
+
+struct Input { keys: minecraft.player.Keys = minecraft.player.Keys {}, dx: f64 = 0.0, dy: f64 = 0.0, held: bool = false, full: bool = false, details: bool = false, closed: bool = false }
+
+struct Stage {
+    launch: window.launch.Launch
+    settings: minecraft.camera.Settings
+    rules: minecraft.movement.Rules
+    names: Vec<str>
+    world: window.world.World
+    scene: window.scene.Scene
+    camera: minecraft.camera.Camera
+    probe: minecraft.environment.Probe
+    lighting: minecraft.fog.Lighting
+    flicker: minecraft.random.RandomSource
+    player: minecraft.player.Player
+    center: window.builder.Center
+    spawned: bool
+    tries: i32
+    lit: bool
+    clock: i64
+    received: u64
+    expected: Option<u64>
+    frames: u64
+    rate: u64
+    second: i64
+}
+
+fn Input.press(mut i: Input, code: u32, down: bool, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
+    match code {
+        26 => { i.keys.forward = down },
+        22 => { i.keys.backward = down },
+        4 => { i.keys.left = down },
+        7 => { i.keys.right = down },
+        44 => { i.keys.jump = down },
+        225 => { i.keys.sneak = down },
+        224 => { i.keys.sprint = down },
+        41 => { if down { i.release(g) } },
+        60 => { if down { i.details = !i.details } },
+        68 => {
+            if down {
+                i.full = !i.full
+                let _ = window.sdl.Sdl.full_screen(g.window, if i.full { 1 } else { 0 })
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Input.release(mut i: Input, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
+    i.held = false
+    i.keys = minecraft.player.Keys {}
+    let _ = window.sdl.Sdl.grab(g.window, 0)
+}
+
+fn Input.take(mut i: Input, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
+    i.held = true
+    let _ = window.sdl.Sdl.grab(g.window, 1)
+}
+
+fn Input.poll(mut i: Input, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
+    let event: [u32; 32] = [0; 32]
+    while window.sdl.Sdl.poll(mut event) & 1 != 0 {
+        match event[0] {
+            256 => { i.closed = true },
+            768 | 769 => { if event[9] >> 8 & 255 == 0 { i.press(event[6], event[0] == 768, g) } },
+            1024 => {
+                if i.held {
+                    i.dx += std.f32.from_bits(event[9]).to_f64()
+                    i.dy += std.f32.from_bits(event[10]).to_f64()
+                }
+            },
+            1025 => { if !i.held { i.take(g) } },
+            527 => i.release(g),
+            _ => {},
+        }
+    }
+}
+
+fn Stage.receive(mut s: Stage, news: std.sync.Channel<window.builder.News>, pass: u64, now: i64) needs { window.sdl.Sdl } {
+    for _ in 0..UPLOADS {
+        match news.try_recv() {
+            .Ok(.Ground { x, z, column }) => {
+                if !window.builder.far(s.center, x, z, s.settings.chunks + window.builder.KEPT) { s.world.put(x, z, move column) }
+            },
+            .Ok(.Built { at, section }) => {
+                s.received += 1
+                s.scene.put(pass, at, .Some(move section), now)
+            },
+            .Ok(.Empty { at }) => {
+                s.received += 1
+                s.scene.put(pass, at, .None, now)
+            },
+            .Ok(.Rested { jobs }) => { s.expected = .Some(jobs) },
+            .Err(_) => break,
+        }
+    }
+}
+
+fn Stage.go(mut s: Stage, to: window.builder.Center, y: i32, centers: std.sync.Channel<window.builder.Center>) needs { window.sdl.Sdl } {
+    if to.x == s.center.x && to.z == s.center.z { return }
+    s.center = to
+    s.expected = .None
+    s.world.follow(to, s.settings.chunks + window.builder.KEPT)
+    let _ = centers.send(to)
+    s.scene.follow(minecraft.sections.place(to.x, y >> 4, to.z))
+}
+
+fn ring(i: i32) -> window.builder.Center {
+    let far: i32 = 1
+    let first: i32 = 1
+    while i >= first + far * 8 {
+        first += far * 8
+        far += 1
+    }
+    let along = (i - first) % (far * 2) - far
+    match (i - first) / (far * 2) {
+        0 => window.builder.Center { x: along, z: -far },
+        1 => window.builder.Center { x: far, z: along },
+        2 => window.builder.Center { x: -along, z: far },
+        _ => window.builder.Center { x: -far, z: -along },
+    }
+}
+
+fn Stage.spawn(mut s: Stage, centers: std.sync.Channel<window.builder.Center>) needs { window.sdl.Sdl } {
+    if s.spawned || !s.world.is_ready(s.center.x, s.center.z) { return }
+    let x = s.center.x * 16 + 8
+    let z = s.center.z * 16 + 8
+    let found = s.world.floor(s.rules.states, x, z, s.launch.dimension == "minecraft:the_nether")
+    if s.launch.at is .None && found is .None && s.tries < TRIES {
+        s.tries += 1
+        let next = ring(s.tries)
+        s.go(window.builder.Center { x: next.x * STRIDE, z: next.z * STRIDE }, 0, centers)
+        return
+    }
+    s.spawned = true
+    let at = s.launch.at ?? minecraft.phys.Vec3 { x: x.to_f64() + 0.5, y: (found ?? 64).to_f64(), z: z.to_f64() + 0.5 }
+    s.player = minecraft.player.Player.new(at)
+    s.player.yaw = s.launch.yaw
+    s.player.pitch = s.launch.pitch
+    s.player.may_fly = s.launch.fly
+}
+
+fn Stage.tick(mut s: Stage, keys: minecraft.player.Keys, centers: std.sync.Channel<window.builder.Center>) needs { window.sdl.Sdl } {
+    s.lighting.tick(mut s.flicker)
+    s.camera.tick(s.player)
+    let weights = minecraft.environment.weigh(s.camera.at) { x, y, z => s.world.biome(x, y, z) }
+    s.probe.tick(move weights)
+    s.player.tick(s.world, s.rules, keys)
+    s.clock += 1
+    s.probe.ticks = s.clock
+    s.lit = false
+    let block = s.player.at.block()
+    s.go(window.builder.Center { x: block.x >> 4, z: block.z >> 4 }, block.y, centers)
+}
+
+fn facing(yaw: f32) -> str {
+    match minecraft.mth.floor(yaw.to_f64() / 90.0 + 0.5) & 3 {
+        0 => "south (Towards positive Z)",
+        1 => "west (Towards negative X)",
+        2 => "north (Towards negative Z)",
+        _ => "east (Towards positive X)",
+    }
+}
+
+fn wrapped(angle: f32) -> f64 {
+    let a = angle % 360.0
+    (if a >= 180.0 { a - 360.0 } else if a < -180.0 { a + 360.0 } else { a }).to_f64()
+}
+
+fn Stage.details(s: Stage) -> Vec<str> {
+    let at = s.player.at
+    let b = at.block()
+    let biome = s.world.biome(b.x >> 2, b.y >> 2, b.z >> 2)
+    [
+        "Crimson, offline mode for developers", "${s.rate} fps, ${s.scene.drawn} sections", ""
+        "XYZ: ${window.text.fixed(at.x, 3)} / ${window.text.fixed(at.y, 5)} / ${window.text.fixed(at.z, 3)}"
+        "Block: ${b.x} ${b.y} ${b.z}"
+        "Chunk: ${b.x >> 4} ${b.y >> 4} ${b.z >> 4}"
+        "Facing: ${facing(s.player.yaw)} (${window.text.fixed(wrapped(s.player.yaw), 1)} / ${window.text.fixed(wrapped(s.player.pitch), 1)})"
+        "Biome: ${s.names[biome]}",
+    ]
+}
+
+fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool) needs { window.sdl.Sdl } {
+    s.camera.update(s.world, s.rules, s.player, s.settings, partial, s.scene.target.width, s.scene.target.height)
+    let lights: Option<[f32; 12]> = if s.lit { .None } else { .Some(s.lighting.values(mut s.probe, GAMMA)) }
+    s.lit = true
+    let vision = minecraft.fog.water_vision(s.player)
+    let fog = minecraft.fog.Fog.at(s.camera, mut s.probe, s.settings.chunks, s.world.low, vision, partial)
+    let sky: Vec<minecraft.sky.Draw> = []
+    if s.camera.medium is .Air | .Water { sky = minecraft.sky.draws(s.probe.environment.skybox, s.camera.view, mut s.probe, s.player, partial) }
+    let f = window.scene.Frame {
+        projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
+        at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, now: now, settled: settled
+        lines: if details { s.details() } else { [] }
+    }
+    s.scene.draw(commands, pass, f)
+}
+
+fn Stage.live(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>)
+    needs { std.sys.Clock, window.sdl.Sdl }
+{
+    let g = s.scene.gpu
+    let input = Input { details: s.launch.details }
+    input.take(g)
+    let timer = minecraft.camera.Timer.new((std.sys.Clock.now() / 1_000_000).to_i64())
+    while !input.closed {
+        input.poll(g)
+        let now = (std.sys.Clock.now() / 1_000_000).to_i64()
+        let ticks = timer.advance(now)
+        let (width, height) = g.size()
+        s.scene.resize(width, height)
+        let commands = window.sdl.Sdl.commands(g.device)
+        let pass = window.sdl.Sdl.copy(commands)
+        s.receive(news, pass, now)
+        s.spawn(centers)
+        if s.spawned {
+            for _ in 0..std.num.min(ticks, TICKS_PER_FRAME) {
+                if s.world.is_ready(s.center.x, s.center.z) { s.tick(input.keys, centers) }
+            }
+            minecraft.camera.look(mut s.player, s.settings.sensitivity, input.dx, input.dy)
+        }
+        input.dx = 0.0
+        input.dy = 0.0
+        s.frames += 1
+        if now - s.second >= 1000 {
+            s.rate = s.frames
+            s.frames = 0
+            s.second = now
+        }
+        s.draw(commands, pass, timer.partial, now, .None, input.details)
+        let visible = g.show(commands, s.scene.target)
+        let _ = window.sdl.Sdl.submit(commands)
+        if !visible { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+}
+
+fn Stage.step(mut s: Stage, news: std.sync.Channel<window.builder.News>) needs { std.sys.Clock, window.sdl.Sdl } {
+    let commands = window.sdl.Sdl.commands(s.scene.gpu.device)
+    let pass = window.sdl.Sdl.copy(commands)
+    s.receive(news, pass, 0)
+    window.sdl.Sdl.end_copy(pass)
+    let _ = window.sdl.Sdl.submit(commands)
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+fn Stage.fill(mut s: Stage, news: std.sync.Channel<window.builder.News>) needs { std.sys.Clock, window.sdl.Sdl } {
+    while s.expected != .Some(s.received) { s.step(news) }
+}
+
+fn Stage.shoot(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers: std.sync.Channel<window.builder.Center>) -> Vec<u32>
+    needs { std.sys.Clock, window.sdl.Sdl, std.Unsafe }
+{
+    let g = s.scene.gpu
+    s.scene.resize(s.launch.width.to_u32(), s.launch.height.to_u32())
+    while !s.spawned {
+        s.step(news)
+        s.spawn(centers)
+    }
+    for t in 0..SETTLING + s.launch.walk {
+        s.fill(news)
+        s.tick(minecraft.player.Keys { forward: t >= SETTLING }, centers)
+        s.camera.update(s.world, s.rules, s.player, s.settings, 1.0, s.scene.target.width, s.scene.target.height)
+    }
+    s.fill(news)
+    let commands = window.sdl.Sdl.commands(g.device)
+    let pass = window.sdl.Sdl.copy(commands)
+    s.draw(commands, pass, 0.5, 0, .Some(s.launch.fade), s.launch.details)
+    let _ = window.sdl.Sdl.submit(commands)
+    g.read(s.scene.target)
+}
+
+fn has_sky(id: str) -> bool { id != "minecraft:the_nether" }
+
+fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
+    needs { window.sdl.Sdl, std.sys.Fs }
+    fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let states = minecraft.block.States.new()
+    let camera = minecraft.camera.Camera.new(states)
+    let rules = minecraft.movement.Rules.new(l.data, move states)?
+    rules.fast_lava = d.id == "minecraft:the_nether"
+    let at = l.at ?? minecraft.phys.ZERO
+    let block = at.block()
+    let center = window.builder.Center { x: block.x >> 4, z: block.z >> 4 }
+    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, l.chunks, d.min_y, d.height)?
+    scene.follow(minecraft.sections.place(center.x, block.y >> 4, center.z))
+    let environment = minecraft.environment.Environment.load(l.data, d.id, names)?
+    let clock = l.time
+    let settings = minecraft.camera.Settings { chunks: l.chunks }
+    let s = Stage {
+        launch: move l, settings: settings, rules: move rules, names: move names, world: window.world.World.new(d.min_y), scene: move scene, camera: camera
+        probe: minecraft.environment.Probe.new(move environment), lighting: minecraft.fog.Lighting {}, flicker: minecraft.random.RandomSource.legacy(0)
+        player: minecraft.player.Player.new(at), center: center, spawned: false, tries: 0, lit: false, clock: clock, received: 0, expected: .None, frames: 0, rate: 0, second: 0
+    }
+    s.probe.ticks = clock
+    s
+}
+
+fn picture(pixels: Vec<u32>, width: u64, height: u64) -> std.bytes.Bytes {
+    let row = (width * 3 + 3) / 4 * 4
+    let b = std.bytes.Bytes.new()
+    b.push_str("BM")
+    let size = (row * height).to_u32()
+    for v in [54 + size, 0, 54, 40, width.to_u32(), height.to_u32(), 24 * 65536 + 1, 0, size, 0, 0, 0, 0] { b.push_u32_le(v) }
+    for y in 0..height {
+        for x in 0..width {
+            let p = pixels[x + (height - 1 - y) * width]
+            for shift in [16u32, 8, 0] { b.push_byte((p >> shift & 255).to_u8()) }
+        }
+        for _ in width * 3..row { b.push_byte(0) }
+    }
+    b
+}
+
+pub fn run(move l: window.launch.Launch)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, window.sdl.Sdl, std.Unsafe }
+    fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let d = minecraft.dimension.Dimension.read(l.data, l.preset, l.dimension)?
+    let terrain = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
+    let names: Vec<str> = []
+    for biome in terrain.biomes.list { names.push(biome.name.clone()) }
+    let mesher = minecraft.mesh.Mesher.load(l.assets, l.data, minecraft.block.States.new(), names)?
+    let g = window.gpu.Gpu.open(l.width, l.height, l.shot.is_some())?
+    let seed = l.seed
+    let radius = l.chunks
+    let sky = has_sky(l.dimension)
+    let output = l.shot.clone()
+    let width = l.width.to_u64()
+    let height = l.height.to_u64()
+    let s = Stage.new(move l, g, mesher, move names, d)?
+    let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(1)
+    let centers: std.sync.Channel<window.builder.Center> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<window.builder.News> = std.sync.Channel.new(256)
+    let jobs: std.sync.Channel<window.builder.Job> = std.sync.Channel.new(8)
+    let pixels: Vec<u32> = []
+    scope {
+        let _ = terrains.send(move terrain)
+        let _ = centers.send(s.center)
+        let making = fork { window.builder.generate(terrains, centers, news, jobs, seed, radius, sky, !sky) }
+        let first = fork { window.builder.mesh(mesher, jobs, news) }
+        let second = fork { window.builder.mesh(mesher, jobs, news) }
+        if output.is_some() { pixels = s.shoot(news, centers) } else { s.live(news, centers) }
+        std.sync.Channel.close(centers)
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(news)
+        making.join_ok()
+        first.join_ok()
+        second.join_ok()
+    }
+    std.sync.Channel.release(move terrains)
+    std.sync.Channel.release(move centers)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move jobs)
+    if output is .Some(path) { std.sys.Fs.write_atomic(path, picture(pixels, width, height))? }
+    let _ = window.sdl.Sdl.idle(g.device)
+    window.sdl.Sdl.quit()
+}

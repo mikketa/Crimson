@@ -1,0 +1,71 @@
+// The text of the F3 screen, drawn with the letters of the player's copy, on the same boxes and with the same colors as the game.
+// Only the letters of ascii.png are known. A few of the game's lines are shown, with its wording.
+namespace window.text
+
+const INK: u32 = 0xFFE0E0E0
+const BOX: u32 = 0x90505050
+const CELL: u64 = 8
+
+pub struct Font { texture: u64, widths: Vec<u32> }
+
+pub fn Font.read(i: minecraft.png.Image) -> Font {
+    let widths: Vec<u32> = []
+    for letter in 0..256u64 {
+        let width: u32 = 0
+        for x in 0..CELL {
+            for y in 0..CELL {
+                if i.at(letter % 16 * CELL + x, letter / 16 * CELL + y) >> 24 != 0 { width = x.to_u32() + 1 }
+            }
+        }
+        widths.push(if letter == 32 { 4 } else { width + 1 })
+    }
+    Font { texture: 0, widths: move widths }
+}
+
+fn quad(mut out: Vec<u32>, x: f32, y: f32, width: f32, height: f32, u: f32, v: f32, size: f32, color: u32) {
+    let rgba = color & 0xFF00FF00 | (color & 255) << 16 | color >> 16 & 255
+    for (right, down) in [(0.0f32, 0.0f32), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+        for f in [x + right * width, y + down * height, 0.0, u + right * size, v + down * size] { out.push(f.to_bits()) }
+        out.push(rgba)
+    }
+}
+
+pub fn Font.boxes(f: Font, lines: Vec<str>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..lines.len() {
+        if lines[i].is_empty() { continue }
+        let width: u32 = 0
+        for letter in std.bytes.of_str(lines[i]) { width += f.widths[letter.to_u64()] }
+        quad(mut out, 1.0, i.to_f32() * 9.0 + 1.0, width.to_f32() + 1.0, 9.0, 0.0, 0.0, 0.0, BOX)
+    }
+    out
+}
+
+pub fn Font.letters(f: Font, lines: Vec<str>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..lines.len() {
+        let x: u32 = 2
+        for letter in std.bytes.of_str(lines[i]) {
+            let at = letter.to_u64()
+            if letter != 32 { quad(mut out, x.to_f32(), i.to_f32() * 9.0 + 2.0, 8.0, 8.0, (at % 16).to_f32() / 16.0, (at / 16).to_f32() / 16.0, 0.0625, INK) }
+            x += f.widths[at]
+        }
+    }
+    out
+}
+
+pub fn scale(width: u32, height: u32) -> u32 {
+    let out: u32 = 1
+    while out < width && out < height && width / (out + 1) >= 320 && height / (out + 1) >= 240 { out += 1 }
+    out
+}
+
+pub fn fixed(v: f64, digits: u32) -> str {
+    let unit: i64 = 1
+    for _ in 0..digits { unit = unit * 10 }
+    let whole = (v.abs() * unit.to_f64() + 0.5).floor().to_i64()
+    let rest = "${whole % unit}"
+    while rest.len() < digits.to_u64() { rest = "0${rest}" }
+    let sign = if v < 0.0 && whole != 0 { "-" } else { "" }
+    "${sign}${whole / unit}.${rest}"
+}

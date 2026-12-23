@@ -1,0 +1,56 @@
+// The functions of SDL3 that the window uses, straight from its C headers. Structures are passed as arrays of 32 or 64-bit words.
+namespace window.sdl
+
+pub extern service Sdl {
+    fn init(flags: u32) -> u8 = "SDL_Init";
+    fn quit() = "SDL_Quit";
+    fn hint(name: std.ffi.CStr, value: std.ffi.CStr) -> u8 = "SDL_SetHint";
+    fn error() -> std.ffi.CStr = "SDL_GetError";
+    fn allocate(size: u64) -> u64 = "SDL_malloc";
+    fn free(at: u64) = "SDL_free";
+    fn copy_words(to: u64, @ptr from: [u32], size: u64) -> u64 = "SDL_memcpy";
+    fn copy_longs(to: u64, @ptr from: [u64], size: u64) -> u64 = "SDL_memcpy";
+    fn copy_bytes(to: u64, @ptr from: [u8], size: u64) -> u64 = "SDL_memcpy";
+    fn window(title: std.ffi.CStr, width: i32, height: i32, flags: u64) -> u64 = "SDL_CreateWindow";
+    fn pixels(window: u64, @ptr mut width: [i32], @ptr mut height: [i32]) -> u8 = "SDL_GetWindowSizeInPixels";
+    fn full_screen(window: u64, on: u8) -> u8 = "SDL_SetWindowFullscreen";
+    fn grab(window: u64, on: u8) -> u8 = "SDL_SetWindowRelativeMouseMode";
+    fn poll(@ptr mut event: [u32]) -> u8 = "SDL_PollEvent";
+    fn device(formats: u32, debug: u8, name: u64) -> u64 = "SDL_CreateGPUDevice";
+    fn claim(device: u64, window: u64) -> u8 = "SDL_ClaimWindowForGPUDevice";
+    fn screen_format(device: u64, window: u64) -> u32 = "SDL_GetGPUSwapchainTextureFormat";
+    fn idle(device: u64) -> u8 = "SDL_WaitForGPUIdle";
+    fn shader(device: u64, @ptr info: [u64]) -> u64 = "SDL_CreateGPUShader";
+    fn pipeline(device: u64, @ptr info: [u64]) -> u64 = "SDL_CreateGPUGraphicsPipeline";
+    fn sampler(device: u64, @ptr info: [u32]) -> u64 = "SDL_CreateGPUSampler";
+    fn texture(device: u64, @ptr info: [u32]) -> u64 = "SDL_CreateGPUTexture";
+    fn buffer(device: u64, @ptr info: [u32]) -> u64 = "SDL_CreateGPUBuffer";
+    fn transfer(device: u64, @ptr info: [u32]) -> u64 = "SDL_CreateGPUTransferBuffer";
+    fn drop_texture(device: u64, texture: u64) = "SDL_ReleaseGPUTexture";
+    fn drop_buffer(device: u64, buffer: u64) = "SDL_ReleaseGPUBuffer";
+    fn drop_transfer(device: u64, buffer: u64) = "SDL_ReleaseGPUTransferBuffer";
+    fn map(device: u64, buffer: u64, cycle: u8) -> u64 = "SDL_MapGPUTransferBuffer";
+    fn unmap(device: u64, buffer: u64) = "SDL_UnmapGPUTransferBuffer";
+    fn commands(device: u64) -> u64 = "SDL_AcquireGPUCommandBuffer";
+    fn screen(commands: u64, window: u64, @ptr mut texture: [u64], @ptr mut width: [u32], @ptr mut height: [u32]) -> u8 = "SDL_WaitAndAcquireGPUSwapchainTexture";
+    fn submit(commands: u64) -> u8 = "SDL_SubmitGPUCommandBuffer";
+    fn submit_fenced(commands: u64) -> u64 = "SDL_SubmitGPUCommandBufferAndAcquireFence";
+    fn wait(device: u64, all: u8, @ptr fences: [u64], count: u32) -> u8 = "SDL_WaitForGPUFences";
+    fn drop_fence(device: u64, fence: u64) = "SDL_ReleaseGPUFence";
+    fn copy(commands: u64) -> u64 = "SDL_BeginGPUCopyPass";
+    fn upload_buffer(pass: u64, @ptr from: [u64], @ptr to: [u64], cycle: u8) = "SDL_UploadToGPUBuffer";
+    fn upload_texture(pass: u64, @ptr from: [u64], @ptr to: [u64], cycle: u8) = "SDL_UploadToGPUTexture";
+    fn download(pass: u64, @ptr from: [u64], @ptr to: [u64]) = "SDL_DownloadFromGPUTexture";
+    fn end_copy(pass: u64) = "SDL_EndGPUCopyPass";
+    fn draw(commands: u64, @ptr targets: [u64], count: u32, @ptr depth: [u64]) -> u64 = "SDL_BeginGPURenderPass";
+    fn end_draw(pass: u64) = "SDL_EndGPURenderPass";
+    fn use_pipeline(pass: u64, pipeline: u64) = "SDL_BindGPUGraphicsPipeline";
+    fn use_vertices(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUVertexBuffers";
+    fn use_indices(pass: u64, @ptr binding: [u64], size: u32) = "SDL_BindGPUIndexBuffer";
+    fn vertex_texture(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUVertexSamplers";
+    fn fragment_texture(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUFragmentSamplers";
+    fn vertex_values(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUVertexUniformData";
+    fn fragment_values(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUFragmentUniformData";
+    fn triangles(pass: u64, indices: u32, instances: u32, first: u32, vertex: i32, instance: u32) = "SDL_DrawGPUIndexedPrimitives";
+    fn blit(commands: u64, @ptr info: [u64]) = "SDL_BlitGPUTexture";
+}
