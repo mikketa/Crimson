@@ -25,17 +25,17 @@ pub fn Climates.load(root: str, biomes: Vec<minecraft.biome.Biome>) -> Climates
     }
 }
 
-struct Spot { x: f64, y: f64, z: f64, yaw: f32 }
+pub struct Spot { x: f64, y: f64, z: f64, yaw: f32 }
 
-fn Spot.block(s: Spot) -> minecraft.pos.Pos { minecraft.pos.at(minecraft.mth.floor(s.x), minecraft.mth.floor(s.y), minecraft.mth.floor(s.z)) }
+pub fn Spot.block(s: Spot) -> minecraft.pos.Pos { minecraft.pos.at(minecraft.mth.floor(s.x), minecraft.mth.floor(s.y), minecraft.mth.floor(s.z)) }
 
-fn pick(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, field: str, choices: str) {
+pub fn pick(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, field: str, choices: str) {
     let names = choices.split(" ")
     let i = l.random.next_int_bounded(names.len().to_i32()).to_u64()
     m.body.put(field, minecraft.nbt.Tag.text("minecraft:${names[i]}"))
 }
 
-fn dress(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, kind: str, at: Spot, hut: bool) {
+pub fn dress(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, kind: str, at: Spot, hut: bool) {
     if kind == "cat" { pick(mut l, mut m, "variant", if hut { HUT_COATS } else { COATS }) } else {
         let biome = l.biome(at.block())
         pick(mut l, mut m, "variant", if l.climates.cold[biome] { "cold" } else if l.climates.warm[biome] { "warm" } else { "temperate" })
@@ -43,7 +43,7 @@ fn dress(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, kind: str,
     for v in VOICES { if v.0 == kind { pick(mut l, mut m, "sound_variant", v.1) } }
 }
 
-fn wool(mut l: minecraft.level.Level, at: Spot) -> i8 {
+pub fn wool(mut l: minecraft.level.Level, at: Spot) -> i8 {
     let biome = l.biome(at.block())
     let colors = WOOLS[if l.climates.warm[biome] { 1 } else if l.climates.cold[biome] { 2 } else { 0 }]
     let roll = l.random.next_int_bounded(100)
@@ -52,12 +52,15 @@ fn wool(mut l: minecraft.level.Level, at: Spot) -> i8 {
     if l.random.next_int_bounded(500) == 499 { PINK } else { colors[4] }
 }
 
-fn saddle(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
-    let color = l.random.next_int_bounded(7)
-    let marking = l.random.next_int_bounded(5)
-    m.body.put("Variant", .Int(color | (marking << 8)))
+pub fn vigor(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
     let health = 15.0f32 + l.random.next_int_bounded(8).to_f32()
     m.set_base("max_health", (health + l.random.next_int_bounded(9).to_f32()).to_f64())
+}
+
+pub fn saddle(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, color: i32) {
+    let marking = l.random.next_int_bounded(5)
+    m.body.put("Variant", .Int(color | (marking << 8)))
+    vigor(mut l, mut m)
     let speed = 0.45f32.to_f64()
     for _ in 0..3u64 { speed += l.random.next_double() * 0.3 }
     m.set_base("movement_speed", speed * 0.25)
@@ -66,7 +69,7 @@ fn saddle(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
     m.set_base("jump_strength", jump)
 }
 
-fn try_enchanting(mut l: minecraft.level.Level, m: minecraft.mob_save.Mob) {
+pub fn try_enchanting(mut l: minecraft.level.Level, m: minecraft.mob_save.Mob) {
     for slot in ["mainhand", "head", "chest", "legs", "feet"] { if m.item(slot) != "" { let _ = l.random.next_float() } }
 }
 
@@ -84,7 +87,7 @@ fn settle_brute(l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spo
     m.equip("mainhand", "golden_axe")
 }
 
-fn mount(mut l: minecraft.level.Level, rider: minecraft.mob_save.Mob, move vehicle: minecraft.mob_save.Mob, at: Spot) {
+pub fn mount(mut l: minecraft.level.Level, rider: minecraft.mob_save.Mob, move vehicle: minecraft.mob_save.Mob, at: Spot) {
     let c = move vehicle.body
     c.put("Passengers", .List([.Compound(rider.body.clone())]))
     l.add_entity(at.block(), move c)
@@ -143,7 +146,10 @@ fn finalize(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spo
     match kind {
         "pig" | "cow" | "chicken" => dress(mut l, mut m, kind, at, false),
         "sheep" => m.body.put("Color", .Byte(wool(mut l, at))),
-        "horse" => saddle(mut l, mut m),
+        "horse" => {
+            let color = l.random.next_int_bounded(7)
+            saddle(mut l, mut m, color)
+        },
         "piglin" => arm_piglin(mut l, mut m),
         "piglin_brute" => settle_brute(l, mut m, at),
         "witch" | "evoker" | "vindicator" => m.flag("CanJoinRaid", true),

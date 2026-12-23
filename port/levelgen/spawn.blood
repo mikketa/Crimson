@@ -1,0 +1,471 @@
+// Port of the "spawn" step: NoiseBasedChunkGenerator.spawnOriginalMobs, NaturalSpawner.spawnMobsForChunkGeneration, SpawnPlacements, the spawn rules
+// of each animal and its finalizeSpawn. Groups come from the biome at the top of the chunk's corner. The animals go to the entities of the chunk.
+// The caller gives the light: a chunk gets its animals right after it was lit, before the light of later neighbors reaches it.
+// The world is new and its difficulty normal, as in minecraft.structure_mobs; minecraft.mob_save says which values no seed controls.
+// Animals never see each other here, as in the game, so a group can overlap. The world border and the spawn_mobs rule aren't ported.
+namespace minecraft.spawn
+
+const NEVER: str = "bedrock glass tinted_glass *_stained_glass moving_piston barrier chorus_flower scaffolding *_trapdoor *copper_grate magma_block"
+const ALWAYS: str = "soul_sand carved_pumpkin jack_o_lantern redstone_lamp mud"
+const SLIPPERY: str = "ice frosted_ice"
+const BLOCKED: str = """
+    *_bed *cauldron *_skull *_head *anvil azalea flowering_azalea bamboo bell brewing_stand cactus *cake *campfire iron_chain *copper_chain *chest
+    chorus_plant cocoa composter conduit *copper_golem_statue *_fence *_pane *_bars decorated_pot dragon_egg dried_ghast enchanting_table end_portal_frame
+    farmland flower_pot potted_* grindstone heavy_core hopper *lantern lectern mud dirt_path respawn_anchor *_rod *sculk_sensor sea_pickle *_shelf
+    *_slab sniffer_egg soul_sand *_stairs stonecutter *_wall *_wall_hanging_sign lava pointed_dripstone sulfur_spike *piston piston_head shelf_mushroom
+    """
+const OPENED: str = "*_door *_trapdoor *_fence_gate"
+const POWERED: str = """
+    *_pressure_plate *_button daylight_detector detector_rail repeater comparator jukebox lectern lever *lightning_rod observer redstone_block
+    redstone_torch redstone_wall_torch redstone_wire *sculk_sensor target trapped_chest tripwire_hook
+    """
+const DEADLY: str = "fire soul_fire magma_block lava lava_cauldron wither_rose cactus"
+const PACKS: [(str, str); 9] = [
+    ("minecraft:snowy_taiga", "ashen"), ("minecraft:old_growth_pine_taiga", "black"), ("minecraft:old_growth_spruce_taiga", "chestnut")
+    ("#minecraft:is_jungle", "rusty"), ("minecraft:grove", "snowy"), ("#minecraft:is_savanna", "spotted"), ("#minecraft:is_badlands", "striped")
+    ("minecraft:forest", "woods"), ("", "pale"),
+]
+const GENES: [str; 16] = [
+    "lazy", "worried", "playful", "weak", "aggressive", "weak", "weak", "weak", "weak", "brown", "brown", "normal", "normal", "normal", "normal", "normal",
+]
+const GRASS: str = "animals_spawnable_on"
+const HOLDS: u8 = 1
+const HOLDS_BIRD: u8 = 2
+const HOLDS_BEAR: u8 = 4
+const WALKED: u8 = 8
+const EMPTY: u8 = 16
+const EMPTY_FOX: u8 = 32
+const EMPTY_BEAR: u8 = 64
+
+@derive(Copy, Eq)
+enum Place { Ground, Lava, Anywhere }
+
+struct Species {
+    name: str, width: f32, height: f32, soil: str = GRASS, place: Place = Place.Ground, holds: u8 = HOLDS, empty: u8 = EMPTY
+    over_leaves: bool = false, young: f32 = 0.05
+}
+
+const SPECIES: [Species; 20] = [
+    Species { name: "armadillo", width: 0.7, height: 0.65, soil: "armadillo_spawnable_on" }
+    Species { name: "camel", width: 1.7, height: 2.375, soil: "camels_spawnable_on", young: 0.2 }
+    Species { name: "chicken", width: 0.4, height: 0.7 }
+    Species { name: "cow", width: 0.9, height: 1.4 }
+    Species { name: "donkey", width: 1.3964844, height: 1.5, young: 0.2 }
+    Species { name: "fox", width: 0.6, height: 0.7, soil: "foxes_spawnable_on", place: Place.Anywhere, empty: EMPTY_FOX, young: -1.0 }
+    Species { name: "frog", width: 0.5, height: 0.5, soil: "frogs_spawnable_on" }
+    Species { name: "goat", width: 0.9, height: 1.3, soil: "goats_spawnable_on" }
+    Species { name: "horse", width: 1.3964844, height: 1.6 }
+    Species { name: "llama", width: 0.9, height: 1.87 }
+    Species { name: "mooshroom", width: 0.9, height: 1.4, soil: "mooshrooms_spawnable_on" }
+    Species { name: "panda", width: 1.3, height: 1.25, place: Place.Anywhere, young: 0.2 }
+    Species { name: "parrot", width: 0.5, height: 0.9, soil: "parrots_spawnable_on", holds: HOLDS_BIRD, over_leaves: true, young: -1.0 }
+    Species { name: "pig", width: 0.9, height: 0.9 }
+    Species { name: "polar_bear", width: 1.4, height: 1.4, holds: HOLDS_BEAR, empty: EMPTY_BEAR, young: 1.0 }
+    Species { name: "rabbit", width: 0.49, height: 0.6, soil: "rabbits_spawnable_on", young: 1.0 }
+    Species { name: "sheep", width: 0.9, height: 1.3 }
+    Species { name: "strider", width: 0.9, height: 1.7, soil: "", place: Place.Lava, young: -1.0 }
+    Species { name: "turtle", width: 1.2, height: 0.4, soil: "sand" }
+    Species { name: "wolf", width: 0.6, height: 0.85, soil: "wolves_spawnable_on", young: -1.0 },
+]
+
+pub struct Herd { species: u64, count: minecraft.provider.IntProvider, weight: i32 }
+
+@derive(Copy)
+pub struct Group { size: i32 = 0, coat: i32 = -1 }
+
+pub struct Spawner {
+    herds: Vec<Vec<Herd>>
+    chances: Vec<f32>
+    soils: Vec<u64>
+    bear_ice: u64
+    facts: Vec<u8>
+    shapes: minecraft.shapes.Shapes
+    grass: u64
+    frozen: Vec<bool>
+    snowy: Vec<bool>
+    sandy: Vec<bool>
+    cold: Vec<bool>
+    warm: Vec<bool>
+    packs: Vec<Vec<bool>>
+}
+
+impl minecraft.collision.Level for minecraft.level.Level {
+    fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State { s.get(minecraft.pos.at(pos.x, pos.y, pos.z)) }
+    fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.slot(x >> 4, z >> 4) != minecraft.level.UNLOADED }
+    fn min_y(s: Self) -> i32 { s.terrain.generator.world_min_y }
+}
+
+fn listed(name: str, words: str) -> bool {
+    for line in words.lines() {
+        for word in line.trim().split(" ") {
+            if word.is_empty() { continue }
+            if word.starts_with("*") { if name.ends_with(word[1..word.len()]) { return true } } else if word.ends_with("*") {
+                if name.starts_with(word[0..word.len() - 1]) { return true }
+            } else if word == name { return true }
+        }
+    }
+    false
+}
+
+pub fn facts(s: minecraft.block.States, rails: minecraft.block_tags.BlockSet) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for block in s.blocks {
+        let name = block.name[10..block.name.len()].clone()
+        let never = listed(name, NEVER)
+        let always = listed(name, ALWAYS)
+        let slippery = listed(name, SLIPPERY)
+        let leaves = name.ends_with("_leaves")
+        let opened = listed(name, OPENED)
+        let blocked = listed(name, BLOCKED)
+        let powered = listed(name, POWERED)
+        let deadly = listed(name, DEADLY)
+        for id in block.first..block.first + s.kinds[block.kind].traits.len() {
+            let state = s.at(id)
+            let full = s.full_collision(state)
+            let usual = always || !never && !slippery && !leaves && s.sturdy(state, .Up, .Full) && s.light(state) < 14
+            let f: u8 = 0
+            if usual { f |= HOLDS | HOLDS_BIRD | HOLDS_BEAR }
+            if leaves { f |= HOLDS_BIRD }
+            if slippery { f |= HOLDS_BEAR }
+            let walked = match name {
+                "powder_snow" => true,
+                "snow" => minecraft.survival.number_in(s, state, "layers") < 5,
+                _ => if opened { minecraft.survival.holds(s, state, "open", "true") } else { !blocked && !full },
+            }
+            if walked { f |= WALKED }
+            let lit = name.ends_with("campfire") && minecraft.survival.holds(s, state, "lit", "true")
+            if !full && !powered && s.fluid(state).kind == .Empty && !rails.contains(state) && !deadly && !lit {
+                if name != "powder_snow" { f |= EMPTY_FOX }
+                if name != "sweet_berry_bush" { f |= EMPTY_BEAR }
+                if name != "powder_snow" && name != "sweet_berry_bush" { f |= EMPTY }
+            }
+            out.push(f)
+        }
+    }
+    out
+}
+
+fn herds_of(c: std.json.Cursor) -> Vec<Herd> fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let out: Vec<Herd> = []
+    let entries = c
+    while entries.next_elem()? is .Some(e) {
+        let id = minecraft.density_json.qualified(e.field("type")?.as_str()?)
+        let species = SPECIES.len()
+        for i in 0..SPECIES.len() { if SPECIES[i].name == id[10..id.len()] { species = i } }
+        if species == SPECIES.len() { fail minecraft.density_json.Unsupported { what: "animal $id" } }
+        out.push(Herd {
+            species: species, count: minecraft.provider.IntProvider.read(e.field("count")?)?, weight: e.field("weight")?.as_i64()?.to_i32()
+        })
+    }
+    out
+}
+
+pub fn Spawner.new(root: str, mut l: minecraft.level.Level) -> Spawner
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let herds: Vec<Vec<Herd>> = []
+    let chances: Vec<f32> = []
+    for biome in l.terrain.biomes.list {
+        let text = minecraft.recipes.read_registry(root, "biome", biome.name)?
+        let bytes = std.bytes.of_str(text)
+        let own: Vec<Herd> = []
+        let chance: f32 = 0.1
+        if std.json.Cursor.new(bytes).get_field("attributes")? is .Some(attributes) {
+            if attributes.get_field("minecraft:gameplay/creature_world_gen_spawn_probability")? is .Some(p) {
+                chance = std.num.parse_f32_bytes(p.raw()?)?
+            }
+            if attributes.get_field("minecraft:gameplay/natural_mob_spawns")? is .Some(spawns) {
+                let lists = spawns.field("argument")?.field("spawns_by_category")?
+                if lists.get_field("creature")? is .Some(list) { own = herds_of(list)? }
+            }
+        }
+        herds.push(move own)
+        chances.push(chance)
+    }
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let soils: Vec<u64> = []
+    for i in 0..SPECIES.len() { soils.push(if SPECIES[i].soil == "" { 0 } else { l.traits.tag(s, SPECIES[i].soil)? }) }
+    let bear_ice = l.traits.tag(s, "polar_bears_spawnable_on_alternate")?
+    let rails = l.traits.tag(s, "prevent_mob_spawning_inside")?
+    let grass = l.traits.only(s, s.intern("grass_block"))
+    let known = facts(s, l.traits.sets[rails])
+    let list: view Vec<minecraft.biome.Biome> = l.terrain.biomes.list
+    let packs: Vec<Vec<bool>> = []
+    for i in 0..PACKS.len() - 1 { packs.push(minecraft.structure_placement.tagged(root, list, PACKS[i].0)?) }
+    Spawner {
+        herds: move herds, chances: move chances, soils: move soils, bear_ice: bear_ice, facts: move known, shapes: minecraft.shapes.Shapes.new(s)
+        grass: grass, frozen: minecraft.structure_placement.tagged(root, list, "#minecraft:polar_bears_spawn_on_alternate_blocks")?
+        snowy: minecraft.structure_placement.tagged(root, list, "#minecraft:spawns_white_rabbits")?
+        sandy: minecraft.structure_placement.tagged(root, list, "#minecraft:spawns_gold_rabbits")?
+        cold: minecraft.structure_placement.tagged(root, list, "#minecraft:spawns_cold_variant_frogs")?
+        warm: minecraft.structure_placement.tagged(root, list, "#minecraft:spawns_warm_variant_frogs")?
+        packs: move packs
+    }
+}
+
+fn Spawner.is(s: Spawner, l: minecraft.level.Level, p: minecraft.pos.Pos, fact: u8) -> bool { s.facts[l.get(p).id.to_u64()] & fact != 0 }
+
+fn Spawner.top(s: Spawner, l: minecraft.level.Level, kind: Species, x: i32, z: i32) -> minecraft.pos.Pos {
+    let p = minecraft.pos.at(x, l.height(if kind.over_leaves { .MotionBlocking } else { .MotionBlockingNoLeaves }, x, z), z)
+    if l.terrain.dimension == "minecraft:the_nether" {
+        p = p.below()
+        while !l.is_air(p) { p = p.below() }
+        p = p.below()
+        while l.is_air(p) && p.y > l.terrain.generator.world_min_y { p = p.below() }
+    }
+    if kind.place == .Ground && s.is(l, p.below(), WALKED) { p.below() } else { p }
+}
+
+fn in_lava(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { minecraft.traits.is_lava(l.get(p)) }
+
+fn Spawner.fits(s: Spawner, l: minecraft.level.Level, kind: Species, p: minecraft.pos.Pos) -> bool {
+    match kind.place {
+        .Anywhere => true,
+        .Lava => in_lava(l, p),
+        .Ground => s.is(l, p.below(), kind.holds) && s.is(l, p, kind.empty) && s.is(l, p.above(), kind.empty),
+    }
+}
+
+fn body(kind: Species, x: f64, y: f64, z: f64) -> minecraft.phys.Aabb {
+    let half = (kind.width / 2.0).to_f64()
+    minecraft.phys.Aabb { x0: x - half, y0: y, z0: z - half, x1: x + half, y1: y + kind.height.to_f64(), z1: z + half }
+}
+
+fn Spawner.allows(s: Spawner, l: minecraft.level.Level, h: Herd, p: minecraft.pos.Pos, light: u32) -> bool {
+    let kind: view Species = SPECIES[h.species]
+    if kind.place == .Lava {
+        let up = p.above()
+        while in_lava(l, up) { up = up.above() }
+        return l.is_air(up)
+    }
+    let icy = kind.name == "polar_bear" && s.frozen[l.biome(p)]
+    if light <= 8 || !l.traits.has(if icy { s.bear_ice } else { s.soils[h.species] }, l.get(p.below())) { return false }
+    kind.name != "turtle" || p.y < l.world.sea_level + 4
+}
+
+fn Spawner.likes(s: Spawner, l: minecraft.level.Level, kind: Species, p: minecraft.pos.Pos, light: u32) -> bool {
+    if kind.place == .Lava || kind.name == "turtle" || kind.name == "mooshroom" || l.traits.has(s.grass, l.get(p.below())) { return true }
+    let v = light.to_f32() / 15.0
+    minecraft.mth.lerp(0.0, v / (4.0 - 3.0 * v), 1.0) - 0.5 >= 0.0
+}
+
+fn soaked(l: minecraft.level.Level, box: minecraft.phys.Aabb) -> bool {
+    for x in minecraft.mth.floor(box.x0)..=minecraft.mth.floor(box.x1) {
+        for y in minecraft.mth.floor(box.y0)..=minecraft.mth.floor(box.y1) {
+            for z in minecraft.mth.floor(box.z0)..=minecraft.mth.floor(box.z1) {
+                if l.terrain.generator.states.fluid(l.get(minecraft.pos.at(x, y, z))).kind != .Empty { return true }
+            }
+        }
+    }
+    false
+}
+
+fn clamp(v: f64, min: f64, max: f64) -> f64 { if v < min { min } else if v > max { max } else { v } }
+
+fn jitter(mut r: minecraft.random.RandomSource) -> i32 {
+    let forth = r.next_int_bounded(5)
+    forth - r.next_int_bounded(5)
+}
+
+fn choose(herds: Vec<Herd>, mut r: minecraft.random.RandomSource) -> Option<u64> {
+    let total: i32 = 0
+    for h in herds { total += h.weight }
+    if total <= 0 { return .None }
+    let left = r.next_int_bounded(total)
+    for i in 0..herds.len() {
+        left -= herds[i].weight
+        if left < 0 { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Spawner.populate(s: Spawner, mut l: minecraft.level.Level, seed: i64, chunk_x: i32, chunk_z: i32, light: (i32, i32, i32) -> u32) {
+    l.center(chunk_x, chunk_z)
+    let r = minecraft.random.RandomSource.legacy(0)
+    let _ = r.set_decoration_seed(seed, chunk_x * 16, chunk_z * 16)
+    s.gather(mut l, mut r, light)
+}
+
+pub fn Spawner.gather(s: Spawner, mut l: minecraft.level.Level, mut r: minecraft.random.RandomSource, light: (i32, i32, i32) -> u32) {
+    let x0 = l.center_x * 16
+    let z0 = l.center_z * 16
+    let herds: view Vec<Herd> = s.herds[l.biome(minecraft.pos.at(x0, l.terrain.generator.world_min_y + l.terrain.generator.world_height - 1, z0))]
+    if herds.is_empty() { return }
+    let corner = (l.terrain.generator.world_height / 4 - 1) * 16
+    let chance = s.chances[l.slots[l.near[4]].biomes[corner.to_u64()].to_u64()]
+    while r.next_float() < chance {
+        let .Some(chosen) = choose(herds, mut r) else { continue }
+        let h: view Herd = herds[chosen]
+        let kind: view Species = SPECIES[h.species]
+        let count = h.count.sample(mut r)
+        let group = Group {}
+        let x = x0 + r.next_int_bounded(16)
+        let z = z0 + r.next_int_bounded(16)
+        let start_x = x
+        let start_z = z
+        for _ in 0..count {
+            let done = false
+            let attempts: i32 = 0
+            while !done && attempts < 4 {
+                attempts += 1
+                let p = s.top(l, kind, x, z)
+                if s.fits(l, kind, p) {
+                    let width = kind.width.to_f64()
+                    let fx = clamp(x.to_f64(), x0.to_f64() + width, x0.to_f64() + 16.0 - width)
+                    let fz = clamp(z.to_f64(), z0.to_f64() + width, z0.to_f64() + 16.0 - width)
+                    let box = body(kind, fx, p.y.to_f64(), fz)
+                    let at = minecraft.pos.at(minecraft.mth.floor(fx), p.y, minecraft.mth.floor(fz))
+                    if !minecraft.collision.is_free(l, s.shapes, minecraft.shapes.Viewer.nobody(), box) { continue }
+                    let bright = light(at.x, at.y, at.z)
+                    if !s.allows(l, h, at, bright) { continue }
+                    let spot = minecraft.structure_mobs.Spot { x: fx, y: p.y.to_f64(), z: fz, yaw: r.next_float() * 360.0 }
+                    if s.likes(l, kind, at, bright) && (kind.place == .Lava || !soaked(l, box)) {
+                        s.raise(mut l, kind.name, spot, mut group)
+                        done = true
+                    }
+                }
+                x += jitter(mut r)
+                z += jitter(mut r)
+                while x < x0 || x >= x0 + 16 || z < z0 || z >= z0 + 16 {
+                    x = start_x + jitter(mut r)
+                    z = start_z + jitter(mut r)
+                }
+            }
+        }
+    }
+}
+
+fn Spawner.pack(s: Spawner, biome: u64) -> str {
+    for i in 0..s.packs.len() { if s.packs[i][biome] { return PACKS[i].1.clone() } }
+    PACKS[s.packs.len()].1.clone()
+}
+
+fn Spawner.fur(s: Spawner, mut l: minecraft.level.Level, biome: u64) -> i32 {
+    let roll = l.random.next_int_bounded(100)
+    if s.snowy[biome] { return if roll < 80 { 1 } else { 3 } }
+    if s.sandy[biome] { return 4 }
+    if roll < 50 { 0 } else if roll < 90 { 5 } else { 2 }
+}
+
+fn snatch(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
+    if l.random.next_float() >= 0.2 { return }
+    let odds = l.random.next_float()
+    m.equip("mainhand", if odds < 0.05 { "emerald" } else if odds < 0.2 { "egg" } else if odds < 0.4 {
+        if l.random.next_boolean() { "rabbit_foot" } else { "rabbit_hide" }
+    } else if odds < 0.6 { "wheat" } else if odds < 0.8 { "leather" } else { "feather" })
+}
+
+fn inherit(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
+    let main = GENES[l.random.next_int_bounded(16).to_u64()]
+    let hidden = GENES[l.random.next_int_bounded(16).to_u64()]
+    m.body.put("MainGene", minecraft.nbt.Tag.text(main))
+    m.body.put("HiddenGene", minecraft.nbt.Tag.text(hidden))
+    if main == "weak" && hidden == "weak" { m.set_base("max_health", 10.0) }
+    if main == "lazy" { m.set_base("movement_speed", 0.07f32.to_f64()) }
+}
+
+fn settle(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
+    m.extend_range(l.random.triangle(0.0, 0.11485000000000001))
+    m.flag("LeftHanded", l.random.next_float() < 0.05)
+}
+
+fn jockey(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: minecraft.structure_mobs.Spot) -> Option<minecraft.mob_save.Mob> {
+    if l.random.next_int_bounded(30) == 0 {
+        let baby = l.random.next_float() < 0.05
+        let rider = minecraft.mob_save.Mob.fresh("zombified_piglin")
+        rider.stand(at.x, at.y, at.z, at.yaw)
+        settle(mut l, mut rider)
+        let _ = l.random.next_float()
+        if baby {
+            rider.flag("IsBaby", true)
+            rider.hold_speed()
+        }
+        let _ = l.random.next_float()
+        let _ = l.random.next_int_bounded(20)
+        let _ = l.random.next_float()
+        rider.harden()
+        rider.set_base("spawn_reinforcements", 0.0)
+        rider.equip("mainhand", "warped_fungus_on_a_stick")
+        m.equip("saddle", "saddle")
+        m.body.put("drop_chances", .Compound(minecraft.mob_save.single("saddle", .Float(2.0))))
+        return .Some(move rider)
+    }
+    if l.random.next_int_bounded(10) != 0 { return .None }
+    let rider = minecraft.mob_save.Mob.fresh("strider")
+    rider.stand(at.x, at.y, at.z, at.yaw)
+    rider.body.put("Age", .Int(-24000))
+    settle(mut l, mut rider)
+    .Some(move rider)
+}
+
+pub fn Spawner.raise(s: Spawner, mut l: minecraft.level.Level, name: str, at: minecraft.structure_mobs.Spot, mut g: Group) {
+    let m = minecraft.mob_save.Mob.fresh(name)
+    m.stand(at.x, at.y, at.z, at.yaw)
+    let biome = l.biome(at.block())
+    let first = g.coat < 0
+    let rider: Option<minecraft.mob_save.Mob> = .None
+    let young: f32 = -1.0
+    for i in 0..SPECIES.len() { if SPECIES[i].name == name { young = SPECIES[i].young } }
+    match name {
+        "pig" | "cow" | "chicken" => minecraft.structure_mobs.dress(mut l, mut m, name, at, false),
+        "sheep" => m.body.put("Color", .Byte(minecraft.structure_mobs.wool(mut l, at))),
+        "horse" => {
+            if first { g.coat = l.random.next_int_bounded(7) }
+            minecraft.structure_mobs.saddle(mut l, mut m, g.coat)
+        },
+        "donkey" => minecraft.structure_mobs.vigor(mut l, mut m),
+        "llama" => {
+            let most: i32 = if l.random.next_float() < 0.04 { 5 } else { 3 }
+            m.body.put("Strength", .Int(1 + l.random.next_int_bounded(most)))
+            if first { g.coat = l.random.next_int_bounded(4) }
+            m.body.put("Variant", .Int(g.coat))
+            minecraft.structure_mobs.vigor(mut l, mut m)
+        },
+        "goat" => {
+            m.remember("long_jump_cooling_down", .Int(l.random.next_int_between_inclusive(600, 1200)))
+            m.remember("ram_cooldown_ticks", .Int(l.random.next_int_between_inclusive(600, 6000)))
+            m.flag("IsScreamingGoat", l.random.next_double() < 0.02)
+            m.set_base("attack_damage", 2.0)
+            if l.random.next_float() < 0.1 { m.flag(if l.random.next_boolean() { "HasLeftHorn" } else { "HasRightHorn" }, false) }
+        },
+        "fox" => {
+            if first { g.coat = if s.snowy[biome] { 1 } else { 0 } }
+            m.body.put("Type", minecraft.nbt.Tag.text(if g.coat == 1 { "snow" } else { "red" }))
+            if g.size >= 2 { m.body.put("Age", .Int(-24000)) }
+            snatch(mut l, mut m)
+        },
+        "frog" => {
+            minecraft.structure_mobs.pick(mut l, mut m, "variant", if s.cold[biome] { "cold" } else if s.warm[biome] { "warm" } else { "temperate" })
+            m.remember("long_jump_cooling_down", .Int(l.random.next_int_between_inclusive(100, 140)))
+        },
+        "panda" => inherit(mut l, mut m),
+        "parrot" => m.body.put("Variant", .Int(l.random.next_int_bounded(5))),
+        "rabbit" => {
+            let fur = s.fur(mut l, biome)
+            if first { g.coat = fur }
+            m.set_base("attack_damage", 3.0)
+            m.body.put("RabbitType", .Int(g.coat))
+        },
+        "turtle" => {
+            let p = at.block()
+            m.body.put("home_pos", .IntArray([p.x, p.y, p.z]))
+        },
+        "wolf" => {
+            if first {
+                minecraft.structure_mobs.pick(mut l, mut m, "variant", s.pack(biome))
+                g.coat = biome.to_i32()
+            } else { m.body.put("variant", minecraft.nbt.Tag.text("minecraft:${s.pack(g.coat.to_u64())}")) }
+            minecraft.structure_mobs.pick(mut l, mut m, "sound_variant", "angry big classic cute grumpy puglin sad")
+        },
+        "strider" => { rider = jockey(mut l, mut m, at) },
+        _ => {},
+    }
+    if young >= 0.0 && g.size > 0 && l.random.next_float() <= young {
+        if name != "frog" { m.body.put("Age", .Int(-24000)) }
+        if name == "goat" { m.set_base("attack_damage", 1.0) }
+    }
+    g.size += 1
+    settle(mut l, mut m)
+    if rider is .Some(who) { minecraft.structure_mobs.mount(mut l, who, move m, at) } else { l.add_entity(at.block(), move m.body) }
+}
