@@ -250,5 +250,6 @@ pub fn run(args: Vec<str>)
         minecraft.spawn_parity.dump(mut b, root)?
         minecraft.edges_parity.dump(mut b, root)?
     }
+    if wanted(parts, "play") { minecraft.play_parity.dump(mut b, root)? }
     std.sys.Stdio.write_out(b)?
 }

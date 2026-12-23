@@ -1,0 +1,448 @@
+// Breaking, placing and using blocks in a living world, in the same order as tools/PlayOracle.java.
+// `place` puts every block that has an item on every side of random scenes, `live` breaks and changes every kind of block and lets it react,
+// and `build` plays long games with a few blocks of the same family. Each step compares blocks, drops, experience, falling blocks, hands
+// and waiting ticks, and each scene its light and heights. Meeting a block that isn't ported and isn't in GAPS changes the output.
+namespace minecraft.play_parity
+
+const QUIET: u32 = 818
+const GAPS: [str; 32] = [
+    "comparator", "piston", "sticky_piston", "piston_head", "moving_piston", "dispenser", "dropper", "crafter", "tripwire",
+    "tripwire_hook", "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "frosted_ice", "creaking_heart", "tnt", "command_block",
+    "chain_command_block", "repeating_command_block", "structure_block", "test_block", "sniffer_egg", "dried_ghast", "nether_portal",
+    "potent_sulfur", "frogspawn", "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "fire", "void_air",
+]
+const MENUS: [str; 27] = [
+    "furnace", "blast_furnace", "smoker", "barrel", "brewing_stand", "grindstone", "hopper", "loom", "stonecutter", "dragon_egg",
+    "daylight_detector", "decorated_pot", "crafting_table", "cartography_table", "enchanting_table", "smithing_table", "beacon",
+    "lectern", "jukebox", "respawn_anchor", "cave_vines", "cave_vines_plant", "sweet_berry_bush", "pumpkin", "composter", "cake",
+    "chiseled_bookshelf",
+]
+const MENU_ENDS: [str; 8] = [
+    "chest", "anvil", "shulker_box", "_bed", "_sign", "golem_statue", "candle_cake", "cauldron",
+]
+const COMMON: [str; 32] = [
+    "stone", "stone", "dirt", "grass_block", "farmland", "sand", "soul_sand", "oak_fence", "cobblestone_wall", "oak_slab", "oak_stairs",
+    "glass", "oak_leaves", "oak_log", "oak_planks", "water", "water", "lava", "redstone_block", "redstone_wire", "lever", "short_grass",
+    "snow", "iron_bars", "oak_fence_gate", "oak_trapdoor", "end_stone", "mud", "clay", "crimson_nylium", "jungle_log", "netherrack",
+]
+const TOOLS: [str; 17] = [
+    "air", "air", "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "golden_pickaxe", "copper_pickaxe",
+    "netherite_pickaxe", "iron_axe", "stone_shovel", "diamond_hoe", "iron_sword", "shears", "mace", "trident", "stone",
+]
+const THEMES: [str; 6] = [
+    "redstone redstone_torch repeater lever stone_button oak_button redstone_block redstone_lamp stone observer oak_door iron_door oak_trapdoor oak_fence_gate copper_bulb target powered_rail note_block hopper",
+    "water lava sponge sand stone oak_slab kelp seagrass soul_sand magma_block ice torch rail oak_fence big_dripleaf blue_ice soul_soil redstone",
+    "sand gravel anvil scaffolding pointed_dripstone torch oak_pressure_plate white_concrete_powder ladder stone dirt snow vine red_sand water",
+    "rail powered_rail detector_rail activator_rail stone redstone_block lever oak_slab oak_stairs redstone_torch",
+    "oak_fence cobblestone_wall iron_bars glass_pane oak_fence_gate oak_door red_bed oak_stairs oak_slab chest stone torch lantern iron_chain oak_sign oak_hanging_sign bell",
+    "bamboo cactus sugar_cane sunflower rose_bush wheat_seeds farmland grass_block sand dirt water oak_leaves oak_log vine glow_berries twisting_vines weeping_vines chorus_flower chorus_plant sweet_berries cocoa_beans jungle_log",
+]
+
+const SIDES: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.Down, minecraft.block.Side.Up, minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West,
+    minecraft.block.Side.East,
+]
+
+struct Stage {
+    g: minecraft.play.Play
+    r: minecraft.random.RandomSource
+    player: minecraft.player.Player
+    out: std.bytes.Bytes
+}
+
+fn Stage.say(mut t: Stage, name: str, value: u64) { minecraft.parity.line(mut t.out, name, value) }
+
+fn mix(hash: u64, value: u64) -> u64 { minecraft.parity.mix(hash, value) }
+
+fn signed(value: i32) -> u64 { value.to_i64().to_u64() }
+
+fn spot(hash: u64, p: minecraft.pos.Pos) -> u64 { mix(mix(mix(hash, signed(p.x)), signed(p.y)), signed(p.z)) }
+
+fn text(name: str) -> u64 { signed(minecraft.random.java_hash(name)) }
+
+fn Stage.new(root: str) -> Stage
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let level = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", 42)?)?
+    let min_y = level.terrain.generator.world_min_y
+    let height = level.terrain.generator.world_height
+    let world = minecraft.living.World.new(root, move level, true, 42)?
+    for z in -3..3i32 {
+        for x in -3..3i32 {
+            let chunk = minecraft.chunk.Chunk.new(x, z, min_y, height)
+            for i in 0..256i32 {
+                if x >= -2 && x < 2 && z >= -2 && z < 2 { chunk.set(i & 15, 188, i >> 4, minecraft.block.STONE) }
+            }
+            world.add(move chunk, [])
+        }
+    }
+    world.settle()
+    Stage {
+        g: minecraft.play.Play.new(move world, false), r: minecraft.random.RandomSource.xoroshiro(263)
+        player: minecraft.player.Player.new(minecraft.phys.Vec3 { x: 0.0, y: 0.0, z: 0.0 }), out: std.bytes.Bytes.new()
+    }
+}
+
+fn Stage.roll(mut t: Stage, bound: i32) -> i32 { t.r.next_int_bounded(bound) }
+
+fn Stage.block(t: Stage, name: str) -> minecraft.block.State { t.g.world.level.terrain.generator.states.intern(name) }
+
+fn Stage.any_state(mut t: Stage, block: u64) -> minecraft.block.State {
+    minecraft.survival_parity.random_state(t.g.world.level.terrain.generator.states, mut t.r, block)
+}
+
+fn Stage.is_gap(t: Stage, block: u64) -> bool {
+    let full: view str = t.g.world.level.terrain.generator.states.blocks[block].name
+    for gap in GAPS {
+        if full == "minecraft:$gap" { return true }
+    }
+    full.ends_with("_shelf") || full.starts_with("minecraft:infested_")
+}
+
+fn Stage.any_block(mut t: Stage) -> minecraft.block.State {
+    let count = t.g.world.level.terrain.generator.states.blocks.len().to_i32()
+    let block = t.roll(count).to_u64()
+    while t.is_gap(block) { block = t.roll(count).to_u64() }
+    t.any_state(block)
+}
+
+fn Stage.usual(mut t: Stage) -> minecraft.block.State {
+    let i = t.roll(COMMON.len().to_i32()).to_u64()
+    t.block(COMMON[i])
+}
+
+fn Stage.common(mut t: Stage, own: u64) -> minecraft.block.State {
+    let roll = t.roll(20)
+    if roll < 6 { return minecraft.block.AIR }
+    if roll < 9 && !t.is_gap(own) { return t.any_state(own) }
+    if roll < 10 { return t.any_block() }
+    let state = t.usual()
+    if roll < 18 { return state }
+    let block = t.g.world.level.terrain.generator.states.block(state)
+    t.any_state(block)
+}
+
+fn Stage.quietly(mut t: Stage, p: minecraft.pos.Pos, state: minecraft.block.State) { let _ = t.g.world.set(p, state, QUIET) }
+
+fn Stage.clear(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    for y in -radius..=radius {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                let p = center.offset(x, y, z)
+                if !t.g.world.get(p).is_air() { t.quietly(p, minecraft.block.AIR) }
+            }
+        }
+    }
+    t.g.world.blocks = minecraft.ticks.Ticks.new()
+    t.g.world.fluids = minecraft.ticks.Ticks.new()
+    t.g.world.events.clear()
+    t.g.world.changed.clear()
+}
+
+fn Stage.stack(t: Stage, hash: u64, stack: minecraft.items.Stack) -> u64 {
+    if stack.is_empty() { return mix(hash, 0) }
+    mix(mix(mix(hash, text(t.g.world.items.name(stack.item))), signed(stack.count)), signed(stack.damage))
+}
+
+fn Stage.told(mut t: Stage) -> u64 {
+    let out: u64 = 0
+    let experience: i32 = 0
+    let events = std.mem.replace(mut t.g.world.events, [])
+    for event in events {
+        match event {
+            .Dropped(drop) => {
+                out = t.stack(out, drop.stack)
+                out = mix(mix(mix(out, drop.at.x.to_bits()), drop.at.y.to_bits()), drop.at.z.to_bits())
+            },
+            .Falling { at, state } => { out = mix(spot(out, at), state.id.to_u64()) },
+            .Experience { at: _, amount } => { experience += amount },
+            _ => (),
+        }
+    }
+    mix(out, signed(experience))
+}
+
+fn Stage.look(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    let out: u64 = 0
+    for y in -radius..=radius {
+        for z in -radius..=radius {
+            for x in -radius..=radius { out = mix(out, t.g.world.get(center.offset(x, y, z)).id.to_u64()) }
+        }
+    }
+    t.say("play_blocks", out)
+    let drops = t.told()
+    t.say("play_drops", drops)
+    t.say("play_ticks", mix(scheduled(t.g.world.blocks, t.g.world.time), scheduled(t.g.world.fluids, t.g.world.time)))
+}
+
+@overflow(wrap)
+fn scheduled(ticks: minecraft.ticks.Ticks, now: i64) -> u64 {
+    let sum: u64 = 0
+    for row in ticks.rows {
+        for due in row.items { sum += mix(mix(mix(spot(7, due.at), due.kind), (due.when - now).to_u64()), signed(due.rank)) }
+    }
+    sum
+}
+
+fn Stage.heights(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    let out: u64 = 0
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            for kind in minecraft.level.FINAL { out = mix(out, signed(t.g.world.level.height(kind, center.x + x, center.z + z))) }
+        }
+    }
+    t.say("play_heights", out)
+}
+
+fn Stage.shine(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    t.heights(center, radius)
+    t.g.world.settle()
+    let out: u64 = 0
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            for y in -radius..=radius {
+                let sky = t.g.world.light.sky_light(center.x + x, center.y + y, center.z + z)
+                out = mix(out, (sky * 16 + t.g.world.light.block_light(center.x + x, center.y + y, center.z + z)).to_u64())
+            }
+        }
+    }
+    t.say("play_light", out)
+}
+
+fn Stage.seed(mut t: Stage) {
+    let seed = t.roll(1000000).to_i64()
+    t.g.world.level.random = minecraft.random.RandomSource.legacy(seed)
+}
+
+fn Stage.tick(mut t: Stage) {
+    t.seed()
+    t.g.world.tick()
+}
+
+fn Stage.somewhere(mut t: Stage) -> minecraft.pos.Pos {
+    let x = t.roll(4) - 2
+    let z = t.roll(4) - 2
+    minecraft.pos.at(x, 200, z)
+}
+
+fn Stage.stand(mut t: Stage, center: minecraft.pos.Pos) {
+    let near = t.roll(5) == 0
+    let x = if near { t.roll(12).to_f64() * 0.25 - 1.0 } else { 3.5 }
+    let y = if near { t.roll(48).to_f64() * 0.0625 - 1.5 } else { 0.0 }
+    let z = if near { t.roll(12).to_f64() * 0.25 - 1.0 } else { 0.5 }
+    t.player.teleport(minecraft.phys.Vec3 { x: center.x.to_f64() + x, y: center.y.to_f64() + y, z: center.z.to_f64() + z })
+    let turn = t.roll(16).to_f32() * 22.5 - 180.0
+    t.player.yaw = turn + t.roll(3).to_f32() * 7.3
+    t.player.pitch = (t.roll(13) - 6).to_f32() * 15.0
+    t.player.keys.sneak = t.roll(4) == 0
+    t.player.on_ground = t.roll(4) != 0
+    t.player.water.eyes = t.roll(4) == 0
+    t.g.creative = t.roll(3) == 0
+}
+
+fn Stage.close(mut t: Stage, p: minecraft.pos.Pos) {
+    let name = t.g.world.level.terrain.generator.states.name(t.g.world.get(p))
+    let opens = false
+    for menu in MENUS { opens = opens || name == "minecraft:$menu" }
+    for end in MENU_ENDS { opens = opens || name.ends_with(end) }
+    if opens { t.quietly(p, minecraft.block.STONE) }
+}
+
+fn Stage.hit(mut t: Stage, p: minecraft.pos.Pos, side: minecraft.block.Side) -> minecraft.phys.Hit {
+    let x = t.roll(16).to_f64() / 16.0 + 0.03125
+    let y = t.roll(16).to_f64() / 16.0 + 0.03125
+    let z = t.roll(16).to_f64() / 16.0 + 0.03125
+    match side {
+        .Down => { y = 0.0 },
+        .Up => { y = 1.0 },
+        .North => { z = 0.0 },
+        .South => { z = 1.0 },
+        .West => { x = 0.0 },
+        .East => { x = 1.0 },
+    }
+    let at = minecraft.phys.Vec3 { x: p.x.to_f64() + x, y: p.y.to_f64() + y, z: p.z.to_f64() + z }
+    minecraft.phys.Hit { side: side, at: at, pos: minecraft.phys.Pos { x: p.x, y: p.y, z: p.z } }
+}
+
+fn Stage.hold(mut t: Stage, item: u32, count: i32) {
+    t.g.inventory = minecraft.inventory.Inventory.new()
+    let name = t.g.world.items.name(item)
+    if name == "carrot" || name == "potato" || name == "sweet_berries" || name == "glow_berries" { t.g.creative = false }
+    if item != 0 { t.g.inventory.put(0, minecraft.items.Stack { item: item, count: std.num.min(count, t.g.world.items.limit(item)) }) }
+}
+
+fn Stage.hold_tool(mut t: Stage) {
+    let i = t.roll(TOOLS.len().to_i32()).to_u64()
+    t.hold(t.g.world.items.find(TOOLS[i]) ?? 0, 1)
+}
+
+fn Stage.hands(mut t: Stage) {
+    let out: u64 = 0
+    for i in 0..3u64 { out = t.stack(out, t.g.inventory.get(i)) }
+    t.say("play_hands", out)
+}
+
+fn Stage.use_on(mut t: Stage, hit: minecraft.phys.Hit) {
+    t.seed()
+    let used = t.g.use_on(t.player, hit, 0)
+    t.say("play_used", if used.consumes() { 1 } else { 0 })
+    t.hands()
+}
+
+fn Stage.destroy(mut t: Stage, p: minecraft.pos.Pos) {
+    t.seed()
+    let left = t.g.world.break_block(p, t.g.inventory.held(), t.g.creative, false)
+    t.g.inventory.replace_held(left)
+    t.hands()
+}
+
+fn Stage.scene(mut t: Stage, center: minecraft.pos.Pos, own: u64, radius: i32) {
+    for y in -radius..=radius {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                let state = t.common(own)
+                t.quietly(center.offset(x, y, z), state)
+            }
+        }
+    }
+}
+
+fn Stage.lacks(mut t: Stage) {
+    for name in std.mem.replace(mut t.g.world.gaps, []) { t.say("missing_$name", 1) }
+}
+
+fn Stage.place(mut t: Stage) {
+    for block in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        let item = t.g.world.items.of_block[block]
+        let state = t.g.world.items.block(item) ?? continue
+        if t.g.world.level.terrain.generator.states.block(state) != block || t.g.world.items.name(item) == "tripwire_hook" { continue }
+        t.say("placeable", text(t.g.world.items.name(item)))
+        let gap = t.is_gap(block)
+        for side in SIDES {
+            for i in 0..4u64 {
+                let center = t.somewhere()
+                t.clear(center, 4)
+                t.scene(center, block, 1)
+                let next = center.plus(minecraft.survival.step(side))
+                if i % 2 == 0 {
+                    let base = t.usual()
+                    t.quietly(center, base)
+                }
+                if i == 0 { t.quietly(next, minecraft.block.AIR) }
+                if gap {
+                    t.clear(center, 1)
+                    t.quietly(center, minecraft.block.STONE)
+                }
+                t.close(center)
+                t.stand(center)
+                if i == 0 { t.g.world.settle() }
+                t.hold(item, 2)
+                let hit = t.hit(center, side)
+                t.use_on(hit)
+                if gap {
+                    t.g.world.gaps.clear()
+                    t.say("play_placed", t.g.world.get(center).id.to_u64())
+                    t.say("play_placed", t.g.world.get(next).id.to_u64())
+                    continue
+                }
+                t.look(center, 3)
+                if i == 0 {
+                    for _ in 0..6u64 { t.tick() }
+                    t.look(center, 4)
+                    t.shine(center, 3)
+                }
+                t.lacks()
+            }
+        }
+    }
+}
+
+fn Stage.live(mut t: Stage) {
+    for _ in 0..3000u64 {
+        let any = t.any_block()
+        let block = t.g.world.level.terrain.generator.states.block(any)
+        let center = t.somewhere()
+        t.clear(center, 7)
+        t.scene(center, block, 1)
+        t.stand(center)
+        t.g.world.settle()
+        for _ in 0..3u64 {
+            let x = t.roll(3) - 1
+            let y = t.roll(3) - 1
+            let z = t.roll(3) - 1
+            let p = center.offset(x, y, z)
+            if t.r.next_boolean() {
+                let state = if t.r.next_boolean() { t.any_state(block) } else { t.common(block) }
+                t.seed()
+                let _ = t.g.world.set(p, state)
+            } else {
+                t.hold_tool()
+                t.destroy(p)
+            }
+            t.look(center, 3)
+            for _ in 0..t.roll(8) { t.tick() }
+            t.look(center, 5)
+        }
+        t.lacks()
+        t.shine(center, 4)
+    }
+}
+
+fn Stage.of_theme(mut t: Stage, theme: Vec<str>) -> u32 {
+    let i = t.roll(theme.len().to_i32()).to_u64()
+    t.g.world.items.find(theme[i]) ?? 0
+}
+
+fn Stage.build(mut t: Stage) {
+    for n in 0..240u64 {
+        let theme: Vec<str> = []
+        for word in THEMES[n % THEMES.len()].split(" ") { theme.push(word.clone()) }
+        let center = t.somewhere()
+        t.clear(center, 9)
+        for z in -3..=3i32 {
+            for x in -3..=3i32 { t.quietly(center.offset(x, -2, z), minecraft.block.STONE) }
+        }
+        for _ in 0..30u64 {
+            let x = t.roll(5) - 2
+            let y = t.roll(4) - 2
+            let z = t.roll(5) - 2
+            let p = center.offset(x, y, z)
+            let side = SIDES[t.roll(6).to_u64()]
+            t.close(p)
+            t.stand(center)
+            t.g.world.settle()
+            let roll = t.roll(10)
+            let item = t.of_theme(theme)
+            if roll < 6 {
+                t.hold(item, 3)
+                let hit = t.hit(p, side)
+                t.use_on(hit)
+            } else if roll < 8 {
+                t.hold_tool()
+                t.destroy(p)
+            } else {
+                let other = t.of_theme(theme)
+                t.seed()
+                let _ = t.g.world.set(p, t.g.world.items.block(other) ?? minecraft.block.AIR)
+            }
+            t.look(center, 4)
+            for _ in 0..t.roll(6) { t.tick() }
+            t.look(center, 6)
+            t.lacks()
+        }
+        t.shine(center, 5)
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.place()
+    t.live()
+    t.build()
+    let _ = std.mem.replace(mut b, std.mem.replace(mut t.out, std.bytes.Bytes.new()))
+}

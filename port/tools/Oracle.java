@@ -313,6 +313,7 @@ public class Oracle {
             StructureBlocksOracle.dump(folder.resolve("structure_blocks.txt"));
         }
         if (parts.contains("spawn")) SpawnOracle.dump();
+        if (parts.contains("play")) PlayOracle.dump();
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
         System.exit(0);
