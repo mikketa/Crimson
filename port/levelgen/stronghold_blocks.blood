@@ -1,0 +1,358 @@
+// Port of the blocks of net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces. The steps are those of minecraft.structure_piece.
+namespace minecraft.stronghold_blocks
+
+const CHEST_CORRIDOR: str = """
+    box 1 1 6 3 3 6 cave_air
+    box 3 1 2 3 1 4 stone_bricks
+    set stone_brick_slab 3,1,1 3,1,5 3,2,2 3,2,4 2,1,2 2,1,3 2,1,4
+    """
+
+const FIVE_CROSSING: str = """
+    box 5 1 10 7 3 10 cave_air
+    mix 1 2 1 8 2 6
+    mix 4 1 5 4 4 9
+    mix 8 1 5 8 4 9
+    mix 1 4 7 3 4 9
+    mix 1 3 5 3 3 6
+    box 1 3 4 3 3 4 smooth_stone_slab
+    box 1 4 6 3 4 6 smooth_stone_slab
+    mix 5 1 7 7 1 8
+    box 5 1 9 7 1 9 smooth_stone_slab
+    box 5 2 7 7 2 7 smooth_stone_slab
+    box 4 5 7 4 5 9 smooth_stone_slab
+    box 8 5 7 8 5 9 smooth_stone_slab
+    box 5 5 7 7 5 9 smooth_stone_slab[type=double]
+    set wall_torch[facing=south] 6,5,6
+    """
+
+const LIBRARY: str = """
+    box 1 1 1 1 4 13 bookshelf
+    box 12 1 1 12 4 13 bookshelf
+    box 1 1 1 1 4 1 oak_planks
+    box 12 1 1 12 4 1 oak_planks
+    box 1 1 5 1 4 5 oak_planks
+    box 12 1 5 12 4 5 oak_planks
+    box 1 1 9 1 4 9 oak_planks
+    box 12 1 9 12 4 9 oak_planks
+    box 1 1 13 1 4 13 oak_planks
+    box 12 1 13 12 4 13 oak_planks
+    set wall_torch[facing=east] 2,3,1
+    set wall_torch[facing=west] 11,3,1
+    set wall_torch[facing=east] 2,3,5
+    set wall_torch[facing=west] 11,3,5
+    set wall_torch[facing=east] 2,3,9
+    set wall_torch[facing=west] 11,3,9
+    set wall_torch[facing=east] 2,3,13
+    set wall_torch[facing=west] 11,3,13
+    box 3 1 3 4 3 3 bookshelf
+    box 6 1 3 7 3 3 bookshelf
+    box 9 1 3 10 3 3 bookshelf
+    box 3 1 5 4 3 5 bookshelf
+    box 6 1 5 7 3 5 bookshelf
+    box 9 1 5 10 3 5 bookshelf
+    box 3 1 7 4 3 7 bookshelf
+    box 6 1 7 7 3 7 bookshelf
+    box 9 1 7 10 3 7 bookshelf
+    box 3 1 9 4 3 9 bookshelf
+    box 6 1 9 7 3 9 bookshelf
+    box 9 1 9 10 3 9 bookshelf
+    box 3 1 11 4 3 11 bookshelf
+    box 6 1 11 7 3 11 bookshelf
+    box 9 1 11 10 3 11 bookshelf
+    """
+
+const LIBRARY_UPSTAIRS: str = """
+    box 1 6 1 1 9 13 bookshelf
+    box 12 6 1 12 9 13 bookshelf
+    box 1 6 1 1 9 1 oak_planks
+    box 12 6 1 12 9 1 oak_planks
+    box 1 6 5 1 9 5 oak_planks
+    box 12 6 5 12 9 5 oak_planks
+    box 1 6 9 1 9 9 oak_planks
+    box 12 6 9 12 9 9 oak_planks
+    box 1 6 13 1 9 13 oak_planks
+    box 12 6 13 12 9 13 oak_planks
+    box 1 5 1 3 5 13 oak_planks
+    box 10 5 1 12 5 13 oak_planks
+    box 4 5 1 9 5 2 oak_planks
+    box 4 5 12 9 5 13 oak_planks
+    set oak_planks 9,5,11 8,5,11 9,5,10
+    box 3 6 3 3 6 11 oak_fence[north=true,south=true]
+    box 10 6 3 10 6 9 oak_fence[north=true,south=true]
+    box 4 6 2 9 6 2 oak_fence[west=true,east=true]
+    box 4 6 12 7 6 12 oak_fence[west=true,east=true]
+    set oak_fence[north=true,east=true] 3,6,2
+    set oak_fence[south=true,east=true] 3,6,12
+    set oak_fence[north=true,west=true] 10,6,2
+    set oak_fence[south=true,west=true] 8,6,12
+    set oak_fence[north=true,east=true] 8,6,11
+    set oak_fence[south=true,west=true] 9,6,11
+    set oak_fence[north=true,east=true] 9,6,10
+    set oak_fence[south=true,west=true] 10,6,10
+    set ladder[facing=south] 10,1,13 10,2,13 10,3,13 10,4,13 10,5,13 10,6,13 10,7,13
+    set oak_fence[east=true] 6,9,7
+    set oak_fence[west=true] 7,9,7
+    set oak_fence[east=true] 6,8,7
+    set oak_fence[west=true] 7,8,7
+    set oak_fence[north=true,south=true,west=true,east=true] 6,7,7 7,7,7
+    set oak_fence[east=true] 5,7,7
+    set oak_fence[west=true] 8,7,7
+    set oak_fence[east=true,north=true] 6,7,6
+    set oak_fence[east=true,south=true] 6,7,8
+    set oak_fence[west=true,north=true] 7,7,6
+    set oak_fence[west=true,south=true] 7,7,8
+    set torch 5,8,7 8,8,7 6,8,6 6,8,8 7,8,6 7,8,8
+    """
+
+const PORTAL_ROOM: str = """
+    mix 1 6 1 1 6 14
+    mix 9 6 1 9 6 14
+    mix 2 6 1 8 6 2
+    mix 2 6 14 8 6 14
+    mix 1 1 1 2 1 4
+    mix 8 1 1 9 1 4
+    box 1 1 1 1 1 3 lava
+    box 9 1 1 9 1 3 lava
+    mix 3 1 8 7 1 12
+    box 4 1 9 6 1 11 lava
+    box 0 3 3 0 4 3 iron_bars[north=true,south=true]
+    box 10 3 3 10 4 3 iron_bars[north=true,south=true]
+    box 0 3 5 0 4 5 iron_bars[north=true,south=true]
+    box 10 3 5 10 4 5 iron_bars[north=true,south=true]
+    box 0 3 7 0 4 7 iron_bars[north=true,south=true]
+    box 10 3 7 10 4 7 iron_bars[north=true,south=true]
+    box 0 3 9 0 4 9 iron_bars[north=true,south=true]
+    box 10 3 9 10 4 9 iron_bars[north=true,south=true]
+    box 0 3 11 0 4 11 iron_bars[north=true,south=true]
+    box 10 3 11 10 4 11 iron_bars[north=true,south=true]
+    box 0 3 13 0 4 13 iron_bars[north=true,south=true]
+    box 10 3 13 10 4 13 iron_bars[north=true,south=true]
+    box 2 3 15 2 4 15 iron_bars[west=true,east=true]
+    box 4 3 15 4 4 15 iron_bars[west=true,east=true]
+    box 6 3 15 6 4 15 iron_bars[west=true,east=true]
+    box 8 3 15 8 4 15 iron_bars[west=true,east=true]
+    mix 4 1 5 6 1 7
+    mix 4 2 6 6 2 7
+    mix 4 3 7 6 3 7
+    set stone_brick_stairs[facing=north] 4,1,4 4,2,5 4,3,6 5,1,4 5,2,5 5,3,6 6,1,4 6,2,5 6,3,6
+    """
+
+const PRISON_HALL: str = """
+    box 1 1 10 3 3 10 cave_air
+    mix 4 1 1 4 3 1
+    mix 4 1 3 4 3 3
+    mix 4 1 7 4 3 7
+    mix 4 1 9 4 3 9
+    set iron_bars[north=true,south=true] 4,1,4
+    set iron_bars[north=true,south=true,east=true] 4,1,5
+    set iron_bars[north=true,south=true] 4,1,6
+    set iron_bars[west=true,east=true] 5,1,5 6,1,5 7,1,5
+    set iron_bars[north=true,south=true] 4,2,4
+    set iron_bars[north=true,south=true,east=true] 4,2,5
+    set iron_bars[north=true,south=true] 4,2,6
+    set iron_bars[west=true,east=true] 5,2,5 6,2,5 7,2,5
+    set iron_bars[north=true,south=true] 4,3,4
+    set iron_bars[north=true,south=true,east=true] 4,3,5
+    set iron_bars[north=true,south=true] 4,3,6
+    set iron_bars[west=true,east=true] 5,3,5 6,3,5 7,3,5
+    set iron_bars[north=true,south=true] 4,3,2 4,3,8
+    set iron_door[facing=west] 4,1,2 4,1,8
+    set iron_door[facing=west,half=upper] 4,2,2 4,2,8
+    """
+
+const CROSSING_EXITS: str = """
+    box 4 1 10 6 3 10 cave_air
+    box 0 1 4 0 3 6 cave_air
+    box 10 1 4 10 3 6 cave_air
+    """
+
+const CROSSING_PILLAR: str = """
+    set stone_bricks 5,1,5 5,2,5 5,3,5
+    set wall_torch[facing=west] 4,3,5
+    set wall_torch[facing=east] 6,3,5
+    set wall_torch[facing=south] 5,3,4
+    set wall_torch[facing=north] 5,3,6
+    set smooth_stone_slab 4,1,4 4,1,5 4,1,6 6,1,4 6,1,5 6,1,6 5,1,4 5,1,6
+    """
+
+const CROSSING_FOUNTAIN: str = """
+    set stone_bricks 3,1,3 7,1,3 3,1,7 3,1,4 7,1,4 4,1,3 4,1,7 3,1,5 7,1,5 5,1,3 5,1,7 3,1,6 7,1,6 6,1,3 6,1,7 7,1,7 5,1,5 5,2,5 5,3,5
+    set water 5,4,5
+    """
+
+const CROSSING_STORE: str = """
+    set cobblestone 1,3,1 9,3,1 1,3,2 9,3,2 1,3,3 9,3,3 1,3,4 9,3,4 1,3,5 9,3,5 1,3,6 9,3,6 1,3,7 9,3,7 1,3,8 9,3,8 1,3,9 9,3,9 2,3,1 2,3,9
+    set cobblestone 3,3,1 3,3,9 4,3,1 4,3,9 5,3,1 5,3,9 6,3,1 6,3,9 7,3,1 7,3,9 8,3,1 8,3,9 9,3,1 9,3,9 5,1,4 5,1,6 5,3,4 5,3,6 4,1,5 6,1,5
+    set cobblestone 4,3,5 6,3,5 4,1,4 6,1,4 4,1,6 6,1,6 4,2,4 6,2,4 4,2,6 6,2,6 4,3,4 6,3,4 4,3,6 6,3,6
+    set wall_torch 5,3,5
+    set oak_planks 2,3,2 3,3,2 4,3,2 5,3,2 6,3,2 7,3,2 8,3,2 2,3,3 3,3,3 4,3,3 5,3,3 6,3,3 7,3,3 8,3,3 2,3,4 3,3,4 7,3,4 8,3,4 2,3,5 3,3,5
+    set oak_planks 7,3,5 8,3,5 2,3,6 3,3,6 7,3,6 8,3,6 2,3,7 3,3,7 4,3,7 5,3,7 6,3,7 7,3,7 8,3,7 2,3,8 3,3,8 4,3,8 5,3,8 6,3,8 7,3,8 8,3,8
+    set ladder[facing=west] 9,1,3 9,2,3 9,3,3
+    """
+
+const STAIRS_DOWN: str = """
+    box 1 1 4 3 3 4 cave_air
+    set stone_bricks 2,6,1 1,5,1 1,5,2 1,4,3 2,4,3 3,3,3 3,3,2 3,2,1 2,2,1 1,1,1 1,1,2
+    set smooth_stone_slab 1,6,1 1,5,3 3,4,3 3,3,1 1,2,1 1,1,3
+    """
+
+const STRAIGHT_STAIRS_DOWN: str = """
+    box 1 1 7 3 3 7 cave_air
+    set cobblestone_stairs[facing=south] 1,6,1 2,6,1 3,6,1 1,5,2 2,5,2 3,5,2 1,4,3 2,4,3 3,4,3 1,3,4 2,3,4 3,3,4 1,2,5 2,2,5 3,2,5 1,1,6 2,1,6 3,1,6
+    set stone_bricks 1,5,1 2,5,1 3,5,1 1,4,2 2,4,2 3,4,2 1,3,3 2,3,3 3,3,3 1,2,4 2,2,4 3,2,4 1,1,5 2,1,5 3,1,5
+    """
+
+fn entry(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, kind: minecraft.stronghold.Entry,
+    x: i32, y: i32,
+) {
+    let mid = x + 1
+    let far = x + 2
+    let up = y + 1
+    let top = y + 2
+    let posts = "set stone_bricks $x,$y,0 $x,$up,0 $x,$top,0 $mid,$top,0 $far,$top,0 $far,$up,0 $far,$y,0"
+    match kind {
+        .Opening => f.draw(mut l, mut random, "box $x $y 0 $far $top 0 cave_air"),
+        .WoodDoor => f.draw(mut l, mut random, """
+            $posts
+            set oak_door $mid,$y,0
+            set oak_door[half=upper] $mid,$up,0
+            """),
+        .Grates => f.draw(mut l, mut random, """
+            set cave_air $mid,$y,0 $mid,$up,0
+            set iron_bars[west=true] $x,$y,0 $x,$up,0
+            set iron_bars[east=true,west=true] $x,$top,0 $mid,$top,0 $far,$top,0
+            set iron_bars[east=true] $far,$up,0 $far,$y,0
+            """),
+        .IronDoor => f.draw(mut l, mut random, """
+            $posts
+            set iron_door $mid,$y,0
+            set iron_door[half=upper] $mid,$up,0
+            set stone_button[facing=north] $far,$up,1
+            set stone_button[facing=south] $far,$up,-1
+            """),
+    }
+}
+
+fn straight(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.stronghold.Piece,
+) {
+    f.draw(mut l, mut random, "box 1 1 6 3 3 6 cave_air")
+    for torch in ["east] 1,2,1", "west] 3,2,1", "east] 1,2,5", "west] 3,2,5"] {
+        if random.next_float() < 0.1 { f.draw(mut l, mut random, "set wall_torch[facing=$torch") }
+    }
+    if p.exits[0] { f.draw(mut l, mut random, "box 0 1 2 0 3 4 cave_air") }
+    if p.exits[1] { f.draw(mut l, mut random, "box 4 1 2 4 3 4 cave_air") }
+}
+
+fn five_crossing(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.stronghold.Piece,
+) {
+    if p.exits[0] { f.draw(mut l, mut random, "box 0 3 1 0 5 3 cave_air") }
+    if p.exits[2] { f.draw(mut l, mut random, "box 9 3 1 9 5 3 cave_air") }
+    if p.exits[1] { f.draw(mut l, mut random, "box 0 5 7 0 7 9 cave_air") }
+    if p.exits[3] { f.draw(mut l, mut random, "box 9 5 7 9 7 9 cave_air") }
+    f.draw(mut l, mut random, FIVE_CROSSING)
+}
+
+fn crossing(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.stronghold.Piece,
+) {
+    f.draw(mut l, mut random, CROSSING_EXITS)
+    match p.crossing {
+        0 => f.draw(mut l, mut random, CROSSING_PILLAR),
+        1 => f.draw(mut l, mut random, CROSSING_FOUNTAIN),
+        2 => {
+            f.draw(mut l, mut random, CROSSING_STORE)
+            let _ = f.chest(mut l, mut random, 3, 4, 8, "minecraft:chests/stronghold_crossing")
+        },
+        _ => {},
+    }
+}
+
+fn library(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.stronghold.Piece,
+) {
+    let table = "minecraft:chests/stronghold_library"
+    let cobweb = minecraft.structure_piece.state(l, "cobweb")
+    f.scatter(mut l, mut random, 0.07, [2, 1, 1, 11, 4, 13], cobweb, cobweb, false, false)
+    f.draw(mut l, mut random, LIBRARY)
+    if p.is_tall() { f.draw(mut l, mut random, LIBRARY_UPSTAIRS) }
+    let _ = f.chest(mut l, mut random, 3, 3, 5, table)
+    if !p.is_tall() { return }
+    f.draw(mut l, mut random, "set cave_air 12,9,1")
+    let _ = f.chest(mut l, mut random, 12, 8, 1, table)
+}
+
+fn portal_room(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut p: minecraft.stronghold.Piece,
+) {
+    f.draw(mut l, mut random, PORTAL_ROOM)
+    let eyes = [false; 12]
+    let complete = true
+    for i in 0..12u64 {
+        eyes[i] = random.next_float() > 0.9
+        complete = complete && eyes[i]
+    }
+    for i in 0..12u64 {
+        let along = (i % 3).to_i32()
+        let (facing, x, z) = match i / 3 {
+            0 => ("north", 4 + along, 8i32),
+            1 => ("south", 4 + along, 12i32),
+            2 => ("east", 3i32, 9 + along),
+            _ => ("west", 7i32, 9 + along),
+        }
+        f.draw(mut l, mut random, "set end_portal_frame[facing=$facing,eye=${eyes[i]}] $x,3,$z")
+    }
+    if complete { f.draw(mut l, mut random, "box 4 3 9 6 3 11 end_portal") }
+    let at = f.at(5, 3, 6)
+    if p.done || !f.has(at) { return }
+    p.done = true
+    minecraft.structure_piece.spawner(mut l, at, "silverfish")
+}
+
+fn filler(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.stronghold.Piece) {
+    let last = p.length() - 1
+    f.draw(mut l, mut random, """
+        box 0 0 0 4 4 $last stone_bricks
+        box 1 1 0 3 3 $last cave_air
+        """)
+}
+
+pub fn place(
+    mut p: minecraft.stronghold.Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
+) {
+    let f = minecraft.structure_piece.Frame { box: p.box, area: area, facing: .Some(minecraft.structure_piece.side_of(p.facing)), style: .Bricks }
+    if p.room == .Filler {
+        filler(f, mut l, mut random, p)
+        return
+    }
+    f.mix(mut l, mut random, [0, 0, 0, p.width() - 1, p.box.max_y - p.box.min_y, p.length() - 1], p.room != .PortalRoom)
+    let (x, y) = match p.room {
+        .RoomCrossing | .Library | .PortalRoom => (4i32, 1i32),
+        .FiveCrossing => (4i32, 3i32),
+        .StraightStairsDown | .StairsDown | .Start => (1i32, 7i32),
+        _ => (1i32, 1i32),
+    }
+    entry(f, mut l, mut random, if p.room == .PortalRoom { .Grates } else { p.entry }, x, y)
+    let to_left = p.facing == .North || p.facing == .East
+    match p.room {
+        .Straight => straight(f, mut l, mut random, p),
+        .PrisonHall => f.draw(mut l, mut random, PRISON_HALL),
+        .LeftTurn => f.draw(mut l, mut random, if to_left { "box 0 1 1 0 3 3 cave_air" } else { "box 4 1 1 4 3 3 cave_air" }),
+        .RightTurn => f.draw(mut l, mut random, if to_left { "box 4 1 1 4 3 3 cave_air" } else { "box 0 1 1 0 3 3 cave_air" }),
+        .RoomCrossing => crossing(f, mut l, mut random, p),
+        .StraightStairsDown => f.draw(mut l, mut random, STRAIGHT_STAIRS_DOWN),
+        .StairsDown | .Start => f.draw(mut l, mut random, STAIRS_DOWN),
+        .FiveCrossing => five_crossing(f, mut l, mut random, p),
+        .ChestCorridor => {
+            f.draw(mut l, mut random, CHEST_CORRIDOR)
+            if p.done || !f.has(f.at(3, 2, 3)) { return }
+            p.done = true
+            let _ = f.chest(mut l, mut random, 3, 2, 3, "minecraft:chests/stronghold_corridor")
+        },
+        .Library => library(f, mut l, mut random, p),
+        .PortalRoom => portal_room(f, mut l, mut random, mut p),
+        .Filler => {},
+    }
+}

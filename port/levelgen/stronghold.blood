@@ -1,4 +1,4 @@
-// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces: rooms and their boxes, without blocks.
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces: rooms and their boxes, and what a chunk saves of them.
 namespace minecraft.stronghold
 
 const MAX_DEPTH: i32 = 50
@@ -23,6 +23,9 @@ pub enum Room {
     Start
 }
 
+@derive(Copy, Eq)
+pub enum Entry { Opening, WoodDoor, Grates, IronDoor }
+
 @derive(Copy)
 struct Weight { room: Room, weight: i32, max: i32, deeper_than: i32, placed: i32 }
 
@@ -32,7 +35,10 @@ pub struct Piece {
     box: minecraft.structure_template.Box
     facing: minecraft.structure_template.Direction
     depth: i32
-    exits: [bool; 4]
+    exits: [bool; 4] = [false; 4]
+    entry: Entry = Entry.Opening
+    crossing: i32 = 0
+    done: bool = false
 }
 
 struct Layout { pieces: Vec<Piece>, pending: Vec<u64>, weights: Vec<Weight>, previous: Option<Room>, imposed: Option<Room>, portal: bool }
@@ -100,18 +106,19 @@ fn Layout.room(l: Layout, mut r: minecraft.random.RandomSource, room: Room, d: D
         box = oriented(d, -4, -1, 14, 6, 15)
         if !l.free(box) { return .None }
     }
-    let exits = [false; 4]
-    if room != Room.PortalRoom { let _ = r.next_int_bounded(5) }
+    let p = Piece { room: room, box: box, facing: d.facing, depth: depth }
+    if room == Room.PortalRoom { return .Some(p) }
+    p.entry = [Entry.Opening, Entry.Opening, Entry.WoodDoor, Entry.Grates, Entry.IronDoor][r.next_int_bounded(5).to_u64()]
     if room == Room.Straight {
-        exits[0] = r.next_int_bounded(2) == 0
-        exits[1] = r.next_int_bounded(2) == 0
+        p.exits[0] = r.next_int_bounded(2) == 0
+        p.exits[1] = r.next_int_bounded(2) == 0
     } else if room == Room.RoomCrossing {
-        let _ = r.next_int_bounded(5)
+        p.crossing = r.next_int_bounded(5)
     } else if room == Room.FiveCrossing {
-        for i in 0..3u64 { exits[i] = r.next_boolean() }
-        exits[3] = r.next_int_bounded(3) > 0
+        for i in 0..3u64 { p.exits[i] = r.next_boolean() }
+        p.exits[3] = r.next_int_bounded(3) > 0
     }
-    .Some(Piece { room: room, box: box, facing: d.facing, depth: depth, exits: exits })
+    .Some(p)
 }
 
 fn Layout.filler(l: Layout, d: Door, depth: i32) -> Option<Piece> {
@@ -120,7 +127,7 @@ fn Layout.filler(l: Layout, d: Door, depth: i32) -> Option<Piece> {
     if hit.min_y != box.min_y || box.min_y <= 1 { return .None }
     for shorter in 1..=2i32 {
         if hit.meets(oriented(d, -1, -1, 5, 5, 3 - shorter)) { continue }
-        return .Some(Piece { room: Room.Filler, box: oriented(d, -1, -1, 5, 5, 4 - shorter), facing: d.facing, depth: depth, exits: [false; 4] })
+        return .Some(Piece { room: Room.Filler, box: oriented(d, -1, -1, 5, 5, 4 - shorter), facing: d.facing, depth: depth })
     }
     .None
 }
@@ -239,7 +246,7 @@ fn try_layout(seed: i64, attempt: i64, chunk_x: i32, chunk_z: i32, world: minecr
     let x = chunk_x * 16 + 2
     let z = chunk_z * 16 + 2
     let box = minecraft.structure_template.Box { min_x: x, min_y: START_Y, min_z: z, max_x: x + 4, max_y: START_Y + 10, max_z: z + 4 }
-    let start = Piece { room: Room.Start, box: box, facing: facing, depth: 0, exits: [false; 4] }
+    let start = Piece { room: Room.Start, box: box, facing: facing, depth: 0 }
     let l = Layout { pieces: [start], pending: [], weights: weights(), previous: .None, imposed: .None, portal: false }
     l.children(mut r, start)
     while !l.pending.is_empty() {
@@ -262,8 +269,60 @@ pub fn generate(seed: i64, chunk_x: i32, chunk_z: i32, world: minecraft.provider
     }
 }
 
+fn Piece.along_z(p: Piece) -> bool { p.facing == .North || p.facing == .South }
+
+pub fn Piece.width(p: Piece) -> i32 { if p.along_z() { p.box.max_x - p.box.min_x + 1 } else { p.box.max_z - p.box.min_z + 1 } }
+
+pub fn Piece.length(p: Piece) -> i32 { if p.along_z() { p.box.max_z - p.box.min_z + 1 } else { p.box.max_x - p.box.min_x + 1 } }
+
+pub fn Piece.is_tall(p: Piece) -> bool { p.box.max_y - p.box.min_y + 1 > 6 }
+
 pub fn Piece.place(
     mut p: Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
-) {}
+) { minecraft.stronghold_blocks.place(mut p, mut l, mut random, area) }
 
-pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }
+pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound {
+    let id = match p.room {
+        .Straight => "shs",
+        .PrisonHall => "shph",
+        .LeftTurn => "shlt",
+        .RightTurn => "shrt",
+        .RoomCrossing => "shrc",
+        .StraightStairsDown => "shssd",
+        .StairsDown => "shsd",
+        .FiveCrossing => "sh5c",
+        .ChestCorridor => "shcc",
+        .Library => "shli",
+        .PortalRoom => "shpr",
+        .Filler => "shfc",
+        .Start => "shstart",
+    }
+    let c = minecraft.structure_piece.saved(id, p.box, .Some(minecraft.structure_piece.side_of(p.facing)), p.depth)
+    let entry = match p.entry {
+        .Opening => "OPENING",
+        .WoodDoor => "WOOD_DOOR",
+        .Grates => "GRATES",
+        .IronDoor => "IRON_DOOR",
+    }
+    c.put("EntryDoor", minecraft.nbt.Tag.text(entry))
+    match p.room {
+        .Straight => {
+            c.put("Left", minecraft.nbt.Tag.bool(p.exits[0]))
+            c.put("Right", minecraft.nbt.Tag.bool(p.exits[1]))
+        },
+        .FiveCrossing => {
+            c.put("leftLow", minecraft.nbt.Tag.bool(p.exits[0]))
+            c.put("leftHigh", minecraft.nbt.Tag.bool(p.exits[1]))
+            c.put("rightLow", minecraft.nbt.Tag.bool(p.exits[2]))
+            c.put("rightHigh", minecraft.nbt.Tag.bool(p.exits[3]))
+        },
+        .RoomCrossing => c.put("Type", .Int(p.crossing)),
+        .StairsDown | .Start => c.put("Source", minecraft.nbt.Tag.bool(p.room == .Start)),
+        .ChestCorridor => c.put("Chest", minecraft.nbt.Tag.bool(p.done)),
+        .Library => c.put("Tall", minecraft.nbt.Tag.bool(p.is_tall())),
+        .PortalRoom => c.put("Mob", minecraft.nbt.Tag.bool(p.done)),
+        .Filler => c.put("Steps", .Int(p.length())),
+        _ => {},
+    }
+    c
+}
