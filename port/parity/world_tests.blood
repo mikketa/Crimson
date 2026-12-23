@@ -1,0 +1,36 @@
+// Unit tests for world files: input that the game never writes, and folders that must not be touched.
+namespace minecraft.world_tests
+
+fn sample() -> minecraft.nbt.Tag {
+    let c = minecraft.nbt.Compound.new()
+    c.put("list", .List([.Int(1), minecraft.nbt.Tag.text("é")]))
+    c.put("longs", .LongArray([1, 2]))
+    .Compound(move c)
+}
+
+test "truncated tags are refused" {
+    let bytes = minecraft.nbt.write(sample())
+    assert minecraft.nbt.read(bytes) is .Some(_)
+    for n in 0..bytes.len() { assert minecraft.nbt.read(bytes.view_of()[0..n]) is .None }
+}
+
+test "putting a name twice replaces its value" {
+    let c = minecraft.nbt.Compound.new()
+    c.put("a", .Int(1))
+    c.put("a", .Int(2))
+    assert c.entries.len() == 1
+    assert c.entries[0].value is .Int(2)
+}
+
+test "a folder that holds something is refused" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("crimson")?
+        defer std.test.TempDir.close_quiet(move t)
+        let folder = std.path.join(t.path(), "world")
+        minecraft.save.prepare(folder)?
+        minecraft.save.prepare(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "level.dat"), [1])?
+        assert (try minecraft.save.prepare(folder)).is_err()
+        assert std.sys.Fs.read(std.path.join(folder, "level.dat"))?.len() == 1
+    }
+}

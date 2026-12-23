@@ -1,0 +1,189 @@
+// World files, in the same order as tools/WorldOracle.java. `dump` joins the main parity output.
+// `run` prints what `crimson world` must have saved, straight from the generator, for the game's own readers to confirm.
+namespace minecraft.world_parity
+
+const CHUNK_X: [i32; 6] = [0, -7, 40, 1000, -1875000, 311]
+const CHUNK_Z: [i32; 6] = [0, 12, -90, 1000, 1874999, -2048]
+const TEXTS: [str; 7] = ["", "minecraft:stone", "a\0b", "\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}", "é€", "😀 blood", "\u{10ffff}"]
+const BLOCK_COUNTS: [i32; 18] = [1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 100, 128, 129, 256, 257, 1000, 4096]
+const BIOME_COUNTS: [i32; 9] = [1, 2, 3, 4, 5, 8, 9, 17, 64]
+
+fn text_hash(s: str) -> u64 { minecraft.random.java_hash(s).to_i64().to_u64() }
+
+@overflow(wrap)
+fn tag_hash(t: minecraft.nbt.Tag) -> u64 {
+    let h = t.id().to_u64()
+    match t {
+        .End => {},
+        .Byte(v) => { h = minecraft.parity.mix(h, v.to_i64().to_u64()) },
+        .Short(v) => { h = minecraft.parity.mix(h, v.to_i64().to_u64()) },
+        .Int(v) => { h = minecraft.parity.mix(h, v.to_i64().to_u64()) },
+        .Long(v) => { h = minecraft.parity.mix(h, v.to_u64()) },
+        .Float(v) => { h = minecraft.parity.mix(h, v.to_bits().to_u64()) },
+        .Double(v) => { h = minecraft.parity.mix(h, v.to_bits()) },
+        .ByteArray(items) => { for v in items { h = minecraft.parity.mix(h, v.to_u64()) } },
+        .String(s) => { h = minecraft.parity.mix(h, text_hash(s)) },
+        .List(items) => { for v in items { h = minecraft.parity.mix(h, tag_hash(v)) } },
+        .Compound(c) => {
+            let sum: u64 = 0
+            for e in c.entries { sum += minecraft.parity.mix(text_hash(e.name), tag_hash(e.value)) }
+            h = minecraft.parity.mix(h, sum)
+        },
+        .IntArray(items) => { for v in items { h = minecraft.parity.mix(h, v.to_i64().to_u64()) } },
+        .LongArray(items) => { for v in items { h = minecraft.parity.mix(h, v) } },
+    }
+    h
+}
+
+fn bytes_hash(bytes: [u8]) -> u64 {
+    let h: u64 = 0
+    for v in bytes { h = minecraft.parity.mix(h, v.to_u64()) }
+    h
+}
+
+fn single(name: str, move value: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
+    let c = minecraft.nbt.Compound.new()
+    c.put(name, move value)
+    .Compound(move c)
+}
+
+fn samples() -> Vec<minecraft.nbt.Tag> {
+    let long_text: str = ""
+    for _ in 0..21845u64 { long_text.push("€") }
+    let too_long = long_text.clone()
+    too_long.push("a")
+    let out: Vec<minecraft.nbt.Tag> = [
+        .Byte(-5), .Short(-300), .Int(std.i32.MIN), .Long(std.i64.MIN), .Float(-1.5), .Double(0.1),
+        .ByteArray([0, 127, 128, 255]), .IntArray([-1, 0, 65536]), .LongArray([0, 1, std.u64.MAX]),
+        .List([]), .List([.Int(7), .Int(-7)]), .List([.List([]), .List([.Short(1)])]),
+        .List([.Int(7), minecraft.nbt.Tag.text("x"), .Compound(minecraft.nbt.Compound.new()), single("", .Int(3)), single("a", .Int(4))]),
+        .List([single("", .Int(3)), single("b", .Byte(1))]), .Compound(minecraft.nbt.Compound.new()),
+        .String(move long_text), .String(move too_long),
+    ]
+    for s in TEXTS { out.push(minecraft.nbt.Tag.text(s)) }
+    out
+}
+
+fn dump_nbt(mut b: std.bytes.Bytes) {
+    for t in samples() {
+        for name in TEXTS {
+            let bytes = minecraft.nbt.write(single(name, t.clone()))
+            minecraft.parity.line(mut b, "nbt_size", bytes.len())
+            minecraft.parity.line(mut b, "nbt_bytes", bytes_hash(bytes))
+            minecraft.parity.line(mut b, "nbt_read", match minecraft.nbt.read(bytes) { .Some(found) => tag_hash(found), .None => 0 })
+        }
+    }
+}
+
+fn dump_packed(mut b: std.bytes.Bytes, count: i32, biomes: bool) {
+    let r = minecraft.parity.source(false, count.to_i64())
+    let values: Vec<u32> = []
+    for _ in 0..(if biomes { 64u64 } else { 4096 }) { values.push(r.next_int_bounded(count).to_u32()) }
+    let p = if biomes { minecraft.palette.pack_biomes(values) } else { minecraft.palette.pack_blocks(values) }
+    minecraft.parity.line(mut b, "palette_bits", p.bits)
+    minecraft.parity.line(mut b, "palette_size", p.palette.len())
+    for v in p.palette { minecraft.parity.line(mut b, "palette_entry", v.to_u64()) }
+    for v in p.data { minecraft.parity.line(mut b, "palette_data", v) }
+}
+
+fn dump_chunks(mut b: std.bytes.Bytes, root: str, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let g = minecraft.generator.Generator.load(root, "minecraft:overworld", seed)?
+    for n in 0..6u64 {
+        let c = g.fill(CHUNK_X[n], CHUNK_Z[n])
+        if minecraft.save.chunk_tag(c, g.states, minecraft.save.biome_cells(c)) is .Compound(t) {
+            minecraft.parity.line(mut b, "chunk_fields", t.entries.len())
+            let names: Vec<str> = []
+            for e in t.entries { names.push(e.name.clone()) }
+            names.sort()
+            for name in names {
+                for e in t.entries {
+                    if e.name == name { minecraft.parity.line(mut b, "chunk_$name", tag_hash(e.value)) }
+                }
+            }
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    dump_nbt(mut b)
+    for count in BLOCK_COUNTS { dump_packed(mut b, count, false) }
+    for count in BIOME_COUNTS { dump_packed(mut b, count, true) }
+    for seed in minecraft.parity.DENSITY_SEEDS { dump_chunks(mut b, root, seed)? }
+}
+
+fn top(c: minecraft.chunk.Chunk, x: i32, z: i32, fluids: bool) -> u64 {
+    let found = c.min_y
+    for y in c.min_y..c.min_y + c.height {
+        let s = c.get(x, y, z)
+        if s.is_solid() || (fluids && s.is_fluid()) { found = y + 1 }
+    }
+    found.to_i64().to_u64()
+}
+
+fn print_chunk(mut b: std.bytes.Bytes, c: minecraft.chunk.Chunk, states: minecraft.block.States) {
+    let hashes: Vec<u64> = []
+    for name in states.names { hashes.push(text_hash(name)) }
+    let updates: Vec<u64> = []
+    for _ in 0..c.height.to_u64() / 16 { updates.push(0) }
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let column: u64 = 0
+            for y in c.min_y..c.min_y + c.height { column = minecraft.parity.mix(column, hashes[c.get(x, y, z).id.to_u64()]) }
+            minecraft.parity.line(mut b, "saved_blocks", column)
+            let i = (x + z * 16).to_u64()
+            minecraft.parity.line(mut b, "saved_ocean_floor_wg", c.ocean_floor[i].to_i64().to_u64())
+            minecraft.parity.line(mut b, "saved_world_surface_wg", c.world_surface[i].to_i64().to_u64())
+            minecraft.parity.line(mut b, "saved_ocean_floor", top(c, x, z, false))
+            minecraft.parity.line(mut b, "saved_motion_blocking", top(c, x, z, true))
+            for down in 1..=c.height {
+                let y = c.min_y + c.height - down
+                if !c.fluid_updates.contains(c.index(x, y, z)) { continue }
+                let s = ((y - c.min_y) / 16).to_u64()
+                updates[s] = minecraft.parity.mix(updates[s], ((z * 256) + ((y & 15) * 16) + x).to_u64())
+            }
+        }
+    }
+    for u in updates { minecraft.parity.line(mut b, "saved_fluid_updates", u) }
+    let biomes = minecraft.save.biome_cells(c)
+    let hash: u64 = 0
+    for i in 0..biomes.cells.len() {
+        hash = minecraft.parity.mix(hash, text_hash(biomes.names[biomes.cells[i].to_u64()]))
+        if i % 64 == 63 {
+            minecraft.parity.line(mut b, "saved_biomes", hash)
+            hash = 0
+        }
+    }
+}
+
+fn write_oversized(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = minecraft.parity.source(false, 1)
+    let noise: Vec<u64> = []
+    for _ in 0..150000u64 { noise.push(r.next_long().to_u64()) }
+    let file = minecraft.region.Region.new(folder, -1, 0)
+    file.put(-1, 5, minecraft.nbt.write(single("small", .Int(5))), 1)?
+    file.put(-32, 31, minecraft.nbt.write(single("noise", .LongArray(move noise))), 2)?
+    file.put(-2, 0, minecraft.nbt.write(single("small", .Int(6))), 3)?
+    file.save()?
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let seed = minecraft.slice.option(args, 1, 0)?
+    let radius = minecraft.slice.option(args, 2, 0)?.to_i32()
+    let g = minecraft.generator.Generator.load(args[0], "minecraft:overworld", seed)?
+    let b = std.bytes.Bytes.new()
+    minecraft.parity.line(mut b, "saved_seed", seed.to_u64())
+    for z in -radius..radius + 1 {
+        for x in -radius..radius + 1 { print_chunk(mut b, g.fill(x, z), g.states) }
+    }
+    write_oversized(args[3])?
+    std.sys.Stdio.write_out(b)?
+}

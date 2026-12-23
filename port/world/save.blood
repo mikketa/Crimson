@@ -1,0 +1,240 @@
+// Writes generated chunks as a world folder that Minecraft 26.3 opens, with the seed and the normal world preset.
+// Arguments: the game's data folder, the seed, a new or empty folder, then optionally the radius in chunks around chunk 0, 0.
+// Chunks are saved with the "terrain" status: the game keeps their blocks, then adds features, light and mobs itself.
+namespace minecraft.save
+
+const DATA_VERSION: i32 = 5023
+const STORAGE_VERSION: i32 = 19133
+const VERSION_NAME: str = "26.3"
+const OVERWORLD: str = "minecraft:overworld"
+const DEFAULT_RADIUS: i64 = 8
+
+pub struct BiomeCells { names: Vec<str>, cells: Vec<u32> }
+
+pub fn biome_cells(c: minecraft.chunk.Chunk) -> BiomeCells {
+    let cells: Vec<u32> = []
+    for _ in 0..c.height.to_u64() * 4 { cells.push(0) }
+    BiomeCells { names: ["minecraft:plains"], cells: move cells }
+}
+
+fn container(p: minecraft.palette.Packed, names: Vec<str>) -> minecraft.nbt.Tag {
+    let palette: Vec<minecraft.nbt.Tag> = []
+    for id in p.palette { palette.push(minecraft.nbt.Tag.text(names[id.to_u64()])) }
+    let t = minecraft.nbt.Compound.new()
+    t.put("palette", .List(move palette))
+    if p.bits > 0 { t.put("data", .LongArray(p.data.clone())) }
+    .Compound(move t)
+}
+
+fn section(c: minecraft.chunk.Chunk, states: minecraft.block.States, biomes: BiomeCells, index: i32) -> minecraft.nbt.Tag {
+    let bottom = c.min_y + index * 16
+    let blocks: Vec<u32> = Vec.with_capacity(4096)
+    for y in bottom..bottom + 16 {
+        for z in 0..16i32 {
+            for x in 0..16i32 { blocks.push(c.blocks[c.index(x, y, z)].id) }
+        }
+    }
+    let first = index.to_u64() * 64
+    let t = minecraft.nbt.Compound.new()
+    t.put("block_states", container(minecraft.palette.pack_blocks(blocks), states.names))
+    t.put("biomes", container(minecraft.palette.pack_biomes(biomes.cells.slice(first, first + 64)), biomes.names))
+    t.put("Y", .Byte((bottom >> 4).to_i8()))
+    .Compound(move t)
+}
+
+@derive(Copy, Eq)
+enum Opaque { NotAir, Solid, SolidOrFluid }
+
+fn Opaque.test(o: Opaque, s: minecraft.block.State) -> bool {
+    match o {
+        .NotAir => s != minecraft.block.AIR,
+        .Solid => s.is_solid(),
+        .SolidOrFluid => s.is_solid() || s.is_fluid(),
+    }
+}
+
+fn primed(c: minecraft.chunk.Chunk, opaque: Opaque) -> Vec<i32> {
+    let out: Vec<i32> = Vec.with_capacity(256)
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let y = c.min_y + c.height
+            while y > c.min_y && !opaque.test(c.blocks[c.index(x, y - 1, z)]) { y -= 1 }
+            out.push(y)
+        }
+    }
+    out
+}
+
+fn heightmap(c: minecraft.chunk.Chunk, heights: Vec<i32>) -> minecraft.nbt.Tag {
+    let values: Vec<u32> = Vec.with_capacity(256)
+    for h in heights { values.push((h - c.min_y).to_u32()) }
+    .LongArray(minecraft.palette.pack_bits(values, minecraft.palette.ceil_log2(c.height.to_u64() + 1)))
+}
+
+fn heightmaps(c: minecraft.chunk.Chunk) -> minecraft.nbt.Tag {
+    let t = minecraft.nbt.Compound.new()
+    let motion_blocking = heightmap(c, primed(c, .SolidOrFluid))
+    t.put("WORLD_SURFACE_WG", heightmap(c, c.world_surface))
+    t.put("WORLD_SURFACE", heightmap(c, primed(c, .NotAir)))
+    t.put("OCEAN_FLOOR_WG", heightmap(c, c.ocean_floor))
+    t.put("OCEAN_FLOOR", heightmap(c, primed(c, .Solid)))
+    t.put("MOTION_BLOCKING", motion_blocking.clone())
+    t.put("MOTION_BLOCKING_NO_LEAVES", move motion_blocking)
+    .Compound(move t)
+}
+
+fn post_processing(c: minecraft.chunk.Chunk) -> minecraft.nbt.Tag {
+    let height = c.height.to_u64()
+    let order: Vec<u64> = []
+    for i in c.fluid_updates.items_view() { order.push(i / height * height + height - 1 - i % height) }
+    order.sort()
+    let sections: Vec<Vec<minecraft.nbt.Tag>> = []
+    for _ in 0..height / 16 { sections.push([]) }
+    for i in order {
+        let column = i / height
+        let y = height - 1 - i % height
+        sections[y / 16].push(.Short(((column % 16) | ((y % 16) << 4) | ((column / 16) << 8)).to_i16()))
+    }
+    let out: Vec<minecraft.nbt.Tag> = []
+    for s in move sections { out.push(.List(move s)) }
+    .List(move out)
+}
+
+pub fn chunk_tag(c: minecraft.chunk.Chunk, states: minecraft.block.States, biomes: BiomeCells) -> minecraft.nbt.Tag {
+    let sections: Vec<minecraft.nbt.Tag> = []
+    for i in 0..c.height / 16 { sections.push(section(c, states, biomes, i)) }
+    let structures = minecraft.nbt.Compound.new()
+    structures.put("starts", .Compound(minecraft.nbt.Compound.new()))
+    structures.put("References", .Compound(minecraft.nbt.Compound.new()))
+    let t = minecraft.nbt.Compound.new()
+    t.put("DataVersion", .Int(DATA_VERSION))
+    t.put("xPos", .Int(c.x))
+    t.put("yPos", .Int(c.min_y >> 4))
+    t.put("zPos", .Int(c.z))
+    t.put("LastUpdate", .Long(0))
+    t.put("InhabitedTime", .Long(0))
+    t.put("Status", minecraft.nbt.Tag.text("minecraft:terrain"))
+    t.put("sections", .List(move sections))
+    for name in ["block_entities", "entities", "block_ticks", "fluid_ticks"] { t.put(name, .List([])) }
+    t.put("PostProcessing", post_processing(c))
+    t.put("Heightmaps", heightmaps(c))
+    t.put("structures", .Compound(move structures))
+    .Compound(move t)
+}
+
+fn level_tag(name: str, millis: i64) -> minecraft.nbt.Tag {
+    let version = minecraft.nbt.Compound.new()
+    version.put("Name", minecraft.nbt.Tag.text(VERSION_NAME))
+    version.put("Id", .Int(DATA_VERSION))
+    version.put("Snapshot", minecraft.nbt.Tag.bool(false))
+    version.put("Series", minecraft.nbt.Tag.text("main"))
+    let spawn = minecraft.nbt.Compound.new()
+    spawn.put("dimension", minecraft.nbt.Tag.text(OVERWORLD))
+    spawn.put("pos", .IntArray([0, 0, 0]))
+    spawn.put("yaw", .Float(0.0))
+    spawn.put("pitch", .Float(0.0))
+    let difficulty = minecraft.nbt.Compound.new()
+    difficulty.put("difficulty", minecraft.nbt.Tag.text("normal"))
+    difficulty.put("hardcore", minecraft.nbt.Tag.bool(false))
+    difficulty.put("locked", minecraft.nbt.Tag.bool(false))
+    let t = minecraft.nbt.Compound.new()
+    t.put("ServerBrands", .List([]))
+    t.put("WasModded", minecraft.nbt.Tag.bool(false))
+    t.put("Version", .Compound(move version))
+    t.put("version_history", .List([.Int(DATA_VERSION)]))
+    t.put("DataVersion", .Int(DATA_VERSION))
+    t.put("GameType", .Int(0))
+    t.put("spawn", .Compound(move spawn))
+    t.put("Time", .Long(0))
+    t.put("LastPlayed", .Long(millis))
+    t.put("LevelName", minecraft.nbt.Tag.text(name))
+    t.put("version", .Int(STORAGE_VERSION))
+    t.put("allowCommands", minecraft.nbt.Tag.bool(false))
+    t.put("initialized", minecraft.nbt.Tag.bool(false))
+    t.put("difficulty_settings", .Compound(move difficulty))
+    let root = minecraft.nbt.Compound.new()
+    root.put("Data", .Compound(move t))
+    .Compound(move root)
+}
+
+fn from_json(c: std.json.Cursor) -> minecraft.nbt.Tag fails { std.json.Bad } {
+    match c.kind()? {
+        .Object => {
+            let t = minecraft.nbt.Compound.new()
+            let fields = c
+            while fields.next_field()? is .Some(f) { t.put(f.key_str()?, from_json(f.value)?) }
+            .Compound(move t)
+        },
+        _ => .String(c.as_str()?),
+    }
+}
+
+fn settings_tag(root: str, seed: i64) -> minecraft.nbt.Tag
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let text = l.read("world_preset", "minecraft:normal")?
+    let bytes = std.bytes.of_str(text)
+    let data = minecraft.nbt.Compound.new()
+    data.put("seed", .Long(seed))
+    data.put("generate_structures", minecraft.nbt.Tag.bool(true))
+    data.put("bonus_chest", minecraft.nbt.Tag.bool(false))
+    data.put("dimensions", from_json(std.json.Cursor.new(bytes).field("dimensions")?)?)
+    let t = minecraft.nbt.Compound.new()
+    t.put("data", .Compound(move data))
+    t.put("DataVersion", .Int(DATA_VERSION))
+    .Compound(move t)
+}
+
+fn write_compressed(path: str, t: minecraft.nbt.Tag) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.compress.gzip.compress(minecraft.nbt.write(t)))?
+}
+
+fn prepare(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? {
+        let found = std.sys.Fs.list_lossless(folder)?
+        if !found.entries.is_empty() || !found.invalid.is_empty() { fail std.sys.io(.NotEmpty, folder) }
+    }
+    std.sys.Fs.make_dir_all(folder)?
+}
+
+fn write_region(mut g: minecraft.generator.Generator, folder: str, region_x: i32, region_z: i32, radius: i32, seconds: u32)
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let r = minecraft.region.Region.new(folder, region_x, region_z)
+    for z in region_z * 32..region_z * 32 + 32 {
+        for x in region_x * 32..region_x * 32 + 32 {
+            if x < -radius || x > radius || z < -radius || z > radius { continue }
+            let c = g.fill(x, z)
+            r.put(x, z, minecraft.nbt.write(chunk_tag(c, g.states, biome_cells(c))), seconds)?
+        }
+    }
+    r.save()?
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let root = args[0]
+    let seed = minecraft.slice.option(args, 1, 0)?
+    let folder = args[2]
+    let requested = minecraft.slice.option(args, 3, DEFAULT_RADIUS)?
+    if requested < 0 || requested > 1000 { fail std.Malformed { at: 3 } }
+    let radius = requested.to_i32()
+    let name = std.path.file_name(std.sys.Fs.resolve(folder)?)?
+    let settings = settings_tag(root, seed)?
+    let g = minecraft.generator.Generator.load(root, OVERWORLD, seed)?
+    let millis = std.sys.Clock.wall().ns / 1_000_000
+    prepare(folder)?
+    let regions = std.path.join(folder, "dimensions/minecraft/overworld/region")
+    std.sys.Fs.make_dir_all(regions)?
+    for z in (-radius) >> 5..(radius >> 5) + 1 {
+        for x in (-radius) >> 5..(radius >> 5) + 1 { write_region(mut g, regions, x, z, radius, (millis / 1000).to_u32())? }
+    }
+    std.sys.Fs.make_dir_all(std.path.join(folder, "data/minecraft"))?
+    write_compressed(std.path.join(folder, "data/minecraft/world_gen_settings.dat"), settings)?
+    write_compressed(std.path.join(folder, "level.dat"), level_tag(name, millis))?
+    let side = (radius * 2 + 1).to_u64()
+    std.sys.Stdio.write_out(std.bytes.of_str("${side * side} chunks written to $folder\n"))?
+}

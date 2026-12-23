@@ -10,6 +10,8 @@ MC_JAR="${MC_JAR:-$ref/minecraft/versions/26.3/26.3.jar}"
 MC_LIBS="${MC_LIBS:-$ref/minecraft/libraries}"
 MC_JAVA="${MC_JAVA:-$ref/jdk}"
 blood="${BLOOD:-$HOME/.blood/bin/blood}"
+seed=42
+radius=6
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
@@ -28,5 +30,19 @@ else
     echo "differences by category (Java: $total lines, Blood: $(wc -l < "$out/blood.txt")):"
     { diff "$out/java.txt" "$out/blood.txt" || true; } | awk '/^[<>]/{n[$1" "$2]++} END{for(k in n) print n[k], k}' | sort -nr | head -30
     { diff "$out/java.txt" "$out/blood.txt" || true; } | head -12
+    exit 1
+fi
+
+mkdir -p "$out/saves" "$out/oversized"
+"$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
+"$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/oversized" > "$out/world_blood.txt"
+(cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" oversized world_java.txt > world.log 2>&1) \
+    || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
+if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
+    echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
+    grep -o 'server: .*' "$out/world.log"
+else
+    echo "the game reads the saved world differently:"
+    { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
     exit 1
 fi

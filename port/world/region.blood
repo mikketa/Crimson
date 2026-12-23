@@ -1,0 +1,50 @@
+// Port of the files written by net.minecraft.world.level.chunk.storage.RegionFile, compressed with zlib like the game's default.
+// A chunk of 256 sectors or more goes to its own .mcc file.
+namespace minecraft.region
+
+const SECTOR: u64 = 4096
+const CHUNK_HEADER: u64 = 5
+const DEFLATE: u8 = 2
+const EXTERNAL: u8 = 128
+
+pub struct Region { folder: str, x: i32, z: i32, offsets: Vec<u32>, timestamps: Vec<u32>, sectors: std.bytes.Bytes }
+
+pub fn Region.new(folder: str, x: i32, z: i32) -> Region {
+    let offsets: Vec<u32> = []
+    let timestamps: Vec<u32> = []
+    for _ in 0..1024u64 {
+        offsets.push(0)
+        timestamps.push(0)
+    }
+    Region {
+        folder: folder.clone(), x: x, z: z, offsets: move offsets, timestamps: move timestamps, sectors: std.bytes.Bytes.new()
+    }
+}
+
+pub fn Region.put(mut r: Region, chunk_x: i32, chunk_z: i32, nbt: [u8], seconds: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stream = std.compress.deflate.deflate_zlib(nbt)
+    let first = 2 + r.sectors.len() / SECTOR
+    let count = (stream.len() + CHUNK_HEADER + SECTOR - 1) / SECTOR
+    if count >= 256 {
+        std.sys.Fs.write_atomic(std.path.join(r.folder, "c.$chunk_x.$chunk_z.mcc"), stream)?
+        r.sectors.push_u32_be(1)
+        r.sectors.push_byte(DEFLATE | EXTERNAL)
+        count = 1
+    } else {
+        r.sectors.push_u32_be(stream.len().to_u32() + 1)
+        r.sectors.push_byte(DEFLATE)
+        r.sectors.push_bytes(stream)
+    }
+    while r.sectors.len() % SECTOR != 0 { r.sectors.push_byte(0) }
+    let i = ((chunk_x & 31) + (chunk_z & 31) * 32).to_u64()
+    r.offsets[i] = ((first << 8) | count).to_u32()
+    r.timestamps[i] = seconds
+}
+
+pub fn Region.save(r: Region) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(2 * SECTOR + r.sectors.len())
+    for v in r.offsets { b.push_u32_be(v) }
+    for v in r.timestamps { b.push_u32_be(v) }
+    b.push_bytes(r.sectors)
+    std.sys.Fs.write_atomic(std.path.join(r.folder, "r.${r.x}.${r.z}.mca"), b)?
+}

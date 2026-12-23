@@ -283,6 +283,7 @@ public class Oracle {
         DimensionsOracle.run(lookup, Files.readAllLines(Path.of(args[0])));
         CarverOracle.dump(lookup);
         BiomesOracle.dump(lookup);
+        WorldOracle.dump(lookup);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }
