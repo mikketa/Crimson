@@ -88,12 +88,12 @@ fn Colors.new() -> Colors {
     let c = Colors { linear: [], srgb: [] }
     for i in 0..256u64 {
         let x = i.to_f32() / 255.0
-        let y = if x >= 0.04045 { minecraft.mth.power((x.to_f64() + 0.055) / 1.055, 2.4).to_f32() } else { x / 12.92 }
+        let y = if x >= 0.04045 { minecraft.libm.pow((x.to_f64() + 0.055) / 1.055, 2.4).to_f32() } else { x / 12.92 }
         c.linear.push(minecraft.mth.round(y * 1023.0).to_u32())
     }
     for i in 0..1024u64 {
         let x = i.to_f32() / 1023.0
-        let y = if x >= 0.0031308 { (1.055 * minecraft.mth.power(x.to_f64(), 0.4166666666666667) - 0.055).to_f32() } else { 12.92f32 * x }
+        let y = if x >= 0.0031308 { (1.055 * minecraft.libm.pow(x.to_f64(), 0.4166666666666667) - 0.055).to_f32() } else { 12.92f32 * x }
         c.srgb.push(minecraft.mth.round(y * 255.0).to_u32())
     }
     c
