@@ -111,6 +111,12 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
+| [`play`](port/play/play.blood) | A player who breaks, places and uses blocks: aim, speed and pauses of breaking, hotbar and 36 slots, picking a block | Armor, menus, crafting |
+| [`play/living`](port/play/living.blood) | Block changes with their flags, neighbor updates in order, heightmaps, light, waiting ticks of blocks and fluids | Random ticks, what entities do |
+| [`play/placing`](port/play/placing.blood) | The state that each block takes from the face, the look and its neighbors, and where it can't go | Tripwire hooks, block entities of placed items |
+| [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
+| [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
+| [`play/loot`](port/play/loot.blood) | Block loot, tools and their wear, experience | Enchantments, explosions, item components |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 | [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks as a server has them before their first tick: decoration, light, ticks, entities, structures, animals, and a border that the game continues | What the first tick changes |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
@@ -126,6 +132,18 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/hud`](port/client/hud.blood) | Place of the crosshair and the empty hotbar, wheel | Items, hearts, experience, attack indicator, 3D crosshair of `F3` |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
 | [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests and bells, crosshair and hotbar, offline mode for developers | Account, menus, sounds, entities, other block entities |
+
+## Blocks that don't react yet
+
+When a player meets one of these, `World.gaps` receives its name and nothing else happens:
+
+- **Machines:** pistons, comparators, dispensers, droppers, crafters, tripwires and their hooks, sculk sensors and shriekers, shelves, command and structure blocks.
+- **Blocks that make or hold entities:** primed TNT, golems and the wither, creaking hearts, silverfish of infested blocks, eggs that hatch, dried ghasts.
+- **Blocks that spread or fade:** fire, frosted ice, Nether portals, potent sulfur.
+- **Right clicks:** menus, beds, signs, food, records, books, compost, berries, respawn anchors, dragon eggs, bundles of candles on cakes, the potion and dye uses of cauldrons.
+- **Items:** axes, shovels, hoes and shears used on blocks, bone meal, empty buckets, tridents and snowballs. What a removed container held is reported too.
+
+These aren't ported either, and nothing reports them: random ticks, and the movement of dropped items and falling blocks, which are only events. Items that blocks neither drop nor place, such as flint and steel or full buckets, don't exist yet.
 
 ## Where the game differs from itself
 
