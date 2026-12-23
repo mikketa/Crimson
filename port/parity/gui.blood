@@ -1,0 +1,194 @@
+// Fonts, languages, widgets and screens, in the same order as tools/GuiOracle.java.
+namespace minecraft.gui_parity
+
+const LANGUAGES: [str; 3] = ["en_us", "fr_fr", "ja_jp"]
+const CODES: str = "0123456789abcdeflmnorAFLRx"
+
+pub fn mix(h: u64, v: i32) -> u64 { minecraft.parity.mix(h, v.to_i64().to_u64()) }
+
+pub fn mix_f(h: u64, v: f32) -> u64 { minecraft.parity.mix(h, (v + 0.0).to_bits().to_u64()) }
+
+pub fn mix_units(h: u64, units: [u16]) -> u64 {
+    let out = mix(h, units.len().to_i32())
+    for u in units { out = minecraft.parity.mix(out, u.to_u64()) }
+    out
+}
+
+pub fn mix_str(h: u64, s: str) -> u64 { mix_units(h, minecraft.text.units(s)) }
+
+fn flag(f: minecraft.text.Flag) -> i32 {
+    match f {
+        .Unset => 0,
+        .On => 1,
+        .Off => 2,
+    }
+}
+
+pub fn mix_text(h: u64, t: minecraft.text.Text) -> u64 {
+    let out = h
+    for s in t.spans {
+        if s.text.is_empty() { continue }
+        out = mix(mix_units(out, s.text), s.style.color)
+        out = mix(mix(mix(out, flag(s.style.bold)), flag(s.style.italic)), flag(s.style.underlined))
+        out = mix(mix(out, flag(s.style.struck)), s.style.font.to_i32())
+        if s.style.shadowed { out = minecraft.parity.mix(out, s.style.shadow.to_u64()) }
+    }
+    out
+}
+
+pub fn chance(mut r: minecraft.random.RandomSource, percent: i32) -> bool { r.next_int_bounded(100) < percent }
+
+fn some_flag(mut r: minecraft.random.RandomSource) -> minecraft.text.Flag {
+    match r.next_int_bounded(5) {
+        0 => .On,
+        1 => .Off,
+        _ => .Unset,
+    }
+}
+
+fn put(mut u: Vec<u16>, at: u64, v: u16) {
+    u.push(v)
+    for i in at..u.len() - 1 {
+        let last = u[u.len() - 1]
+        u[u.len() - 1] = u[i]
+        u[i] = last
+    }
+}
+
+pub fn some_units(mut r: minecraft.random.RandomSource, words: [str]) -> Vec<u16> {
+    let u = minecraft.text.units(words[r.next_int_bounded(words.len().to_i32()).to_u64()])
+    let count: i32 = if chance(mut r, 40) { 1 + r.next_int_bounded(4) } else { 0 }
+    for _ in 0..count {
+        let at = r.next_int_bounded(u.len().to_i32() + 1).to_u64()
+        match r.next_int_bounded(6) {
+            0 => put(mut u, at, 10),
+            1 => {
+                put(mut u, at, 0xDE00)
+                put(mut u, at, 0xD83D)
+            },
+            2 => put(mut u, at, (0xD800 + r.next_int_bounded(0x800)).to_u16()),
+            _ => {
+                put(mut u, at, CODES.byte(r.next_int_bounded(CODES.len().to_i32()).to_u64()).to_u16())
+                put(mut u, at, 0xA7)
+            },
+        }
+    }
+    u
+}
+
+pub fn some_text(mut r: minecraft.random.RandomSource, words: [str]) -> minecraft.text.Text {
+    let out = minecraft.text.Text.empty()
+    for _ in 0..1 + r.next_int_bounded(3) {
+        let s = minecraft.text.Style {}
+        if chance(mut r, 40) { s.color = r.next_int_bounded(0x1000000) }
+        s.bold = some_flag(mut r)
+        s.italic = some_flag(mut r)
+        s.underlined = some_flag(mut r)
+        s.struck = some_flag(mut r)
+        if chance(mut r, 15) {
+            s.shadowed = true
+            s.shadow = r.next_int().to_u32()
+        }
+        if chance(mut r, 15) { s.font = 1 + r.next_int_bounded(3).to_u32() }
+        out.spans.push(minecraft.text.Span { text: some_units(mut r, words), style: s })
+    }
+    out
+}
+
+pub fn mix_line(h: u64, f: minecraft.font.Fonts, l: minecraft.font.Line) -> u64 {
+    let out = h
+    for q in l.quads {
+        for i in 0..4u64 {
+            out = mix_f(mix_f(out, q.x[i]), q.y[i])
+            out = minecraft.parity.mix(out, q.color.to_u64())
+        }
+    }
+    if l.bounds.rect() is .Some(r) { out = mix(mix(mix(mix(out, r.x), r.y), r.w), r.h) }
+    out
+}
+
+fn dump_glyphs(mut b: std.bytes.Bytes, f: minecraft.font.Fonts) {
+    for font in 0..4u32 {
+        let h: u64 = 0
+        let count: u64 = 0
+        for code in 0..0x20000u32 {
+            if code >= 0x3000 && code % 37 != 0 { continue }
+            let id = f.find(font, code)
+            if id == 0 { continue }
+            let g = f.glyphs[id.to_u64()]
+            h = mix_f(mix_f(mix_f(mix(h, code.to_i32()), g.advance), g.bold), g.shadow)
+            if g.width > 0 && (font == 0 || code < 0x3000) {
+                h = mix_f(mix_f(mix_f(h, g.right), g.up), g.down)
+                let p = f.picture(id)
+                h = mix(mix(h, p.width.to_i32()), p.height.to_i32())
+                for v in p.pixels { h = minecraft.parity.mix(h, (v >> 24).to_u64()) }
+            }
+            count += 1
+            if count % 64 == 0 { minecraft.parity.line(mut b, "glyphs", h) }
+        }
+        minecraft.parity.line(mut b, "glyphs", h)
+    }
+}
+
+fn dump_language(mut b: std.bytes.Bytes, l: minecraft.language.Language) {
+    let keys = l.words.keys()
+    keys.sort()
+    let args = [minecraft.text.Text.of("un"), minecraft.text.Text.of("deux"), minecraft.text.Text.of("trois")]
+    let h: u64 = 0
+    for i in 0..keys.len() {
+        h = mix_str(mix_str(h, keys[i]), l.word(keys[i]))
+        h = mix_str(h, l.filled(keys[i], args[0..i % 4]).string())
+        if i % 8 == 7 { minecraft.parity.line(mut b, "language", h) }
+    }
+    minecraft.parity.line(mut b, "language", h)
+}
+
+fn dump_text(mut b: std.bytes.Bytes, f: minecraft.font.Fonts, words: [str], seed: i64) {
+    let r = minecraft.parity.source(false, seed)
+    for i in 0..2500u64 {
+        let t = some_text(mut r, words)
+        let width = 1 + r.next_int_bounded(400)
+        let h = mix(mix_text(0, t), f.width_of(t))
+        for line in f.split(t, width) { h = mix(mix_text(h, line), 7) }
+        h = mix_text(mix(h, 8), f.head_of(t, width))
+        let letters = t.visual()
+        let x = if i % 2 == 0 { r.next_int_bounded(500).to_f32() } else { r.next_float() * 300.0 }
+        let y = if i % 2 == 0 { r.next_int_bounded(500).to_f32() } else { r.next_float() * 300.0 }
+        let color = r.next_int().to_u32()
+        if chance(mut r, 50) { color = color | 0xFF00_0000 }
+        let shadowed = chance(mut r, 50)
+        let background = if chance(mut r, 20) { r.next_int().to_u32() } else { 0 }
+        minecraft.parity.line(mut b, "text_split", h)
+        minecraft.parity.line(mut b, "text_drawn", mix_line(0, f, f.lay(letters, x, y, color, shadowed, background)))
+        let u = some_units(mut r, words)
+        h = mix(mix(mix(0, f.width_plain(u)), f.head(u, width).to_i32()), f.tail(u, width).to_i32())
+        for c in f.cuts(u, width, i % 2 == 0) { h = mix(mix(mix(h, c.start.to_i32()), c.end.to_i32()), c.style.color) }
+        let from = r.next_int_bounded(u.len().to_i32() + 1).to_u64()
+        for dir in [-2i32, -1, 1, 2] { h = mix(h, minecraft.font.word(u, dir, from, dir.abs() == 1).to_i32()) }
+        minecraft.parity.line(mut b, "text_plain", h)
+    }
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let files = minecraft.assets.Assets.open(args[0], args[1])?
+    let b = std.bytes.Bytes.new()
+    let fonts = minecraft.font.Fonts.load(files)?
+    dump_glyphs(mut b, fonts)
+    let seed: i64 = 0
+    for code in LANGUAGES {
+        let language = minecraft.language.Language.load(files, code)?
+        dump_language(mut b, language)
+        let words: Vec<str> = []
+        let keys = language.words.keys()
+        keys.sort()
+        for k in keys { words.push(language.word(k)) }
+        for mode in 0..4u64 {
+            if mode > 0 && seed % 3 == 0 { continue }
+            fonts.choose(mode == 1, mode == 2)
+            dump_text(mut b, fonts, words, seed * 10 + mode.to_i64())
+        }
+        fonts.choose(false, false)
+        seed += 1
+    }
+    std.sys.Stdio.write_out(b)?
+}

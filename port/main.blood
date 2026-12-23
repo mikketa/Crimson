@@ -1,7 +1,7 @@
 // The command line: `slice` and `render` draw a world, `world` saves it for the game, and the `parity` commands print what tools/parity.sh compares.
 namespace minecraft
 
-const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--at X,Z] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson resave DATA FOLDER\n  crimson continue DATA FOLDER [RADIUS] [--at X,Z] [--dimension NAME]...\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-hold FOLDER\n  crimson parity-wake DATA FOLDER DIMENSION NOW\n  crimson parity-arrive DATA FOLDER\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n  crimson parity-mobs ASSETS ENTITIES [--talk]\n  crimson parity-items ASSETS [--talk]\n  crimson parity-sound PART FOLDER [ARGUMENT]...\n"
+const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--at X,Z] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson resave DATA FOLDER\n  crimson continue DATA FOLDER [RADIUS] [--at X,Z] [--dimension NAME]...\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-hold FOLDER\n  crimson parity-wake DATA FOLDER DIMENSION NOW\n  crimson parity-arrive DATA FOLDER\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n  crimson parity-mobs ASSETS ENTITIES [--talk]\n  crimson parity-items ASSETS [--talk]\n  crimson parity-sound PART FOLDER [ARGUMENT]...\n  crimson parity-gui ASSETS INDEX\n"
 
 pub fn main()
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
@@ -62,6 +62,8 @@ fn command()
         minecraft.items_parity.run(rest)?
     } else if rest.len() >= 2 && args[0] == "parity-sound" {
         minecraft.sound_parity.run(rest)?
+    } else if rest.len() == 2 && args[0] == "parity-gui" {
+        minecraft.gui_parity.run(rest)?
     } else {
         std.sys.Stdio.write_out(std.bytes.of_str(USAGE))?
     }
