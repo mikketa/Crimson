@@ -3,10 +3,18 @@ namespace minecraft.living
 
 pub fn World.hit(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     match w.family(state) {
-        "redstone_ore" => if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) },
+        "redstone_ore" => w.kindle(state, p),
         "dragon_egg" => w.missing(state),
         _ => (),
     }
+}
+
+fn World.kindle(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    for d in minecraft.pos.DIRECTIONS {
+        if w.level.terrain.generator.states.solid_render(w.get(p.plus(d))) { continue }
+        for _ in 0..2u64 { let _ = w.level.random.next_float() }
+    }
+    if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) }
 }
 
 fn World.is_masters(w: World, state: minecraft.block.State) -> bool {
