@@ -15,4 +15,4 @@ if ! cmp -s "$out/mobs/java.txt" "$out/mobs/blood.txt"; then
     { diff "$out/mobs/java.txt" "$out/mobs/blood.txt" || true; } | head -12
     exit 1
 fi
-echo "mobs: $(grep -vc '^ ' "$out/mobs/java.txt") entities, $(grep -c '^ ' "$out/mobs/java.txt") pieces, $(awk '/^ /{n+=$(NF-1)} END{print n}' "$out/mobs/java.txt") vertices, identical to those of the client"
+echo "mobs: $(grep -vc '^ ' "$out/mobs/java.txt") entities, $(grep -c '^ ' "$out/mobs/java.txt") pieces, $(awk '/^ / && $1 != "holds" {n+=$(NF-1)} END{print n}' "$out/mobs/java.txt") vertices, identical to those of the client"
