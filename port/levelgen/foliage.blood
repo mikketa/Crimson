@@ -22,9 +22,9 @@ fn Recipes.foliage_radius(r: Recipes, mut random: minecraft.random.RandomSource,
     }
 }
 
-fn put_leaves(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_leaves(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     g.foliage.insert(p)
-    let _ = l.set(p, state, false)
+    let _ = l.write(mut random, p, state, false)
 }
 
 fn Recipes.put_leaf(
@@ -34,7 +34,7 @@ fn Recipes.put_leaf(
     let state = r.provided_state(l, mut random, t.foliage, p)
     let wet = l.terrain.generator.states.fluid(l.get(p)).kind == .Water
     let soaked = l.terrain.generator.states.try_with(state, "waterlogged", if wet { "true" } else { "false" }) ?? state
-    put_leaves(mut l, mut g, p, soaked)
+    put_leaves(mut l, mut random, mut g, p, soaked)
     true
 }
 
@@ -256,7 +256,7 @@ fn Recipes.poplar_logs(
             let p = w.top.offset(x, y, z)
             if l.get(p) != r.provided_state(l, mut random, t.foliage, p) { continue }
             let log = turned(l, r.provided_state(l, mut random, t.trunk, p), if z == 0 { "x" } else { "z" })
-            put_leaves(mut l, mut g, p, log)
+            put_leaves(mut l, mut random, mut g, p, log)
         }
     }
 }

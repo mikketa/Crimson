@@ -3,8 +3,8 @@ namespace minecraft.recipes
 
 const STEM_CORNERS: f32 = 0.1
 
-fn grow_cap(mut l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State) {
-    if l.is_air(p) || l.traits.has(l.traits.mushroom_replaceable, l.get(p)) { let _ = l.set(p, state) }
+fn grow_cap(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    if l.is_air(p) || l.traits.has(l.traits.mushroom_replaceable, l.get(p)) { let _ = l.write(mut random, p, state) }
 }
 
 fn mushroom_fits(r: Recipes, l: minecraft.level.Level, m: HugeMushroom, origin: minecraft.pos.Pos, height: i32) -> bool {
@@ -54,13 +54,13 @@ fn Recipes.mushroom(
                         ("south", z == radius || (edge_x && z == radius - 1))
                     ])
                 }
-                grow_cap(mut l, origin.offset(x, y, z), state)
+                grow_cap(mut l, mut random, origin.offset(x, y, z), state)
             }
         }
     }
     for y in 0..height {
         let stem = r.provided_state(l, mut random, m.stem, origin)
-        grow_cap(mut l, origin.above(y), stem)
+        grow_cap(mut l, mut random, origin.above(y), stem)
     }
     true
 }
@@ -94,7 +94,7 @@ fn clear_way(mut l: minecraft.level.Level, p: minecraft.pos.Pos) {
     let old = l.get(p)
     let fluid = l.terrain.generator.states.fluid(old)
     if l.is_air(p.below()) || old.is_air() || old.is_fluid() { return }
-    l.journal.push(.Broken { at: p, old: old })
+    l.journal.push(.Broken { at: p, old: old, random: l.random.clone() })
     l.watched = false
     let _ = l.set(p, if fluid.kind == .Water { minecraft.block.WATER } else { minecraft.block.AIR }, false)
     l.watched = true

@@ -1,6 +1,7 @@
 // Saplings, mushrooms and moss that call the generator's features in a living world: port of TreeGrower and of ServerLevel's Feature.place.
 // A feature writes in minecraft.level as during generation, with its writes in a journal. They are then undone and made again one by one, so
-// that light, neighbors, ticks and heights follow. What a neighbor does to that is thus seen by the feature only once it is finished.
+// that light, neighbors, ticks and heights follow. When a write breaks a neighbor or draws a number, the feature runs again from its start
+// with that aftermath right after the same write, and goes on from there.
 namespace minecraft.living
 
 const GROWERS: str = """
@@ -150,34 +151,78 @@ fn Habit.flags(h: Habit, marked: bool) -> u32 {
 }
 
 fn World.grow(mut w: World, feature: u64, p: minecraft.pos.Pos, habit: Habit, placed: bool = false) -> bool {
-    w.focus(p)
-    let random = w.level.random.clone()
-    w.level.watched = true
-    let done = if placed { w.forest.recipes.place(mut w.level, mut random, feature, p) } else {
-        w.forest.recipes.grow(mut w.level, mut random, feature, p)
+    let start = w.level.random.clone()
+    let lived: Vec<minecraft.level.Written> = []
+    let next: u64 = 0
+    w.level.aftermaths = []
+    while true {
+        w.focus(p)
+        w.unwrite(lived)
+        let random = start.clone()
+        w.level.watched = true
+        let done = if placed { w.forest.recipes.place(mut w.level, mut random, feature, p) } else {
+            w.forest.recipes.grow(mut w.level, mut random, feature, p)
+        }
+        w.level.watched = false
+        let steps = std.mem.replace(mut w.level.journal, [])
+        w.unwrite(steps)
+        w.rewrite(lived)
+        let whole = true
+        while whole && next < steps.len() {
+            whole = w.live_through(next, steps[next], habit, mut lived)
+            next += 1
+        }
+        if whole {
+            w.level.random = random
+            return done
+        }
     }
-    w.level.watched = false
-    w.level.random = random
-    let steps = std.mem.replace(mut w.level.journal, [])
+    false
+}
+
+fn World.unwrite(mut w: World, steps: Vec<minecraft.level.Written>) {
     for i in 0..steps.len() {
         match steps[steps.len() - 1 - i] {
-            .Set { at, old, .. } | .Broken { at, old } => { let _ = w.level.set(at, old, false) },
+            .Set { at, old, .. } | .Broken { at, old, .. } | .Followed { at, old, .. } => { let _ = w.level.set(at, old, false) },
             .Asked { .. } => (),
         }
     }
-    for step in steps {
-        match step {
-            .Set { at, old: _, state, marked } => {
-                let _ = w.set(at, state, habit.flags(marked))
-            },
-            .Broken { at, .. } => { let _ = w.destroy(at, true) },
-            .Asked { at, state, fluid } => {
-                let before = w.level.random.clone()
-                w.ask_again(at, state, fluid, before)
-            },
-        }
+}
+
+fn World.rewrite(mut w: World, steps: Vec<minecraft.level.Written>) {
+    for step in steps { if step is .Set { at, state, .. } { let _ = w.level.set(at, state, false) } }
+}
+
+fn World.live_through(mut w: World, step: u64, written: minecraft.level.Written, habit: Habit, mut lived: Vec<minecraft.level.Written>) -> bool {
+    let first: u64 = 0
+    w.level.traced = true
+    match written {
+        .Set { at, state, marked, random, .. } => {
+            w.level.random = random.clone()
+            let _ = w.set(at, state, habit.flags(marked))
+            first = 1
+        },
+        .Broken { at, random, .. } => {
+            w.level.random = random.clone()
+            let _ = w.destroy(at, true)
+        },
+        .Asked { at, state, fluid } => {
+            let before = w.level.random.clone()
+            w.ask_again(at, state, fluid, before)
+        },
+        .Followed { .. } => (),
     }
-    done
+    w.level.traced = false
+    let made = std.mem.replace(mut w.level.journal, [])
+    let changes: Vec<(minecraft.pos.Pos, minecraft.block.State)> = []
+    for i in first..made.len() { if made[i] is .Set { at, state, .. } { changes.push((at, state)) } }
+    let same = match written {
+        .Set { random, .. } | .Broken { random, .. } => changes.is_empty() && random.lo == w.level.random.lo && random.hi == w.level.random.hi,
+        _ => true,
+    }
+    if !same { w.level.aftermaths.push(minecraft.level.Aftermath { step: step, random: w.level.random.clone(), changes: move changes }) }
+    for one in made { lived.push(one.clone()) }
+    same
 }
 
 fn World.grow_fungus(mut w: World, feature: u64, origin: minecraft.pos.Pos) {

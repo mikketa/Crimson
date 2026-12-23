@@ -38,12 +38,14 @@ pub struct Slot {
 @derive(Copy)
 pub struct Change { at: minecraft.pos.Pos, state: minecraft.block.State, seen: bool }
 
-@derive(Copy)
 pub enum Written {
-    Set { at: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State, marked: bool }
+    Set { at: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State, marked: bool, random: minecraft.random.RandomSource }
     Asked { at: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool }
-    Broken { at: minecraft.pos.Pos, old: minecraft.block.State }
+    Broken { at: minecraft.pos.Pos, old: minecraft.block.State, random: minecraft.random.RandomSource }
+    Followed { at: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State }
 }
+
+pub struct Aftermath { step: u64, random: minecraft.random.RandomSource, changes: Vec<(minecraft.pos.Pos, minecraft.block.State)> }
 
 pub struct Level {
     terrain: minecraft.terrain.Terrain
@@ -65,7 +67,9 @@ pub struct Level {
     random: minecraft.random.RandomSource
     changes: Vec<Change> = []
     watched: bool = false
+    traced: bool = false
     journal: Vec<Written> = []
+    aftermaths: Vec<Aftermath> = []
     keeps_lost: bool = false
     lost: Vec<minecraft.nbt.Compound> = []
 }
@@ -241,7 +245,9 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
         if state == minecraft.block.AIR && l.empty_section(slot, p.y) { return true }
         let i = l.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
         if l.slots[slot].guard == .Lit { l.changes.push(Change { at: p, state: state, seen: true }) }
-        if l.watched { l.journal.push(.Set { at: p, old: l.slots[slot].chunk.blocks[i], state: state, marked: mark }) }
+        if l.watched || l.traced {
+            l.journal.push(.Set { at: p, old: l.slots[slot].chunk.blocks[i], state: state, marked: mark, random: l.random.clone() })
+        }
         l.follow_entity(slot, p, l.slots[slot].chunk.blocks[i], state)
         l.slots[slot].chunk.blocks[i] = state
         for map in 0..4u64 {
@@ -251,7 +257,32 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
         }
     }
     if mark && l.traits.fluid_later(state) is .Some(up) { l.mark(p.above(up)) }
+    if l.watched { l.follow() }
     true
+}
+
+fn Level.follow(mut l: Level) {
+    if l.journal.is_empty() { return }
+    let step = l.journal.len() - 1
+    for i in 0..l.aftermaths.len() {
+        if l.aftermaths[i].step != step { continue }
+        l.watched = false
+        for (at, state) in l.aftermaths[i].changes.clone() {
+            l.journal.push(.Followed { at: at, old: l.get(at), state: state })
+            let _ = l.set(at, state, false)
+        }
+        l.watched = true
+        l.random = l.aftermaths[i].random.clone()
+        return
+    }
+}
+
+pub fn Level.write(mut l: Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, state: minecraft.block.State, mark: bool = true) -> bool {
+    if !l.watched { return l.set(p, state, mark) }
+    l.random = random.clone()
+    let done = l.set(p, state, mark)
+    random = l.random.clone()
+    done
 }
 
 fn place_in(p: minecraft.pos.Pos) -> u64 { ((p.x & 15) | ((p.z & 15) << 4) | ((p.y & 0xFFFF) << 8)).to_u64() }

@@ -124,8 +124,8 @@ fn Recipes.grow_tree(
     }
     let box = Box { low: low, x: high.x - low.x + 1, y: high.y - low.y + 1, z: high.z - low.z + 1, full: [] }
     box.full = Vec.filled((box.x * box.y * box.z).to_u64(), false)
-    count_distances(mut l, g, mut box)
     if l.watched { l.random = random.clone() }
+    count_distances(mut l, g, mut box)
     reshape_edges(mut l, box)
     if l.watched { random = l.random.clone() }
     true
@@ -235,27 +235,27 @@ fn Recipes.place_roots(
     for p in found {
         if l.traits.has(roots.muddy_in, l.get(p)) {
             let state = r.provided_state(l, mut random, roots.muddy, p)
-            put_root(mut l, mut g, p, state)
+            put_root(mut l, mut random, mut g, p, state)
             continue
         }
         if !root_fits(l, roots, p) { continue }
         let state = r.provided_state(l, mut random, roots.provider, p)
-        put_root(mut l, mut g, p, state)
+        put_root(mut l, mut random, mut g, p, state)
         let .Some(provider) = roots.above else { continue }
         if random.next_float() < roots.above_chance && l.is_air(p.above()) {
             let carpet = r.provided_state(l, mut random, provider, p.above())
-            put_root(mut l, mut g, p.above(), carpet)
+            put_root(mut l, mut random, mut g, p.above(), carpet)
         }
     }
     true
 }
 
-fn put_root(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_root(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     let kind = l.terrain.generator.states.fluid(l.get(p)).kind
     let wet = kind == .Water || kind == .FlowingWater
     let soaked = l.terrain.generator.states.try_with(state, "waterlogged", if wet { "true" } else { "false" }) ?? state
     g.roots.insert(p)
-    let _ = l.set(p, soaked, false)
+    let _ = l.write(mut random, p, soaked, false)
 }
 
 fn root_fits(l: minecraft.level.Level, roots: TreeRoots, p: minecraft.pos.Pos) -> bool {

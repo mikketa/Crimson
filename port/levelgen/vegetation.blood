@@ -130,15 +130,15 @@ fn Recipes.simple_block(r: Recipes, mut l: minecraft.level.Level, mut random: mi
         let s: view minecraft.block.States = l.terrain.generator.states
         if !above.is_air() && (s.fluid(state) != s.fluid(above) || !s.replaceable(above)) { return false }
         let lower = soaked(l, l.terrain.generator.states.with(state, "half", "lower"), p)
-        let _ = l.set(p, lower)
+        let _ = l.write(mut random, p, lower)
         let upper = soaked(l, l.terrain.generator.states.with(state, "half", "upper"), p.above())
-        let _ = l.set(p.above(), upper)
+        let _ = l.write(mut random, p.above(), upper)
     } else if l.terrain.generator.states.same_block(state, l.carpet) {
         if l.watched { l.random = random.clone() }
         lay_carpet(mut l, p)
         if l.watched { random = l.random.clone() }
     } else {
-        let _ = l.set(p, state)
+        let _ = l.write(mut random, p, state)
     }
     if k.ticks { l.schedule(p, l.get(p), false) }
     true
@@ -215,7 +215,7 @@ fn Recipes.column(r: Recipes, mut l: minecraft.level.Level, mut random: minecraf
     for layer in 0..heights.len() {
         for _ in 0..heights[layer] {
             let state = r.provided_state(l, mut random, k.states[layer], p)
-            let _ = l.set(p, state)
+            let _ = l.write(mut random, p, state)
             p = p.above(step)
         }
     }

@@ -17,9 +17,9 @@ fn trunk_free(l: minecraft.level.Level, shape: Trunk, p: minecraft.pos.Pos) -> b
     log_fits(l, shape, p) || l.traits.has(l.traits.logs, l.get(p))
 }
 
-fn put_trunk(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_trunk(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     g.trunks.insert(p)
-    let _ = l.set(p, state, false)
+    let _ = l.write(mut random, p, state, false)
 }
 
 fn Recipes.put_log(
@@ -28,14 +28,14 @@ fn Recipes.put_log(
 ) -> bool {
     if !log_fits(l, t.trunk_shape, p) { return false }
     let state = turned(l, r.provided_state(l, mut random, t.trunk, p), axis)
-    put_trunk(mut l, mut g, p, state)
+    put_trunk(mut l, mut random, mut g, p, state)
     true
 }
 
 fn Recipes.put_below(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: TreeGrowth,
 ) {
-    if r.optional_state(l, mut random, t.below, p) is .Some(state) { put_trunk(mut l, mut g, p, state) }
+    if r.optional_state(l, mut random, t.below, p) is .Some(state) { put_trunk(mut l, mut random, mut g, p, state) }
 }
 
 fn Recipes.place_trunk(

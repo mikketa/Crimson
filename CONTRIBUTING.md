@@ -223,7 +223,7 @@ When a player meets one of these, `World.gaps` receives its name and nothing els
 - **Right clicks:** menus, beds, signs, food, records, books, compost, berries, respawn anchors, dragon eggs, bundles of candles on cakes, the potion and dye uses of cauldrons.
 - **Items:** tridents, snowballs, and an axe on a copper golem statue. What a removed container held is reported too.
 
-These aren't ported either, and nothing reports them: buckets of fish, the weather cycle, what falls on living things, and drops made in the middle of a tree or a patch that grows, which come after it. Entities take their random numbers from their id, while the game takes them from the clock.
+These aren't ported either, and nothing reports them: buckets of fish, the weather cycle, and what falls on living things. Entities take their random numbers from their id, while the game takes them from the clock.
 
 ## Where the game differs from itself
 

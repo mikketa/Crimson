@@ -80,7 +80,7 @@ fn Recipes.pillar(r: Recipes, mut l: minecraft.level.Level, mut random: minecraf
         }
         if random.next_float() >= k.chance || !l.inside(p.y) { break }
         let state = r.provided_state(l, mut random, k.state, p)
-        let _ = l.set(p, state)
+        let _ = l.write(mut random, p, state)
         p = p.above(step)
     }
     if k.cap is .Some(cap) { let _ = r.place(mut l, mut random, cap, p.above(-step)) }
@@ -99,7 +99,7 @@ fn Recipes.square(r: Recipes, mut l: minecraft.level.Level, mut random: minecraf
                 drop -= 1
                 if drop <= 0 { break }
             }
-            if r.optional_state(l, mut random, k.state, p) is .Some(state) { let _ = l.set(p, state) }
+            if r.optional_state(l, mut random, k.state, p) is .Some(state) { let _ = l.write(mut random, p, state) }
         }
     }
 }

@@ -40,7 +40,7 @@ fn Recipes.lay_ground(r: Recipes, mut l: minecraft.level.Level, mut random: mine
         let old = l.get(p)
         if l.terrain.generator.states.same_block(state, old) { continue }
         if !l.traits.has(g.replaceable, old) { return i != 0 }
-        let _ = l.set(p, state)
+        let _ = l.write(mut random, p, state)
         p = p.above(if g.floor { -1 } else { 1 })
     }
     true
@@ -90,7 +90,7 @@ fn Recipes.greenery(r: Recipes, mut l: minecraft.level.Level, mut random: minecr
             if !exposed(l, p) { pool.push(p) }
         }
         patch = minecraft.pos_set.ordered(pool)
-        for p in patch { let _ = l.set(p, minecraft.block.WATER) }
+        for p in patch { let _ = l.write(mut random, p, minecraft.block.WATER) }
     }
     for p in patch {
         if g.chance <= 0.0 || random.next_float() >= g.chance { continue }
@@ -98,7 +98,7 @@ fn Recipes.greenery(r: Recipes, mut l: minecraft.level.Level, mut random: minecr
         if !r.place(mut l, mut random, g.plants, at.above(if g.floor { 1 } else { -1 })) || !g.flooded { continue }
         let state = l.get(p)
         if minecraft.survival.holds(l.terrain.generator.states, state, "waterlogged", "false") {
-            let _ = l.set(p, l.terrain.generator.states.with(state, "waterlogged", "true"))
+            let _ = l.write(mut random, p, l.terrain.generator.states.with(state, "waterlogged", "true"))
         }
     }
     !patch.is_empty()
