@@ -10,6 +10,7 @@
 // chunks that the game must finish: one ring as "initialize_light", decorated but not lit, one ring as "terrain", with the parts of trees and
 // structures that came from its neighbors, and "structure_starts" for the far chunks whose structures were already placed in part: their pieces
 // remember the height that was chosen. These keep their entities.
+// Light only knows the requested square and that first ring, as on a server: with the "terrain" ring it would leave empty layers in between.
 // A sweep keeps a few rows in memory. A chunk is written once no structure that starts in it can change any more.
 namespace minecraft.decorated_save
 
@@ -150,7 +151,7 @@ fn Sweep.decorate(mut s: Sweep, x: i32, z: i32) {
 }
 
 fn Sweep.illuminate(mut s: Sweep, z: i32) {
-    if z <= s.back + s.radius + READY {
+    if s.distance(s.left, z) <= s.radius + READY {
         for x in s.left - s.radius - READY..=s.left + s.radius + READY {
             if s.decorator.level.places.lookup(minecraft.level.place_key(x, z)) is .Some(slot) { s.light.load(s.decorator.level.slots[slot].chunk) }
         }
