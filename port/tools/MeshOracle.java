@@ -5,6 +5,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Transparency;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -22,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,15 +39,22 @@ import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
 import net.minecraft.client.TextureFilteringMethod;
 import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.EntityModelSet;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.FluidStateModelSet;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.blockentity.BellRenderer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.blockentity.ChestRenderer;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
@@ -65,6 +75,7 @@ import net.minecraft.client.resources.model.ResolvedModel;
 import net.minecraft.client.resources.model.UnbakedModel;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.resources.model.sprite.MaterialBaker;
+import net.minecraft.client.resources.model.sprite.SpriteId;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -98,8 +109,15 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BellBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
+import net.minecraft.world.level.block.entity.TrappedChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
@@ -381,7 +399,58 @@ public class MeshOracle {
         @Override
         public int getBlockTint(BlockPos pos, ColorResolver resolver) { return calculateBlockTint(pos, resolver); }
 
+        @Override
+        public BlockState getBlockState(BlockPos pos) { return Block.stateById(scene.states[scene.cell(pos)]); }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            BlockState state = getBlockState(pos);
+            BlockEntity made = ((EntityBlock) state.getBlock()).newBlockEntity(pos, state);
+            made.setLevel(this);
+            return made;
+        }
+
         LevelLightEngine light;
+    }
+
+    static final Map<Class<?>, BlockEntityRenderer<?, ?>> PROPS = new HashMap<>();
+
+    static void prepareProps() throws Exception {
+        var context = new BlockEntityRendererProvider.Context(null, null, null, null, EntityModelSet.vanilla(), null, null, null);
+        ChestRenderer<?> chests = new ChestRenderer<>(context);
+        for (Class<?> type : List.of(ChestBlockEntity.class, TrappedChestBlockEntity.class, EnderChestBlockEntity.class)) PROPS.put(type, chests);
+        PROPS.put(BellBlockEntity.class, new BellRenderer(context));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void dumpProps(FakeLevel level) throws Exception {
+        for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+            BlockPos pos = new BlockPos(scene.x + x, scene.y + y, scene.z + z);
+            BlockState state = level.getBlockState(pos);
+            if (!(state.getBlock() instanceof ChestBlock || state.is(Blocks.ENDER_CHEST) || state.is(Blocks.BELL))) continue;
+            BlockEntity entity = level.getBlockEntity(pos);
+            BlockEntityRenderer renderer = PROPS.get(entity.getClass());
+            if (renderer instanceof ChestRenderer) field(ChestRenderer.class, "xmasTextures").setBoolean(renderer, (scene.x >> 4 & 1) == 1);
+            BlockEntityRenderState made = renderer.createRenderState();
+            renderer.extractRenderState(entity, made, 0.5F, Vec3.ZERO, null);
+            PoseStack poses = new PoseStack();
+            poses.translate((float) x, (float) y, (float) z);
+            long[] h = {mix(mix((long) x, (long) y), (long) z)};
+            VertexConsumer out = ViewOracle.stub(VertexConsumer.class, Map.of("addVertex", a -> {
+                for (int i = 0; i < 3; i++) h[0] = mix(h[0], (Float) a[i] + 0.0F);
+                long normal = 0;
+                for (int i = 0; i < 3; i++) normal |= ((int) (Math.clamp((Float) a[8 + i], -1.0F, 1.0F) * 127.0F) & 255L) << i * 8;
+                h[0] = mix(mix(mix(mix(h[0], normal), (Float) a[4]), (Float) a[5]), (long) (Integer) a[7]);
+                return null;
+            }));
+            renderer.submit(made, poses, ViewOracle.stub(SubmitNodeCollector.class, Map.of("submitModel", a -> {
+                for (char letter : ((SpriteId) a[6]).texture().getPath().toCharArray()) h[0] = mix(h[0], (long) letter);
+                ((Model) a[0]).setupAnim(a[1]);
+                ((Model) a[0]).renderToBuffer((PoseStack) a[2], out, (Integer) a[3], (Integer) a[4], (Integer) a[5]);
+                return null;
+            })), null);
+            line("prop", h[0]);
+        }
     }
 
     static class FakeLight extends LevelLightEngine {
@@ -499,6 +568,7 @@ public class MeshOracle {
             dumpOrder(made.renderedLayers.get(ChunkSectionLayer.TRANSLUCENT));
             long[] visible = ((java.util.BitSet) field(VisibilitySet.class, "data").get(made.visibilitySet)).toLongArray();
             line("visible", visible.length == 0 ? 0 : visible[0]);
+            dumpProps(level);
             made.release();
             buffers.clearAll();
         }
@@ -523,6 +593,7 @@ public class MeshOracle {
         ResourceManager data = new MultiPackResourceManager(PackType.SERVER_DATA, List.of(new PathPackResources(info, root)));
         for (Registry.PendingTags<?> tags : TagLoader.loadTagsForExistingRegistries(data, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY))) tags.apply();
         dumpLooks();
+        prepareProps();
         dumpScenes(Path.of(args[2]), resources, models, new FluidStateModelSet(FluidStateModelSet.bake(materials), baked.missingModels().fluid()));
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(OUT); }
         System.exit(0);

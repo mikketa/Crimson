@@ -39,6 +39,13 @@ FRAMES = (
     " return texelFetch(frames, ivec2(corner + clamp(floor(uv * level_and_size.zw), vec2(0.0), level_and_size.zw - 1.0)), level); }\n"
 )
 
+PROPS = (
+    "layout(set = 1, binding = 1) uniform Section { vec3 corner; float lower; };\nlayout(location = 0) in vec3 position;\nlayout(location = 1) in vec4 bytes;\n"
+    "layout(location = 2) in vec2 UV0;\nlayout(location = 3) in ivec2 UV2;\n#define Position (position + corner + CameraOffset)\n#define Color vec4(1.0)\n"
+    "vec3 signed_bytes(vec3 v) { return (v - 256.0 * step(128.0, v)) / 127.0; }\n#define Normal signed_bytes(round(bytes.xyz * 255.0))\n"
+    "#define Light0_Direction normalize(vec3(0.2, 1.0, -0.7))\n#define Light1_Direction normalize(vec3(-0.2, lower, 0.7))\n"
+)
+
 
 def paint(binding):
     return f"layout(set = 3, binding = {binding}) uniform Paint {{ vec4 ColorModulator; }};\n"
@@ -60,6 +67,8 @@ def build(jar, path, values, out, defines=()):
     text = re.sub(r"texelFetch\(CloudFaces, ([^)]+)\)\.r", r"face_byte(\1)", text).replace("uniform isamplerBuffer CloudFaces;", "")
     if values == FRAMES:
         text = re.sub(r"uniform sampler2D \w+;", "", text).replace("textureLod(", "texel(")
+    if PROPS in values:
+        text = re.sub(r"layout\(location = \d\) in \w+ \w+;", "", text)
     samplers = 0 if stage == "vert" else 2
     text = re.sub(r"uniform sampler2D", f"layout(set = {samplers}, binding = 0) uniform sampler2D", text)
     text = re.sub(r"layout\(location = 0\) in vec2 texCoord;", "", text) if values == LIGHTS else text
@@ -84,3 +93,5 @@ with zipfile.ZipFile(jar_path) as client:
     build(client, "clouds.fsh", FOG, f"{folder}/clouds")
     build(client, "animate_sprite.vsh", PLACE, f"{folder}/moving")
     build(client, "animate_sprite_interpolate.fsh", FRAMES, f"{folder}/moving")
+    build(client, "entity.vsh", FRAME + PROPS, f"{folder}/props", ["NO_OVERLAY"])
+    build(client, "entity.fsh", FOG + "const vec4 ColorModulator = vec4(1.0);\n", f"{folder}/props", ["NO_OVERLAY", "ALPHA_CUTOUT=0.1"])

@@ -20,7 +20,7 @@ pub struct Job { at: minecraft.sections.Place, around: minecraft.surroundings.Su
 
 pub enum News {
     Ground { x: i32, z: i32, column: minecraft.terrain.Column },
-    Built { at: minecraft.sections.Place, section: minecraft.mesh.Section },
+    Built { at: minecraft.sections.Place, section: minecraft.mesh.Section, props: minecraft.props.Props },
     Empty { at: minecraft.sections.Place },
     Rested { jobs: u64 },
 }
@@ -221,10 +221,11 @@ pub fn build(
     }
 }
 
-pub fn mesh(mesher: minecraft.mesh.Mesher, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) {
+pub fn mesh(mesher: minecraft.mesh.Mesher, shop: minecraft.props.Shop, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
         let section = mesher.build(job.around, minecraft.matrix.vector(8.0, 8.0, 8.0))
-        if news.send(News.Built { at: job.at, section: move section }).is_err() { return }
+        let props = shop.build(mesher.looks, job.around)
+        if news.send(News.Built { at: job.at, section: move section, props: move props }).is_err() { return }
     }
 }

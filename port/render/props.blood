@@ -1,0 +1,187 @@
+// Chests and bells, which block models leave out: port of ChestRenderer, BellRenderer and their models, closed and still.
+// A vertex has the 7 numbers of minecraft.mesh, with three signed bytes of a normal instead of a color. `Sheet` puts all their textures in one image.
+// The two halves of a large chest share the best light of both. `christmas` wraps wooden chests, as the game does from the 24th to the 26th of December. Lids that open and bells that ring aren't ported.
+namespace minecraft.props
+
+const WOODS: [str; 6] = ["normal", "trapped", "copper", "copper_exposed", "copper_weathered", "copper_oxidized"]
+const ENDER: u8 = 18
+const BELL: u8 = 19
+const GIFT: u8 = 20
+const TEXTURES: u64 = 23
+const SIDES: [u64; 4] = [3, 4, 2, 5]
+const FACES: [[u64; 4]; 6] = [[5, 4, 0, 1], [2, 3, 7, 6], [0, 4, 7, 3], [1, 0, 3, 2], [5, 1, 2, 6], [4, 5, 6, 7]]
+
+@derive(Copy, Eq)
+enum Form { Single, Left, Right, Bell }
+
+@derive(Copy)
+struct Kind { texture: u8, form: Form, turn: u8, block: u16 }
+
+pub struct Sheet { image: minecraft.png.Image, places: Vec<[f32; 4]> }
+
+@derive(Copy)
+pub struct Spot { x: i32, y: i32, z: i32, quads: u32, texture: u8 }
+
+pub struct Props { spots: Vec<Spot>, vertices: Vec<u32> }
+
+pub struct Shop { kinds: Vec<Option<Kind>>, places: Vec<[f32; 4]>, christmas: bool = false }
+
+pub fn texture(i: u64) -> str {
+    if i == ENDER.to_u64() { return "entity/chest/ender" }
+    if i == BELL.to_u64() { return "entity/bell/bell_body" }
+    let gift = i >= GIFT.to_u64()
+    let wood = if gift { "christmas" } else { WOODS[i / 3] }
+    "entity/chest/${wood}${["", "_left", "_right"][if gift { i - GIFT.to_u64() } else { i % 3 }]}"
+}
+
+pub fn Sheet.load(assets: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let images: Vec<minecraft.png.Image> = []
+    let width: u64 = 1
+    let height: u64 = 0
+    for i in 0..TEXTURES {
+        let image = minecraft.png.read("$assets/minecraft/textures/${texture(i)}.png")?
+        width = std.num.max(width, image.width)
+        height += image.height
+        images.push(move image)
+    }
+    let out = Sheet { image: minecraft.png.Image.filled(width, height, 0), places: [] }
+    let top: u64 = 0
+    for i in images {
+        for y in 0..i.height {
+            for x in 0..i.width { out.image.pixels[x + (top + y) * width] = i.at(x, y) }
+        }
+        out.places.push([0.0, top.to_f32() / height.to_f32(), i.width.to_f32() / width.to_f32(), (top + i.height).to_f32() / height.to_f32()])
+        top += i.height
+    }
+    out
+}
+
+fn kind(states: minecraft.block.States, state: minecraft.block.State) -> Option<Kind> {
+    let name = states.name(state)
+    let block = states.block(state).to_u16()
+    if name == "minecraft:bell" { return .Some(Kind { texture: BELL, form: .Bell, turn: 0, block: block }) }
+    let ender = name == "minecraft:ender_chest"
+    if !ender && !name.ends_with(":chest") && !name.ends_with("_chest") { return .None }
+    let turn: u8 = match states.get(state, "facing") ?? "" {
+        "west" => 1,
+        "north" => 2,
+        "east" => 3,
+        _ => 0,
+    }
+    if ender { return .Some(Kind { texture: ENDER, form: .Single, turn: turn, block: block }) }
+    let (form, half): (Form, u8) = match states.get(state, "type") ?? "" {
+        "left" => (.Left, 1),
+        "right" => (.Right, 2),
+        _ => (.Single, 0),
+    }
+    let wood: u8 = if name.contains("oxidized") { 5 } else if name.contains("weathered") { 4 } else if name.contains("exposed") { 3 } else if name.contains("copper") { 2 }
+        else if name.contains("trapped") { 1 } else { 0 }
+    .Some(Kind { texture: wood * 3 + half, form: form, turn: turn, block: block })
+}
+
+pub fn Shop.new(states: minecraft.block.States, places: Vec<[f32; 4]>) -> Shop {
+    let s = Shop { kinds: [], places: places.clone() }
+    for id in 0..states.len() { s.kinds.push(kind(states, states.at(id))) }
+    s
+}
+
+struct Box { u: f32, v: f32, low: [f32; 3], size: [f32; 3], width: f32, place: [f32; 4], hidden: u64 }
+
+fn signed_byte(v: f32) -> u32 { (std.num.clamp(v, -1.0, 1.0) * 127.0).to_i32().to_u32() & 255 }
+
+fn Box.draw(b: Box, mut out: Vec<u32>, m: minecraft.matrix4.Matrix4, light: u32) {
+    let high = [b.low[0] + b.size[0], b.low[1] + b.size[1], b.low[2] + b.size[2]]
+    let across = b.size[0]
+    let deep = b.size[2]
+    let u0 = b.u
+    let u1 = b.u + deep
+    let u2 = b.u + deep + across
+    let u3 = b.u + deep + across + deep
+    let v0 = b.v
+    let v1 = b.v + deep
+    let v2 = b.v + deep + b.size[1]
+    let maps: [[f32; 4]; 6] = [
+        [u1, v0, u2, v1], [u2, v1, b.u + deep + across + across, v0], [u0, v1, u1, v2], [u1, v1, u2, v2], [u2, v1, u3, v2], [u3, v1, b.u + deep + across + deep + across, v2]
+    ]
+    for face in 0..6u64 {
+        let side = [0u64, 1, 4, 2, 5, 3][face]
+        if side == b.hidden { continue }
+        let axis = [1u64, 1, 2, 2, 0, 0][side]
+        let normal: u32 = 0
+        for r in 0..3u64 {
+            let v = m.m[axis * 4 + r]
+            normal = normal | signed_byte(if side % 2 == 0 { -v } else { v }) << (r * 8).to_u32()
+        }
+        for i in 0..4u64 {
+            let c = FACES[face][i]
+            let x = (if c % 4 == 1 || c % 4 == 2 { high[0] } else { b.low[0] }) / 16.0
+            let y = (if c % 4 >= 2 { high[1] } else { b.low[1] }) / 16.0
+            let z = (if c >= 4 { high[2] } else { b.low[2] }) / 16.0
+            for r in 0..3u64 { out.push((m.m[r] * x + (m.m[4 + r] * y + (m.m[8 + r] * z + m.m[12 + r]))).to_bits()) }
+            out.push(normal)
+            let u = maps[face][if i == 0 || i == 3 { 2u64 } else { 0 }] / b.width
+            let v = maps[face][if i < 2 { 1u64 } else { 3 }] / b.width
+            out.push((b.place[0] + (b.place[2] - b.place[0]) * u).to_bits())
+            out.push((b.place[1] + (b.place[3] - b.place[1]) * v).to_bits())
+            out.push(light)
+        }
+    }
+}
+
+fn chest(mut out: Vec<u32>, at: minecraft.matrix4.Matrix4, k: Kind, place: [f32; 4], light: u32) {
+    let turned = minecraft.matrix4.turn(-(k.turn.to_f32() * 90.0) * 0.017453292519943295, 0.0).matrix()
+    for r in 0..3u64 { turned.m[12 + r] = -turned.m[r] * 0.5 - turned.m[4 + r] * 0.0 - turned.m[8 + r] * 0.5 + [0.5f32, 0.0, 0.5][r] }
+    let m = at.times(turned)
+    let lid = m.moved(0.0, 0.5625, 0.0625)
+    let wide: f32 = if k.form is .Single { 14.0 } else { 15.0 }
+    let left: f32 = if k.form is .Left { 0.0 } else { 1.0 }
+    let hidden: u64 = match k.form {
+        .Left => 4,
+        .Right => 5,
+        _ => 6,
+    }
+    let base = Box { u: 0.0, v: 0.0, low: [left, 0.0, 0.0], size: [wide, 5.0, 14.0], width: 64.0, place: place, hidden: hidden }
+    Box { v: 19.0, low: [left, 0.0, 1.0], size: [wide, 10.0, 14.0], ..base }.draw(mut out, m, light)
+    base.draw(mut out, lid, light)
+    let lock: (f32, f32) = match k.form {
+        .Left => (0.0, 1.0),
+        .Right => (15.0, 1.0),
+        _ => (7.0, 2.0),
+    }
+    Box { low: [lock.0, -2.0, 14.0], size: [lock.1, 4.0, 1.0], ..base }.draw(mut out, lid, light)
+}
+
+fn bell(mut out: Vec<u32>, at: minecraft.matrix4.Matrix4, place: [f32; 4], light: u32) {
+    let m = at.moved(0.5, 0.75, 0.5)
+    Box { u: 0.0, v: 0.0, low: [-3.0, -6.0, -3.0], size: [6.0, 7.0, 6.0], width: 32.0, place: place, hidden: 6 }.draw(mut out, m, light)
+    Box { u: 0.0, v: 13.0, low: [4.0, 4.0, 4.0], size: [8.0, 2.0, 8.0], width: 32.0, place: place, hidden: 6 }.draw(mut out, m.moved(-0.5, -0.75, -0.5), light)
+}
+
+fn Shop.light(shop: Shop, looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings, cell: u64, k: Kind) -> u32 {
+    let own = minecraft.shading.light_at(s, looks.of(s.states[cell]), cell)
+    if k.form is .Single | .Bell { return own }
+    let beside = minecraft.surroundings.step(cell, SIDES[(k.turn.to_u64() + if k.form is .Left { 1 } else { 3 }) % 4])
+    let .Some(other) = shop.kinds[s.states[beside].to_u64()] else { return own }
+    if other.block != k.block || other.form is .Single || other.form == k.form || other.turn != k.turn { return own }
+    minecraft.shading.brightest(own, minecraft.shading.light_at(s, looks.of(s.states[beside]), beside))
+}
+
+pub fn Shop.build(shop: Shop, looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings) -> Props {
+    let out = Props { spots: [], vertices: [] }
+    for z in 0..16i32 {
+        for y in 0..16i32 {
+            for x in 0..16i32 {
+                let cell = minecraft.surroundings.cell(x, y, z)
+                let .Some(k) = shop.kinds[s.states[cell].to_u64()] else { continue }
+                let before = out.vertices.len()
+                let at = minecraft.matrix4.IDENTITY.moved(x.to_f32(), y.to_f32(), z.to_f32())
+                let light = shop.light(looks, s, cell, k)
+                let texture = if shop.christmas && k.texture < 6 { GIFT + k.texture % 3 } else { k.texture }
+                let place = shop.places[texture.to_u64()]
+                if k.form is .Bell { bell(mut out.vertices, at, place, light) } else { chest(mut out.vertices, at, k, place, light) }
+                out.spots.push(Spot { x: s.x + x, y: s.y + y, z: s.z + z, quads: ((out.vertices.len() - before) / 28).to_u32(), texture: texture })
+            }
+        }
+    }
+    out
+}

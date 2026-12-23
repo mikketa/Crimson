@@ -97,13 +97,13 @@ fn Stage.receive(mut s: Stage, news: std.sync.Channel<window.builder.News>, pass
             .Ok(.Ground { x, z, column }) => {
                 if !window.builder.far(s.center, x, z, s.settings.chunks + window.builder.KEPT) { s.world.put(x, z, move column) }
             },
-            .Ok(.Built { at, section }) => {
+            .Ok(.Built { at, section, props }) => {
                 s.received += 1
-                s.scene.put(pass, at, .Some(move section), now)
+                s.scene.put(pass, at, .Some(move section), move props, now)
             },
             .Ok(.Empty { at }) => {
                 s.received += 1
-                s.scene.put(pass, at, .None, now)
+                s.scene.put(pass, at, .None, minecraft.props.Props { spots: [], vertices: [] }, now)
             },
             .Ok(.Rested { jobs }) => { s.expected = .Some(jobs) },
             .Err(_) => break,
@@ -153,6 +153,7 @@ fn Stage.spawn(mut s: Stage, centers: std.sync.Channel<window.builder.Center>) n
     s.player.yaw = s.launch.yaw
     s.player.pitch = s.launch.pitch
     s.player.may_fly = s.launch.fly
+    s.player.flying = s.launch.fly && s.launch.at.is_some()
 }
 
 fn Stage.tick(mut s: Stage, keys: minecraft.player.Keys, centers: std.sync.Channel<window.builder.Center>) needs { window.sdl.Sdl } {
@@ -214,7 +215,7 @@ fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, se
     let f = window.scene.Frame {
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
         at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
-        lines: if details { s.details() } else { [] }, slot: slot
+        lines: if details { s.details() } else { [] }, slot: slot, nether: !has_sky(s.launch.dimension)
     }
     s.scene.draw(commands, pass, f)
 }
@@ -292,9 +293,17 @@ fn Stage.shoot(mut s: Stage, news: std.sync.Channel<window.builder.News>, center
     g.read(s.scene.target)
 }
 
+fn is_christmas() -> bool needs { window.sdl.Sdl } {
+    let now: [i64; 1] = [0]
+    let date: [i32; 9] = [0; 9]
+    let _ = window.sdl.Sdl.clock(mut now)
+    let _ = window.sdl.Sdl.date(now[0], mut date, 1)
+    date[1] == 12 && date[2] >= 24 && date[2] <= 26
+}
+
 fn has_sky(id: str) -> bool { id != "minecraft:the_nether" }
 
-fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
+fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, move names: Vec<str>, d: minecraft.dimension.Dimension) -> Stage
     needs { window.sdl.Sdl, std.sys.Fs }
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
@@ -305,7 +314,7 @@ fn Stage.new(move l: window.launch.Launch, g: window.gpu.Gpu, mesher: minecraft.
     let at = l.at ?? minecraft.phys.ZERO
     let block = at.block()
     let center = window.builder.Center { x: block.x >> 4, z: block.z >> 4 }
-    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, l.chunks, d.min_y, d.height)?
+    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, l.chunks, d.min_y, d.height)?
     scene.follow(minecraft.sections.place(center.x, block.y >> 4, center.z))
     let environment = minecraft.environment.Environment.load(l.data, d.id, names)?
     let clock = l.time
@@ -344,7 +353,10 @@ pub fn run(move l: window.launch.Launch)
     let names: Vec<str> = []
     for biome in explorer.decorator.level.terrain.biomes.list { names.push(biome.name.clone()) }
     let mesher = minecraft.mesh.Mesher.load(l.assets, l.data, minecraft.block.States.new(), names)?
+    let sheet = minecraft.props.Sheet.load(l.assets)?
+    let shop = minecraft.props.Shop.new(minecraft.block.States.new(), sheet.places)
     let g = window.gpu.Gpu.open(l.width, l.height, l.shot.is_some())?
+    shop.christmas = l.shot.is_none() && is_christmas()
     let seed = l.seed
     let radius = l.chunks
     let sky = has_sky(l.dimension)
@@ -353,7 +365,7 @@ pub fn run(move l: window.launch.Launch)
     let height = l.height.to_u64()
     let near_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
     let far_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
-    let s = Stage.new(move l, g, mesher, move names, d)?
+    let s = Stage.new(move l, g, mesher, sheet, move names, d)?
     let explorers: std.sync.Channel<minecraft.explorer.Explorer> = std.sync.Channel.new(1)
     let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(2)
     let supply = window.builder.Supply { wanted: std.sync.Channel.unbounded(), columns: std.sync.Channel.unbounded() }
@@ -369,8 +381,8 @@ pub fn run(move l: window.launch.Launch)
         let making = fork { window.builder.build(explorers, supply, centers, news, jobs, seed, radius, sky) }
         let near = fork { window.builder.generate(terrains, supply) }
         let away = fork { window.builder.generate(terrains, supply) }
-        let first = fork { window.builder.mesh(mesher, jobs, news) }
-        let second = fork { window.builder.mesh(mesher, jobs, news) }
+        let first = fork { window.builder.mesh(mesher, shop, jobs, news) }
+        let second = fork { window.builder.mesh(mesher, shop, jobs, news) }
         if output.is_some() { pixels = s.shoot(news, centers) } else { s.live(news, centers) }
         std.sync.Channel.close(centers)
         std.sync.Channel.close(supply.wanted)

@@ -1,5 +1,6 @@
 // The arguments of the offline mode: the assets folder, the data folder and the folder of the shaders, then options anywhere.
-// --seed N, --dimension NAME, --preset NAME, --chunks N (the render distance), --time TICKS (0 is sunrise, 6000 is noon), --fly,
+// --seed N, --dimension NAME, --preset NAME, --chunks N (the render distance), --time TICKS (0 is sunrise, 6000 is noon),
+// --fly to be allowed to fly, already in the air when --at says where,
 // --bare for the terrain without trees, ores nor structures,
 // --at X,Y,Z and --look YAW,PITCH to choose where to start, --size WIDTH,HEIGHT.
 // --shot FILE.bmp draws one picture without any window, once everything around is built, after walking forward for --walk TICKS.

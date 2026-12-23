@@ -155,6 +155,8 @@ fn dump_looks(mut b: std.bytes.Bytes, states: minecraft.block.States, looks: min
     }
 }
 
+const CHESTS: [str; 8] = ["chest", "chest", "trapped_chest", "ender_chest", "copper_chest", "waxed_exposed_copper_chest", "oxidized_copper_chest", "bell"]
+
 fn Maker.roll(mut m: Maker, bound: u64) -> u64 { m.r.next_int_bounded(bound.to_i32()).to_u64() }
 
 fn Maker.any_of(mut m: Maker, name: str) -> u16 {
@@ -246,6 +248,42 @@ fn dump_section(mut b: std.bytes.Bytes, section: minecraft.mesh.Section) {
     minecraft.parity.line(mut b, "visible", section.visible)
 }
 
+fn dump_props(mut b: std.bytes.Bytes, shop: minecraft.props.Shop, looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings) {
+    let props = shop.build(looks, s)
+    let next: u64 = 0
+    for spot in props.spots {
+        let h = minecraft.parity.mix(minecraft.parity.mix((spot.x - s.x).to_u64(), (spot.y - s.y).to_u64()), (spot.z - s.z).to_u64())
+        for letter in std.bytes.of_str(minecraft.props.texture(spot.texture.to_u64())) {
+            h = minecraft.parity.mix(h, letter.to_u64())
+        }
+        for i in next..next + spot.quads.to_u64() * 28 { h = minecraft.parity.mix(h, (if i % 7 < 3 { (std.f32.from_bits(props.vertices[i]) + 0.0).to_bits() } else { props.vertices[i] }).to_u64()) }
+        next += spot.quads.to_u64() * 28
+        minecraft.parity.line(mut b, "prop", h)
+    }
+}
+
+fn Maker.furnish(mut m: Maker, mut s: minecraft.surroundings.Surroundings) {
+    for _ in 0..60u64 {
+        let name = CHESTS[m.roll(CHESTS.len())]
+        let one = m.any_of(name)
+        let x = m.roll(16).to_i32()
+        let z = m.roll(16).to_i32()
+        let y = m.roll(16).to_i32()
+        s.states[minecraft.surroundings.cell(x, y, z)] = one
+        for (dx, dz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+            if m.roll(3) == 0 { continue }
+            let state = m.states.at(one.to_u64())
+            let other = m.states.try_with(state, "type", ["left", "right", "single"][m.roll(3)]) ?? state
+            if m.roll(4) == 0 {
+                let stranger = m.states.intern(CHESTS[m.roll(CHESTS.len() - 1)])
+                for property in ["facing", "type"] { stranger = m.states.try_with(stranger, property, m.states.get(other, property) ?? "") ?? stranger }
+                other = stranger
+            }
+            s.states[minecraft.surroundings.cell(x + dx, y, z + dz)] = other.id
+        }
+    }
+}
+
 fn dump_flow(mut b: std.bytes.Bytes, looks: minecraft.looks.Looks, s: minecraft.surroundings.Surroundings) {
     let h: u64 = 0
     for y in 0..16i32 {
@@ -282,7 +320,13 @@ pub fn run(args: Vec<str>)
     dump_looks(mut b, states, mesher.looks)
     let scenes: Vec<Scene> = []
     let maker = Maker { states: states.clone(), r: minecraft.parity.source(false, 26), biomes: names.len() }
-    for i in 0..made { scenes.push(maker.scene(i)) }
+    for i in 0..made {
+        let scene = maker.scene(i)
+        if i % 3 == 0 { maker.furnish(mut scene.around) }
+        scenes.push(move scene)
+    }
+    let places: Vec<[f32; 4]> = Vec.filled(23, [0.0, 0.0, 1.0, 1.0])
+    let shop = minecraft.props.Shop.new(states, places)
     for i in 0..seeds.len() {
         if i > 0 { terrain = minecraft.terrain.Terrain.load(args[1], "minecraft:overworld", seeds[i])? }
         let area = minecraft.surroundings.Area.generate(mut terrain, states, i.to_i32() * 40, -1, 4, true)
@@ -308,6 +352,8 @@ pub fn run(args: Vec<str>)
         mesher.see_through_leaves = scene.see_through_leaves
         dump_flow(mut b, mesher.looks, scene.around)
         dump_section(mut b, mesher.build(scene.around, scene.camera))
+        shop.christmas = scene.around.x >> 4 & 1 == 1
+        dump_props(mut b, shop, mesher.looks, scene.around)
     }
     std.sys.Fs.write_atomic(args[2], file)?
     std.sys.Stdio.write_out(b)?

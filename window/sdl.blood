@@ -5,6 +5,8 @@ pub extern service Sdl {
     fn init(flags: u32) -> u8 = "SDL_Init";
     fn quit() = "SDL_Quit";
     fn hint(name: std.ffi.CStr, value: std.ffi.CStr) -> u8 = "SDL_SetHint";
+    fn clock(@ptr mut nanoseconds: [i64]) -> u8 = "SDL_GetCurrentTime";
+    fn date(nanoseconds: i64, @ptr mut date: [i32], local: u8) -> u8 = "SDL_TimeToDateTime";
     fn error() -> std.ffi.CStr = "SDL_GetError";
     fn allocate(size: u64) -> u64 = "SDL_malloc";
     fn free(at: u64) = "SDL_free";
