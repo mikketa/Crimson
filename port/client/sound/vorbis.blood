@@ -1,0 +1,902 @@
+// The sound files of the game, decoded to the same 16-bit samples as the game: port of JOrbisAudioStream, of ChunkedSampleByteBuf and of the
+// decoding half of JOrbis, in the order in which JOrbis adds and multiplies. JOrbis Copyright (C) 2000 ymnk, JCraft,Inc., under the GNU LGPL,
+// itself written after libvorbis by the Xiph.Org Foundation.
+// `Decoder.open` reads the headers, then each `Decoder.next` decodes one packet and adds its samples, channel after channel for each moment.
+// As in JOrbis, a floor asks for the block size by the number of the mode, not by its flag. A damaged file fails with `std.Malformed`.
+// Not ported: the first kind of floor, that no encoder has written for twenty years. A file that uses it is refused.
+namespace minecraft.vorbis
+
+const LEVELS: [f32; 256] = [
+    1.0649863e-7, 1.1341951e-7, 1.2079015e-7, 1.2863978e-7, 1.369995e-7, 1.459025e-7, 1.5538409e-7, 1.6548181e-7, 1.7623574e-7, 1.8768856e-7, 1.998856e-7
+    2.128753e-7, 2.2670913e-7, 2.4144197e-7, 2.5713223e-7, 2.7384212e-7, 2.9163792e-7, 3.1059022e-7, 3.307741e-7, 3.5226967e-7, 3.7516213e-7, 3.995423e-7
+    4.255068e-7, 4.5315863e-7, 4.8260745e-7, 5.1397e-7, 5.4737063e-7, 5.829419e-7, 6.208247e-7, 6.611694e-7, 7.041359e-7, 7.4989464e-7, 7.98627e-7
+    8.505263e-7, 9.057983e-7, 9.646621e-7, 1.0273513e-6, 1.0941144e-6, 1.1652161e-6, 1.2409384e-6, 1.3215816e-6, 1.4074654e-6, 1.4989305e-6, 1.5963394e-6
+    1.7000785e-6, 1.8105592e-6, 1.9282195e-6, 2.053526e-6, 2.1869757e-6, 2.3290977e-6, 2.4804558e-6, 2.6416496e-6, 2.813319e-6, 2.9961443e-6, 3.1908505e-6
+    3.39821e-6, 3.619045e-6, 3.8542307e-6, 4.1047006e-6, 4.371447e-6, 4.6555283e-6, 4.958071e-6, 5.280274e-6, 5.623416e-6, 5.988857e-6, 6.3780467e-6
+    6.7925284e-6, 7.2339453e-6, 7.704048e-6, 8.2047e-6, 8.737888e-6, 9.305725e-6, 9.910464e-6, 1.0554501e-5, 1.1240392e-5, 1.1970856e-5, 1.2748789e-5
+    1.3577278e-5, 1.4459606e-5, 1.5399271e-5, 1.6400005e-5, 1.7465769e-5, 1.8600793e-5, 1.9809577e-5, 2.1096914e-5, 2.2467912e-5, 2.3928002e-5, 2.5482977e-5
+    2.7139005e-5, 2.890265e-5, 3.078091e-5, 3.2781227e-5, 3.4911533e-5, 3.718028e-5, 3.9596467e-5, 4.2169668e-5, 4.491009e-5, 4.7828602e-5, 5.0936775e-5
+    5.424693e-5, 5.7772202e-5, 6.152657e-5, 6.552491e-5, 6.9783084e-5, 7.4317984e-5, 7.914758e-5, 8.429104e-5, 8.976875e-5, 9.560242e-5, 1.0181521e-4
+    1.0843174e-4, 1.1547824e-4, 1.2298267e-4, 1.3097477e-4, 1.3948625e-4, 1.4855085e-4, 1.5820454e-4, 1.6848555e-4, 1.7943469e-4, 1.9109536e-4, 2.0351382e-4
+    2.167393e-4, 2.3082423e-4, 2.4582449e-4, 2.6179955e-4, 2.7881275e-4, 2.9693157e-4, 3.1622787e-4, 3.3677815e-4, 3.5866388e-4, 3.8197188e-4, 4.0679457e-4
+    4.3323037e-4, 4.613841e-4, 4.913675e-4, 5.2329927e-4, 5.573062e-4, 5.935231e-4, 6.320936e-4, 6.731706e-4, 7.16917e-4, 7.635063e-4, 8.1312325e-4
+    8.6596457e-4, 9.2223985e-4, 9.821722e-4, 0.0010459992, 0.0011139743, 0.0011863665, 0.0012634633, 0.0013455702, 0.0014330129, 0.0015261382, 0.0016253153
+    0.0017309374, 0.0018434235, 0.0019632196, 0.0020908006, 0.0022266726, 0.0023713743, 0.0025254795, 0.0026895993, 0.0028643848, 0.0030505287, 0.003248769
+    0.0034598925, 0.0036847359, 0.0039241905, 0.0041792067, 0.004450795, 0.004740033, 0.005048067, 0.0053761187, 0.005725489, 0.0060975635, 0.0064938175
+    0.0069158226, 0.0073652514, 0.007843887, 0.008353627, 0.008896492, 0.009474637, 0.010090352, 0.01074608, 0.011444421, 0.012188144, 0.012980198
+    0.013823725, 0.014722068, 0.015678791, 0.016697686, 0.017782796, 0.018938422, 0.020169148, 0.021479854, 0.022875736, 0.02436233, 0.025945531
+    0.027631618, 0.029427277, 0.031339627, 0.03337625, 0.035545226, 0.037855156, 0.0403152, 0.042935107, 0.045725275, 0.048696756, 0.05186135
+    0.05523159, 0.05882085, 0.062643364, 0.06671428, 0.07104975, 0.075666964, 0.08058423, 0.08582105, 0.09139818, 0.097337745, 0.1036633
+    0.11039993, 0.11757434, 0.12521498, 0.13335215, 0.14201812, 0.15124726, 0.16107617, 0.1715438, 0.18269168, 0.19456401, 0.20720787
+    0.22067343, 0.23501402, 0.25028655, 0.26655158, 0.28387362, 0.3023213, 0.32196787, 0.34289113, 0.36517414, 0.3889052, 0.41417846
+    0.44109413, 0.4697589, 0.50028646, 0.53279793, 0.5674221, 0.6042964, 0.64356697, 0.6853896, 0.72993004, 0.777365, 0.8278826
+    0.88168305, 0.9389798, 1.0,
+]
+const RANGES: [i32; 4] = [256, 128, 86, 64]
+const PI: f64 = 3.141592653589793
+const ROUGH_PI: f64 = 3.1415927410125732
+const ROUGH_HALF_PI: f64 = 1.5707963705062866
+
+struct Bits { data: Vec<u8>, at: u64 }
+
+fn broken() -> std.Malformed { std.Malformed { at: 0 } }
+
+fn silence(size: u64) -> Vec<f32> {
+    Vec.filled(size, 0.0)
+}
+
+fn Bits.peek(b: Bits, count: u64) -> i32 {
+    let first = b.at / 8
+    let shift = b.at & 7
+    let last = if count + shift == 0 { first } else { first + (count + shift - 1) / 8 }
+    if last >= b.data.len() { return -1 }
+    let word: u64 = 0
+    for i in first..=last { word = word | b.data[i].to_u64() << ((i - first) * 8) }
+    (word >> shift & ((1u64 << count) - 1)).to_u32().to_i32()
+}
+
+fn Bits.read(mut b: Bits, count: u64) -> i32 {
+    let out = b.peek(count)
+    b.at += count
+    out
+}
+
+fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+fn Bits.count(mut b: Bits, bits: u64) -> u64 fails { std.Malformed } {
+    let out = b.read(bits)
+    if out < 0 { fail broken() }
+    out.to_u64()
+}
+
+fn width(value: u64) -> u64 {
+    let out: u64 = 0
+    while value >> out != 0 { out += 1 }
+    out
+}
+
+struct Book { dim: u64, bits: u64, branches: [Vec<i32>; 2], jump: Vec<i32>, skip: Vec<u8>, values: Vec<f32> }
+
+fn Bits.lengths(mut b: Bits, entries: u64) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    if b.count(1)? == 1 {
+        let length = b.count(5)? + 1
+        while out.len() < entries {
+            let same = b.count(width(entries - out.len()))?
+            if out.len() + same > entries || length > 32 { fail broken() }
+            for _ in 0..same { out.push(length.to_u8()) }
+            length += 1
+        }
+        return out
+    }
+    let sparse = b.count(1)? == 1
+    for _ in 0..entries { out.push(if sparse && b.count(1)? == 0 { 0 } else { (b.count(5)? + 1).to_u8() }) }
+    out
+}
+
+@overflow(wrap)
+fn words(lengths: Vec<u8>) -> Vec<u32> fails { std.Malformed } {
+    let marker: [u32; 33] = [0; 33]
+    let out: Vec<u32> = []
+    for l in lengths {
+        let length = l.to_u64()
+        if length == 0 {
+            out.push(0)
+            continue
+        }
+        let entry = marker[length]
+        if length < 32 && entry.to_u64() >> length != 0 { fail broken() }
+        out.push(entry.reverse_bits() >> (32 - length).to_u32())
+        let j = length
+        while j > 0 {
+            if marker[j] & 1 != 0 {
+                if j == 1 { marker[1] += 1 } else { marker[j] = marker[j - 1] << 1 }
+                break
+            }
+            marker[j] += 1
+            j -= 1
+        }
+        j = length + 1
+        while j < 33 && marker[j] >> 1 == entry {
+            entry = marker[j]
+            marker[j] = marker[j - 1] << 1
+            j += 1
+        }
+    }
+    out
+}
+
+fn unpacked(bits: i32) -> f32 {
+    let size = (bits & 0x1FFFFF).to_f32()
+    let power = ((bits.to_u32() & 0x7FE00000) >> 21).to_i32() - 788
+    let scale = std.f64.from_bits(((power + 1023).to_u64()) << 52)
+    ((if bits < 0 { -size } else { size }).to_f64() * scale).to_f32()
+}
+
+fn steps_of(entries: u64, dim: u64) -> u64 {
+    let out: u64 = 1
+    loop {
+        let size: u64 = 1
+        for _ in 0..dim { if size <= entries { size *= out + 1 } }
+        if size > entries { break }
+        out += 1
+    }
+    out
+}
+
+fn Bits.book(mut b: Bits) -> Book fails { std.Malformed } {
+    if b.read(24) != 0x564342 { fail broken() }
+    let dim = b.count(16)?
+    let entries = b.count(24)?
+    if dim == 0 || entries == 0 { fail broken() }
+    let lengths = b.lengths(entries)?
+    let kind = b.count(4)?
+    if kind > 2 { fail broken() }
+    let values: Vec<f32> = []
+    if kind > 0 {
+        let least = unpacked(b.read(32))
+        let step = unpacked(b.read(32))
+        let size = b.count(4)? + 1
+        let adds = b.flag()
+        let steps = if kind == 1 { steps_of(entries, dim) } else { entries * dim }
+        let levels: Vec<f32> = []
+        for _ in 0..steps { levels.push(b.count(size)?.to_f32()) }
+        for i in 0..entries {
+            let last: f32 = 0.0
+            let place = i
+            for k in 0..dim {
+                let level = if kind == 1 { levels[place % steps] } else { levels[i * dim + k] }
+                let value = level * step + least + last
+                if adds { last = value }
+                values.push(value)
+                place = place / steps
+            }
+        }
+    }
+    let codes = words(lengths)?
+    let branches: [Vec<i32>; 2] = [[], []]
+    for side in 0..2u64 { for _ in 0..entries * 2 { branches[side].push(0) } }
+    let top: i32 = 0
+    for i in 0..entries {
+        if lengths[i] == 0 { continue }
+        let at: u64 = 0
+        let last = lengths[i].to_u64() - 1
+        for j in 0..last {
+            let side = (codes[i].to_u64() >> j & 1)
+            if branches[side][at] == 0 {
+                top += 1
+                branches[side][at] = top
+            }
+            at = branches[side][at].to_u64()
+        }
+        branches[codes[i].to_u64() >> last & 1][at] = -i.to_i32()
+    }
+    let bits = std.num.max(9, width(entries)) - 4
+    let jump: Vec<i32> = []
+    let skip: Vec<u8> = []
+    for i in 0..1u64 << bits {
+        let p: i32 = 0
+        let j: u64 = 0
+        while j < bits && (p > 0 || j == 0) {
+            p = branches[i >> j & 1][p.to_u64()]
+            j += 1
+        }
+        jump.push(p)
+        skip.push(j.to_u8())
+    }
+    Book { dim: dim, bits: bits, branches: move branches, jump: move jump, skip: move skip, values: move values }
+}
+
+fn Book.decode(book: Book, mut b: Bits) -> i32 {
+    let at: i32 = 0
+    let seen = b.peek(book.bits)
+    if seen >= 0 {
+        at = book.jump[seen.to_u64()]
+        b.at += book.skip[seen.to_u64()].to_u64()
+        if at <= 0 { return -at }
+    }
+    loop {
+        let bit = b.read(1)
+        if bit < 0 { return -1 }
+        at = book.branches[bit.to_u64()][at.to_u64()]
+        if at <= 0 { break }
+    }
+    -at
+}
+
+struct Class { dim: u64, bits: u64, book: u64, books: Vec<i32> }
+
+struct Floor { classes: Vec<Class>, parts: Vec<u64>, factor: i32, posts: Vec<i32>, order: Vec<u64>, below: Vec<u64>, above: Vec<u64>, range: i32 }
+
+fn Bits.floor(mut b: Bits, books: u64) -> Floor fails { std.Malformed } {
+    let parts: Vec<u64> = []
+    let most: u64 = 0
+    for _ in 0..b.count(5)? {
+        let class = b.count(4)?
+        most = std.num.max(most, class + 1)
+        parts.push(class)
+    }
+    let classes: Vec<Class> = []
+    for _ in 0..most {
+        let class = Class { dim: b.count(3)? + 1, bits: b.count(2)?, book: 0, books: [] }
+        if class.bits != 0 { class.book = b.count(8)? }
+        if class.book >= books { fail broken() }
+        for _ in 0..1u64 << class.bits {
+            let book = b.count(8)?.to_i32() - 1
+            if book >= books.to_i32() { fail broken() }
+            class.books.push(book)
+        }
+        classes.push(move class)
+    }
+    let factor = b.count(2)?.to_i32() + 1
+    let size = b.count(4)?
+    let posts: Vec<i32> = [0, 1i32 << size.to_i32()]
+    for p in parts { for _ in 0..classes[p].dim { posts.push(b.count(size)?.to_i32()) } }
+    if posts.len() > 65 { fail broken() }
+    let order: Vec<u64> = []
+    for i in 0..posts.len() {
+        let at = i
+        while at > 0 && posts[order[at - 1]] > posts[i] { at -= 1 }
+        order.push(i)
+        for k in at..i { order[i + at - k] = order[i + at - k - 1] }
+        order[at] = i
+    }
+    for i in 1..order.len() { if posts[order[i]] == posts[order[i - 1]] { fail broken() } }
+    let below: Vec<u64> = []
+    let above: Vec<u64> = []
+    for i in 2..posts.len() {
+        let low: u64 = 0
+        let high: u64 = 1
+        for k in 0..i {
+            if posts[k] > posts[low] && posts[k] < posts[i] { low = k }
+            if posts[k] < posts[high] && posts[k] > posts[i] { high = k }
+        }
+        below.push(low)
+        above.push(high)
+    }
+    Floor { classes: move classes, parts: move parts, factor: factor, posts: move posts, order: move order, below: move below, above: move above, range: RANGES[(factor - 1).to_u64()] }
+}
+
+fn Floor.shape(floor: Floor, books: Vec<Book>, mut b: Bits, mut fit: Vec<i32>) -> bool {
+    fit.clear()
+    if !b.flag() { return false }
+    let size = width((floor.range - 1).to_u64())
+    fit.push(b.read(size))
+    fit.push(b.read(size))
+    for p in floor.parts {
+        let class: view Class = floor.classes[p]
+        let chosen: i32 = 0
+        if class.bits != 0 {
+            chosen = books[class.book].decode(mut b)
+            if chosen == -1 { return false }
+        }
+        for _ in 0..class.dim {
+            let book = class.books[(chosen & (1i32 << class.bits.to_i32()) - 1).to_u64()]
+            chosen = chosen >> class.bits.to_i32()
+            let value = if book >= 0 { books[book.to_u64()].decode(mut b) } else { 0 }
+            if value == -1 { return false }
+            fit.push(value)
+        }
+    }
+    for i in 2..floor.posts.len() {
+        let low = floor.below[i - 2]
+        let high = floor.above[i - 2]
+        let y0 = fit[low] & 32767
+        let y1 = fit[high] & 32767
+        let off = (y1 - y0).abs() * (floor.posts[i] - floor.posts[low]) / (floor.posts[high] - floor.posts[low])
+        let guess = if y1 < y0 { y0 - off } else { y0 + off }
+        let room = floor.range - guess
+        let value = fit[i]
+        if value == 0 {
+            fit[i] = guess | 32768
+            continue
+        }
+        if value >= std.num.min(room, guess) * 2 {
+            value = if room > guess { value - guess } else { room - value - 1 }
+        } else if value & 1 != 0 {
+            value = -(value + 1 >> 1)
+        } else {
+            value = value >> 1
+        }
+        fit[i] = value + guess
+        fit[low] = fit[low] & 32767
+        fit[high] = fit[high] & 32767
+    }
+    true
+}
+
+fn line(x0: i32, x1: i32, y0: i32, y1: i32, mut out: Vec<f32>) {
+    let slope = (y1 - y0) / (x1 - x0)
+    let up = if y1 < y0 { slope - 1 } else { slope + 1 }
+    let rest = (y1 - y0).abs() - (slope * (x1 - x0)).abs()
+    let y = y0
+    let error: i32 = 0
+    out[x0.to_u64()] = out[x0.to_u64()] * LEVELS[y.to_u64()]
+    for x in x0 + 1..x1 {
+        error += rest
+        if error >= x1 - x0 {
+            error -= x1 - x0
+            y += up
+        } else {
+            y += slope
+        }
+        out[x.to_u64()] = out[x.to_u64()] * LEVELS[y.to_u64()]
+    }
+}
+
+fn Floor.apply(floor: Floor, fit: Vec<i32>, half: u64, mut out: Vec<f32>) {
+    let x: i32 = 0
+    let y = fit[0] * floor.factor
+    for j in 1..floor.posts.len() {
+        let post = floor.order[j]
+        if fit[post] & 32767 != fit[post] { continue }
+        let next = fit[post] * floor.factor
+        line(x, floor.posts[post], y, next, mut out)
+        x = floor.posts[post]
+        y = next
+    }
+    for j in x.to_u64()..half { out[j] = out[j] * out[j - 1] }
+}
+
+struct Residue { kind: u64, begin: u64, parts: u64, size: u64, classes: u64, chooser: u64, stages: Vec<u64>, books: Vec<[u64; 8]>, most: u64 }
+
+fn Bits.residue(mut b: Bits, books: u64) -> Residue fails { std.Malformed } {
+    let kind = b.count(16)?
+    let begin = b.count(24)?
+    let end = b.count(24)?
+    let size = b.count(24)? + 1
+    let classes = b.count(6)? + 1
+    let chooser = b.count(8)?
+    if kind > 2 || end < begin || chooser >= books { fail broken() }
+    let out = Residue { kind: kind, begin: begin, parts: (end - begin) / size, size: size, classes: classes, chooser: chooser, stages: [], books: [], most: 0 }
+    for _ in 0..classes {
+        let stages = b.count(3)?
+        if b.count(1)? == 1 { stages = stages | b.count(5)? << 3 }
+        out.stages.push(stages)
+        out.most = std.num.max(out.most, width(stages))
+    }
+    for stages in out.stages {
+        let row: [u64; 8] = [0; 8]
+        for k in 0..8u64 {
+            if stages >> k & 1 == 0 { continue }
+            row[k] = b.count(8)?
+            if row[k] >= books { fail broken() }
+        }
+        out.books.push(row)
+    }
+    out
+}
+
+fn Residue.add(r: Residue, book: Book, mut b: Bits, mut out: Vec<f32>, offset: u64, mut found: Vec<u64>) -> bool {
+    if r.kind == 1 {
+        let i: u64 = 0
+        while i < r.size {
+            let entry = book.decode(mut b)
+            if entry == -1 { return false }
+            let from = entry.to_u64() * book.dim
+            for j in 0..book.dim { out[offset + i + j] = out[offset + i + j] + book.values[from + j] }
+            i += book.dim
+        }
+        return true
+    }
+    let step = r.size / book.dim
+    found.clear()
+    for _ in 0..step {
+        let entry = book.decode(mut b)
+        if entry == -1 { return false }
+        found.push(entry.to_u64() * book.dim)
+    }
+    for i in 0..book.dim { for j in 0..step { out[offset + i * step + j] = out[offset + i * step + j] + book.values[found[j] + i] } }
+    true
+}
+
+fn Residue.spread(r: Residue, book: Book, mut b: Bits, mut out: Vec<Vec<f32>>, offset: u64) -> bool {
+    let channels = out.len()
+    let channel: u64 = 0
+    let i = offset / channels
+    let end = (offset + r.size) / channels
+    while i < end {
+        let entry = book.decode(mut b)
+        if entry == -1 { return false }
+        let from = entry.to_u64() * book.dim
+        for j in 0..book.dim {
+            out[channel][i] = out[channel][i] + book.values[from + j]
+            channel += 1
+            if channel == channels {
+                channel = 0
+                i += 1
+            }
+        }
+    }
+    true
+}
+
+fn Residue.decode(r: Residue, books: Vec<Book>, mut b: Bits, mut out: Vec<Vec<f32>>, used: Vec<u64>, mut found: Vec<u64>, mut chosen: Vec<u64>) {
+    let chooser: view Book = books[r.chooser]
+    let lanes = if r.kind == 2 { 1 } else { used.len() }
+    chosen.clear()
+    for stage in 0..r.most {
+        let part: u64 = 0
+        while part < r.parts {
+            if stage == 0 {
+                let start = chosen.len()
+                for _ in 0..lanes * chooser.dim { chosen.push(0) }
+                for lane in 0..lanes {
+                    let entry = chooser.decode(mut b)
+                    if entry == -1 { return }
+                    let rest = entry.to_u64()
+                    for k in 0..chooser.dim {
+                        chosen[start + (chooser.dim - 1 - k) * lanes + lane] = rest % r.classes
+                        rest = rest / r.classes
+                    }
+                    if rest != 0 { return }
+                }
+            }
+            for _ in 0..chooser.dim {
+                if part >= r.parts { break }
+                for lane in 0..lanes {
+                    let class = chosen[part * lanes + lane]
+                    if r.stages[class] >> stage & 1 == 0 { continue }
+                    let book: view Book = books[r.books[class][stage]]
+                    let offset = r.begin + part * r.size
+                    let going = if r.kind == 2 {
+                        r.spread(book, mut b, mut out, offset)
+                    } else {
+                        r.add(book, mut b, mut out[used[lane]], offset, mut found)
+                    }
+                    if !going { return }
+                }
+                part += 1
+            }
+        }
+    }
+}
+
+struct Mapping { pairs: Vec<[u64; 2]>, group: Vec<u64>, floors: Vec<u64>, residues: Vec<u64> }
+
+fn Bits.mapping(mut b: Bits, channels: u64, floors: u64, residues: u64) -> Mapping fails { std.Malformed } {
+    if b.count(16)? != 0 { fail broken() }
+    let groups = if b.count(1)? == 1 { b.count(4)? + 1 } else { 1 }
+    let out = Mapping { pairs: [], group: [], floors: [], residues: [] }
+    if b.count(1)? == 1 {
+        let size = width(channels) - 1
+        for _ in 0..b.count(8)? + 1 {
+            let pair: [u64; 2] = [b.count(size)?, b.count(size)?]
+            if pair[0] == pair[1] || pair[0] >= channels || pair[1] >= channels { fail broken() }
+            out.pairs.push(pair)
+        }
+    }
+    if b.count(2)? != 0 { fail broken() }
+    for _ in 0..channels { out.group.push(if groups > 1 { b.count(4)? } else { 0 }) }
+    for g in out.group { if g >= groups { fail broken() } }
+    for _ in 0..groups {
+        let _ = b.count(8)?
+        out.floors.push(b.count(8)?)
+        out.residues.push(b.count(8)?)
+    }
+    for i in 0..groups { if out.floors[i] >= floors || out.residues[i] >= residues { fail broken() } }
+    out
+}
+
+struct Turn { size: u64, log: u64, trig: Vec<f32>, flip: Vec<u64> }
+
+fn Turn.new(size: u64) -> Turn {
+    let n = size.to_f64()
+    let out = Turn { size: size, log: width(size) - 1, trig: [], flip: [] }
+    for i in 0..size / 4 {
+        let angle = PI / n * (4 * i).to_f64()
+        out.trig.push(minecraft.libm.cos(angle).to_f32())
+        out.trig.push((-minecraft.libm.sin(angle)).to_f32())
+    }
+    for i in 0..size / 4 {
+        let angle = PI / (2.0 * n) * (2 * i + 1).to_f64()
+        out.trig.push(minecraft.libm.cos(angle).to_f32())
+        out.trig.push(minecraft.libm.sin(angle).to_f32())
+    }
+    for i in 0..size / 8 {
+        let angle = PI / n * (4 * i + 2).to_f64()
+        out.trig.push(minecraft.libm.cos(angle).to_f32())
+        out.trig.push((-minecraft.libm.sin(angle)).to_f32())
+    }
+    let mask = (1u64 << out.log - 1) - 1
+    let top = 1u64 << out.log - 2
+    for i in 0..size / 8 {
+        let back: u64 = 0
+        for j in 0..out.log - 1 { if top >> j & i != 0 { back = back | 1u64 << j } }
+        out.flip.push(~back & mask)
+        out.flip.push(back)
+    }
+    out
+}
+
+fn Turn.kernel(t: Turn, mut x: Vec<f32>, mut w: Vec<f32>) {
+    let half = t.size / 2
+    let quarter = t.size / 4
+    let trig: view Vec<f32> = t.trig
+    let a = half
+    let i: u64 = 0
+    while i < quarter {
+        let x0 = x[quarter + i] - x[i]
+        w[quarter + i] = x[quarter + i] + x[i]
+        let x1 = x[quarter + i + 1] - x[i + 1]
+        a -= 4
+        w[i] = x0 * trig[a] + x1 * trig[a + 1]
+        w[i + 1] = x1 * trig[a] - x0 * trig[a + 1]
+        w[quarter + i + 1] = x[quarter + i + 1] + x[i + 1]
+        i += 2
+    }
+    for i in 0..t.log - 3 {
+        let span = t.size >> i + 2
+        let hop = 1u64 << i + 3
+        let base = half - 2
+        a = 0
+        for _ in 0..span >> 2 {
+            let w1 = base
+            let w2 = base - (span >> 1)
+            let c = trig[a]
+            let s = trig[a + 1]
+            base -= 2
+            let rounds = 2u64 << i
+            for r in 0..rounds {
+                let b0 = w[w1] - w[w2]
+                x[w1] = w[w1] + w[w2]
+                let a0 = w[w1 + 1] - w[w2 + 1]
+                x[w1 + 1] = w[w1 + 1] + w[w2 + 1]
+                x[w2 + 1] = a0 * c - b0 * s
+                x[w2] = b0 * c + a0 * s
+                if r + 1 < rounds {
+                    w1 -= span
+                    w2 -= span
+                }
+            }
+            a += hop
+        }
+        std.mem.swap(mut x, mut w)
+    }
+    let c = t.size
+    let low: u64 = 0
+    let high = half - 1
+    for i in 0..t.size / 8 {
+        let t1 = t.flip[i * 2]
+        let t2 = t.flip[i * 2 + 1]
+        let wa = w[t1] - w[t2 + 1]
+        let wb = w[t1 - 1] + w[t2]
+        let wc = w[t1] + w[t2 + 1]
+        let wd = w[t1 - 1] - w[t2]
+        let ace = wa * trig[c]
+        let bce = wb * trig[c]
+        let aco = wa * trig[c + 1]
+        let bco = wb * trig[c + 1]
+        c += 2
+        x[low] = (wc + aco + bce) * 0.5
+        x[high] = (-wd + bco - ace) * 0.5
+        x[low + 1] = (wd + bco - ace) * 0.5
+        x[high - 1] = (wc - aco - bce) * 0.5
+        low += 2
+        high -= 2
+    }
+}
+
+fn Turn.back(t: Turn, mut x: Vec<f32>, mut w: Vec<f32>, mut out: Vec<f32>) {
+    let half = t.size / 2
+    let quarter = t.size / 4
+    let eighth = t.size / 8
+    let trig: view Vec<f32> = t.trig
+    let a = half
+    for i in 0..eighth {
+        a -= 2
+        let first = out[1 + i * 4]
+        let second = out[3 + i * 4]
+        x[i * 2] = -second * trig[a + 1] - first * trig[a]
+        x[i * 2 + 1] = first * trig[a + 1] - second * trig[a]
+    }
+    for i in 0..eighth {
+        a -= 2
+        let first = out[half - 4 - i * 4]
+        let second = out[half - 2 - i * 4]
+        x[quarter + i * 2] = first * trig[a + 1] + second * trig[a]
+        x[quarter + i * 2 + 1] = first * trig[a] - second * trig[a + 1]
+    }
+    t.kernel(mut x, mut w)
+    for i in 0..quarter {
+        let re = x[i * 2]
+        let im = x[i * 2 + 1]
+        let one = re * trig[half + i * 2 + 1] - im * trig[half + i * 2]
+        let two = -(re * trig[half + i * 2] + im * trig[half + i * 2 + 1])
+        out[quarter + i] = -one
+        out[quarter - 1 - i] = one
+        out[quarter + half + i] = two
+        out[quarter + half - 1 - i] = two
+    }
+}
+
+fn slope(place: f64, size: u64) -> f32 {
+    let x = (place / size.to_f64() * ROUGH_PI / 2.0).to_f32()
+    x = minecraft.libm.sin(x.to_f64()).to_f32()
+    x = x * x
+    x = (x.to_f64() * ROUGH_HALF_PI).to_f32()
+    minecraft.libm.sin(x.to_f64()).to_f32()
+}
+
+fn window(size: u64, left: u64, right: u64) -> Vec<f32> {
+    let out = silence(size)
+    let begin = size / 4 - left / 2
+    let end = size - size / 4 - right / 2
+    for i in 0..left { out[begin + i] = slope(i.to_f64() + 0.5, left) }
+    for i in begin + left..end { out[i] = 1.0 }
+    for i in 0..right { out[end + i] = slope((right - i).to_f64() - 0.5, right) }
+    out
+}
+
+struct Reader {
+    data: Vec<u8>, at: u64 = 0, sums: Vec<u32>, page: u32 = 0, serial: u32 = 0, segments: Vec<u8> = [], segment: u64 = 0, body: u64 = 0
+    granule: i64 = -1, ends: bool = false
+}
+
+fn Reader.new(move data: Vec<u8>) -> Reader {
+    let sums: Vec<u32> = []
+    for i in 0..256u32 {
+        let r = i << 24
+        for _ in 0..8u64 { r = if r >> 31 == 1 { r << 1 ^ 0x04C11DB7 } else { r << 1 } }
+        sums.push(r)
+    }
+    Reader { data: move data, sums: move sums }
+}
+
+fn Reader.little(r: Reader, at: u64, count: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..count { out = out | r.data[at + i].to_u64() << i * 8 }
+    out
+}
+
+fn Reader.turn_page(mut r: Reader, mut total: i64) -> bool fails { std.Malformed } {
+    let start = r.at
+    if start + 27 > r.data.len() { return false }
+    if r.little(start, 4) != 0x5367674F { fail broken() }
+    let count = r.data[start + 26].to_u64()
+    if start + 27 + count > r.data.len() { return false }
+    r.segments.clear()
+    let size: u64 = 0
+    for i in 0..count {
+        let length = r.data[start + 27 + i]
+        size += length.to_u64()
+        r.segments.push(length)
+    }
+    r.body = start + 27 + count
+    if r.body + size > r.data.len() { return false }
+    let sum: u32 = 0
+    for i in start..r.body + size {
+        let byte = if i - start >= 22 && i - start < 26 { 0 } else { r.data[i].to_u32() }
+        sum = sum << 8 ^ r.sums[(sum >> 24 ^ byte).to_u64()]
+    }
+    let serial = r.little(start + 14, 4).to_u32()
+    if sum.to_u64() != r.little(start + 22, 4) || r.data[start + 4] != 0 || start > 0 && serial != r.serial { fail broken() }
+    if r.little(start + 18, 4) != r.page.to_u64() { fail broken() }
+    r.page += 1
+    r.serial = serial
+    r.granule = r.little(start + 6, 8).to_i64()
+    r.ends = r.data[start + 5] & 4 != 0
+    if r.ends { total = r.granule }
+    r.segment = 0
+    r.at = r.body + size
+    true
+}
+
+fn Reader.next(mut r: Reader, mut b: Bits, mut granule: i64, mut last: bool, mut total: i64) -> bool fails { std.Malformed } {
+    b.data.clear()
+    b.at = 0
+    last = false
+    granule = -1
+    loop {
+        while r.segment >= r.segments.len() { if !r.turn_page(mut total)? { return false } }
+        let size = r.segments[r.segment]
+        for i in r.body..r.body + size.to_u64() { b.data.push(r.data[i]) }
+        r.body += size.to_u64()
+        r.segment += 1
+        if r.ends && r.segment == r.segments.len() { last = true }
+        if size < 255 { break }
+    }
+    let more = false
+    for i in r.segment..r.segments.len() { more = more || r.segments[i] < 255 }
+    if !more { granule = r.granule }
+    true
+}
+
+fn Bits.header(mut b: Bits, kind: i32) fails { std.Malformed } {
+    if b.read(8) != kind { fail broken() }
+    for c in b"vorbis" { if b.read(8) != c.to_i32() { fail broken() } }
+}
+
+@derive(Copy)
+struct Mode { long: bool, mapping: u64 }
+
+pub struct Decoder {
+    priv reader: Reader, priv bits: Bits, pub channels: u64, pub rate: u64, priv sizes: [u64; 2], priv books: Vec<Book>, priv floors: Vec<Floor>
+    priv residues: Vec<Residue>, priv mappings: Vec<Mapping>, priv modes: Vec<Mode>, priv turns: Vec<Turn>, priv windows: Vec<Vec<f32>>
+    priv block: Vec<Vec<f32>>, priv fits: Vec<Vec<i32>>, priv found: Vec<u64>, priv chosen: Vec<u64>, priv x: Vec<f32>, priv w: Vec<f32>
+    priv pcm: Vec<Vec<f32>>, priv center: u64, priv heard: u64, priv was_long: bool, priv granule: i64, priv written: i64, priv total: i64
+}
+
+pub fn Decoder.open(move data: Vec<u8>) -> Decoder fails { std.Malformed } {
+    let reader = Reader.new(move data)
+    let b = Bits { data: [], at: 0 }
+    let granule: i64 = -1
+    let last = false
+    let total = std.i64.MAX
+    if !reader.next(mut b, mut granule, mut last, mut total)? { fail broken() }
+    b.header(1)?
+    if b.read(32) != 0 { fail broken() }
+    let channels = b.count(8)?
+    let rate = b.read(32)
+    for _ in 0..3u64 { let _ = b.read(32) }
+    let sizes: [u64; 2] = [1u64 << b.count(4)?, 1u64 << b.count(4)?]
+    if rate < 1 || channels < 1 || sizes[0] < 8 || sizes[1] < sizes[0] || !b.flag() { fail broken() }
+    if !reader.next(mut b, mut granule, mut last, mut total)? { fail broken() }
+    b.header(3)?
+    if !reader.next(mut b, mut granule, mut last, mut total)? { fail broken() }
+    b.header(5)?
+    let books: Vec<Book> = []
+    for _ in 0..b.count(8)? + 1 { books.push(b.book()?) }
+    for _ in 0..b.count(6)? + 1 { if b.count(16)? != 0 { fail broken() } }
+    let floors: Vec<Floor> = []
+    for _ in 0..b.count(6)? + 1 {
+        if b.count(16)? != 1 { fail broken() }
+        floors.push(b.floor(books.len())?)
+    }
+    let residues: Vec<Residue> = []
+    for _ in 0..b.count(6)? + 1 { residues.push(b.residue(books.len())?) }
+    let mappings: Vec<Mapping> = []
+    for _ in 0..b.count(6)? + 1 { mappings.push(b.mapping(channels, floors.len(), residues.len())?) }
+    let modes: Vec<Mode> = []
+    for _ in 0..b.count(6)? + 1 {
+        let long = b.count(1)? == 1
+        if b.count(16)? != 0 || b.count(16)? != 0 { fail broken() }
+        let mapping = b.count(8)?
+        if mapping >= mappings.len() || modes.len() > 1 { fail broken() }
+        modes.push(Mode { long: long, mapping: mapping })
+    }
+    if !b.flag() { fail broken() }
+    let block: Vec<Vec<f32>> = []
+    let pcm: Vec<Vec<f32>> = []
+    let fits: Vec<Vec<i32>> = []
+    for _ in 0..channels {
+        block.push(silence(sizes[1]))
+        pcm.push(silence(8192 + sizes[1] * 3))
+        fits.push([])
+    }
+    let half: [u64; 2] = [sizes[0] / 2, sizes[1] / 2]
+    let windows: Vec<Vec<f32>> = [window(sizes[0], half[0], half[0])]
+    for i in 0..4u64 { windows.push(window(sizes[1], half[i >> 1], half[i & 1])) }
+    Decoder {
+        reader: move reader, bits: move b, channels: channels, rate: rate.to_u64(), sizes: sizes, books: move books, floors: move floors
+        residues: move residues, mappings: move mappings, modes: move modes, turns: [Turn.new(sizes[0]), Turn.new(sizes[1])], windows: move windows
+        block: move block, fits: move fits, found: [], chosen: [], x: silence(half[1]), w: silence(half[1]), pcm: move pcm, center: half[1] - half[0]
+        heard: half[1], was_long: false, granule: -1, written: 0, total: total
+    }
+}
+
+fn Decoder.unpack(mut d: Decoder) -> bool fails { std.Malformed } {
+    if d.bits.read(1) != 0 { fail broken() }
+    let number = d.bits.count(width(d.modes.len()) - 1)?
+    if number >= d.modes.len() { fail broken() }
+    let mode = d.modes[number]
+    let shape: u64 = 0
+    if mode.long {
+        let before = d.bits.read(1)
+        let after = d.bits.count(1)?
+        shape = 1 + before.to_u64() * 2 + after
+    }
+    let long: u64 = if mode.long { 1 } else { 0 }
+    let size = d.sizes[long]
+    let map: view Mapping = d.mappings[mode.mapping]
+    let sounding: Vec<bool> = []
+    for c in 0..d.channels {
+        sounding.push(d.floors[map.floors[map.group[c]]].shape(d.books, mut d.bits, mut d.fits[c]))
+        for v in mut d.block[c] { v = 0.0 }
+    }
+    let floored = sounding.clone()
+    for p in map.pairs {
+        if sounding[p[0]] || sounding[p[1]] {
+            sounding[p[0]] = true
+            sounding[p[1]] = true
+        }
+    }
+    for g in 0..map.residues.len() {
+        let used: Vec<u64> = []
+        let inside: u64 = 0
+        for c in 0..d.channels {
+            if map.group[c] != g { continue }
+            inside += 1
+            if sounding[c] { used.push(c) }
+        }
+        if used.is_empty() { continue }
+        let residue: view Residue = d.residues[map.residues[g]]
+        if residue.kind == 2 && inside != d.channels { fail broken() }
+        residue.decode(d.books, mut d.bits, mut d.block, used, mut d.found, mut d.chosen)
+    }
+    for i in 0..map.pairs.len() {
+        let p = map.pairs[map.pairs.len() - 1 - i]
+        for j in 0..size / 2 {
+            let mag = d.block[p[0]][j]
+            let ang = d.block[p[1]][j]
+            let other = if (mag > 0.0) == (ang > 0.0) { mag - ang } else { mag + ang }
+            d.block[p[0]][j] = if ang > 0.0 { mag } else { other }
+            d.block[p[1]][j] = if ang > 0.0 { other } else { mag }
+        }
+    }
+    for c in 0..d.channels {
+        if !sounding[c] { continue }
+        if floored[c] {
+            d.floors[map.floors[map.group[c]]].apply(d.fits[c], d.sizes[number] / 2, mut d.block[c])
+        } else {
+            for j in 0..d.sizes[number] / 2 { d.block[c][j] = 0.0 }
+        }
+        d.turns[long].back(mut d.x, mut d.w, mut d.block[c])
+        for j in 0..size { d.block[c][j] = d.block[c][j] * d.windows[shape][j] }
+    }
+    mode.long
+}
+
+pub fn Decoder.next(mut d: Decoder, mut out: Vec<i16>) -> bool fails { std.Malformed } {
+    let granule: i64 = -1
+    let last = false
+    if !d.reader.next(mut d.bits, mut granule, mut last, mut d.total)? { return false }
+    let is_long = d.unpack()?
+    if d.center > d.sizes[1] / 2 && d.heard > 8192 {
+        let shift = std.num.min(d.heard, d.center - d.sizes[1] / 2)
+        let kept = d.center + d.sizes[1]
+        for c in 0..d.channels { for i in shift..kept { d.pcm[c][i - shift] = d.pcm[c][i] } }
+        d.center -= shift
+        d.heard -= shift
+    }
+    let size = if is_long { d.sizes[1] } else { d.sizes[0] }
+    let old = if d.was_long { d.sizes[1] } else { d.sizes[0] }
+    let center = d.center + old / 4 + size / 4
+    let start = center - size / 2
+    let from = if is_long { size / 4 - old / 4 } else { 0 }
+    let to = if is_long { from + old / 2 } else { size / 2 }
+    for c in 0..d.channels {
+        for i in from..to { d.pcm[c][start + i] = d.pcm[c][start + i] + d.block[c][i] }
+        for i in to..size { d.pcm[c][start + i] = d.block[c][i] }
+    }
+    if d.granule == -1 {
+        d.granule = granule
+    } else {
+        d.granule += (center - d.center).to_i64()
+        if granule != -1 && d.granule != granule {
+            if d.granule > granule && last { center = std.num.max(0i64, center.to_i64() - (d.granule - granule)).to_u64() }
+            d.granule = granule
+        }
+    }
+    d.center = center
+    d.was_long = is_long
+    if d.heard >= d.center { return true }
+    let ready = (d.center - d.heard).to_i64()
+    let fresh = std.num.min(ready, d.total - d.written)
+    d.written = std.num.min(d.total, d.written + ready)
+    for i in d.heard..d.heard + std.num.max(0i64, fresh).to_u64() {
+        for c in 0..d.channels { out.push(std.num.clamp((d.pcm[c][i] * 32767.5 - 0.5).to_i32(), -32768i32, 32767i32).to_i16()) }
+    }
+    d.heard = d.center
+    true
+}
