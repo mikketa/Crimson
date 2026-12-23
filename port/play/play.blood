@@ -1,0 +1,161 @@
+// The way in for whoever shows the game: a player who breaks, places and uses blocks in a world that reacts.
+// Make a `Play` from a minecraft.living.World, give it chunks with `world.add` and light once with `world.settle`. Then, 20 times a second:
+//   `attack` once for each press of the attack button and `use_once` for each press of the use button, before that tick,
+//   `tick` with the player and whether each button is held: it digs, places again every 4 ticks, then runs the world's ticks and light,
+//   `world.changed` lists the blocks to draw again and `world.events` what broke, dropped, fell or gave experience. Empty both after reading.
+// `target` is the block in sight, `crack` how far its breaking is, from 0 to 9. `inventory` holds 36 slots, the hotbar first; `pick_up` fills it.
+// Items and falling blocks become entities in the game, and entities aren't ported: here they are only events, and what falls is gone.
+// Whatever isn't ported writes the name of its block or item in `world.gaps` when it matters, and leaves the world as it was.
+// Not ported at all: random ticks (growth, decay, spread), what entities do, menus, and tools used on blocks, such as stripping a log.
+namespace minecraft.play
+
+const USE_PAUSE: i32 = 4
+
+pub struct Play {
+    world: minecraft.living.World
+    inventory: minecraft.inventory.Inventory
+    mining: minecraft.mining.Mining
+    creative: bool
+    operator: bool
+    use_pause: i32 = 0
+}
+
+pub fn Play.new(move world: minecraft.living.World, creative: bool) -> Play {
+    Play { world: move world, inventory: minecraft.inventory.Inventory.new(), mining: minecraft.mining.Mining.new(), creative: creative, operator: false }
+}
+
+fn Play.reach(g: Play) -> f64 { if g.creative { 5.0 } else { 4.5 } }
+
+fn Play.miner(g: Play, player: minecraft.player.Player) -> minecraft.mining.Miner {
+    minecraft.mining.Miner {
+        held: g.inventory.held(), eye: player.eye(), reach: g.reach(), in_water: player.water.eyes, on_ground: player.on_ground, creative: g.creative
+        operator: g.operator
+    }
+}
+
+fn Play.gaze(g: Play, player: minecraft.player.Player) -> minecraft.living.Gaze {
+    minecraft.living.Gaze {
+        yaw: player.yaw, pitch: player.pitch, sneaking: player.keys.sneak, operator: g.operator, box: player.box(), viewer: player.viewer()
+    }
+}
+
+fn Play.sight(g: Play, player: minecraft.player.Player, fluids: minecraft.collision.Fluids) -> minecraft.phys.Hit {
+    let holds = g.world.items.name(g.inventory.held().item) == "scaffolding"
+    let viewer = minecraft.shapes.Viewer { holds_scaffolding: holds, ..player.viewer() }
+    let from = player.eye()
+    let to = from.add(minecraft.phys.direction(player.pitch, player.yaw).scale(g.reach()))
+    minecraft.collision.clip(g.world, g.world.level.terrain.generator.states, g.world.shapes, viewer, from, to, .Outline, fluids)
+}
+
+pub fn Play.target(g: Play, player: minecraft.player.Player) -> Option<minecraft.phys.Hit> {
+    let hit = g.sight(player, .Ignored)
+    if hit.missed { .None } else { .Some(hit) }
+}
+
+pub fn Play.crack(g: Play) -> Option<(minecraft.pos.Pos, i32)> {
+    if g.mining.busy && g.mining.stage() >= 0 { .Some((g.mining.at, std.num.min(g.mining.stage(), 9))) } else { .None }
+}
+
+pub fn Play.attack(mut g: Play, player: minecraft.player.Player) {
+    let hit = g.target(player) ?? return
+    let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
+    if g.world.get(p).is_air() { return }
+    let miner = g.miner(player)
+    g.mining.start(mut g.world, miner, p)
+    g.wear(miner)
+}
+
+fn Play.wear(mut g: Play, miner: minecraft.mining.Miner) {
+    if g.mining.worn is .Some(left) {
+        if left != miner.held { g.inventory.replace_held(left) }
+        g.mining.worn = .None
+    }
+}
+
+fn Play.dig(mut g: Play, player: minecraft.player.Player, held: bool) {
+    let hit = g.target(player)
+    if !held || hit is .None {
+        g.mining.stop()
+        return
+    }
+    let at = (hit ?? return).pos
+    let p = minecraft.pos.at(at.x, at.y, at.z)
+    if g.world.get(p).is_air() { return }
+    let miner = g.miner(player)
+    g.mining.keep_on(mut g.world, miner, p)
+    g.wear(miner)
+}
+
+fn Play.spend(mut g: Play, slot: u64) {
+    if g.creative { return }
+    let stack = g.inventory.get(slot)
+    let left = minecraft.items.Stack { count: stack.count - 1, ..stack }
+    g.inventory.put(slot, if g.world.items.name(stack.item) == "powder_snow_bucket" { g.world.items.stack("bucket") } else { left })
+}
+
+pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.phys.Hit, slot: u64) -> minecraft.living.Outcome {
+    let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
+    if !minecraft.mining.within_reach(g.miner(player), p, 1.0) || !g.world.level.inside(p.y) { return .Passed }
+    let gaze = g.gaze(player)
+    let stack = g.inventory.get(slot)
+    let main = slot != minecraft.inventory.OFFHAND
+    let carries = !g.inventory.held().is_empty() || !g.inventory.other_hand.is_empty()
+    if !(gaze.sneaking && carries) {
+        let click = minecraft.living.Click { hit: hit, held: stack.item, gaze: gaze, creative: g.creative, main: main }
+        let used = g.world.use_block(p, click, mut g.inventory)
+        if used.consumes() { return used }
+    }
+    if stack.is_empty() { return .Passed }
+    let name = g.world.items.name(stack.item)
+    if name == "lily_pad" || name == "frogspawn" { return .Passed }
+    if g.world.items.is_tool(stack) {
+        g.world.lack(name)
+        return .Passed
+    }
+    if g.world.items.block(stack.item).is_none() { return .Passed }
+    if !g.world.place(stack.item, hit, gaze) { return .Failed }
+    g.spend(slot)
+    .Done
+}
+
+fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
+    let stack = g.inventory.get(slot)
+    let name = g.world.items.name(stack.item)
+    if stack.is_empty() || (name != "lily_pad" && name != "frogspawn") { return false }
+    let hit = g.sight(player, .Sources)
+    let above = minecraft.phys.Hit { pos: hit.pos.offset(0, 1, 0), ..hit }
+    if !g.world.place(stack.item, above, g.gaze(player)) { return false }
+    g.spend(slot)
+    true
+}
+
+pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
+    if g.mining.busy { return }
+    g.use_pause = USE_PAUSE
+    for slot in [g.inventory.selected, minecraft.inventory.OFFHAND] {
+        if g.target(player) is .Some(hit) {
+            let used = g.use_on(player, hit, slot)
+            if used != .Passed { return }
+        }
+        if g.use_in_air(player, slot) { return }
+    }
+}
+
+pub fn Play.pick_up(mut g: Play, stack: minecraft.items.Stack) -> minecraft.items.Stack { g.inventory.add(g.world.items, stack, g.creative) }
+
+pub fn Play.pick_block(mut g: Play, player: minecraft.player.Player) {
+    let hit = g.target(player) ?? return
+    let state = g.world.get(minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z))
+    let item = g.world.items.of_block[g.world.block_of(state)]
+    if item != 0 { g.inventory.pick(minecraft.items.Stack { item: item, count: 1 }, g.creative) }
+}
+
+pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, using: bool) {
+    if g.use_pause > 0 { g.use_pause -= 1 }
+    if using && g.use_pause == 0 { g.use_once(player) }
+    g.dig(player, attacking)
+    g.world.tick()
+    let miner = g.miner(player)
+    g.mining.serve_tick(mut g.world, miner)
+    g.wear(miner)
+}

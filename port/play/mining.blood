@@ -1,0 +1,188 @@
+// Breaking a block: how fast, when it gives way and what follows, for the client that holds the button and the server that decides.
+// Port of Player.getDestroySpeed, MultiPlayerGameMode and ServerPlayerGameMode, which share this one world, so the client guesses nothing.
+// Effects, attributes and enchantments don't exist here: only the tool, the block, water at the eyes and the ground count.
+namespace minecraft.mining
+
+const PAUSE: i32 = 5
+
+@derive(Copy)
+pub struct Miner {
+    held: minecraft.items.Stack
+    eye: minecraft.phys.Vec3
+    reach: f64
+    in_water: bool
+    on_ground: bool
+    creative: bool
+    operator: bool
+}
+
+pub struct Mining {
+    busy: bool = false
+    at: minecraft.pos.Pos
+    tool: minecraft.items.Stack
+    progress: f32 = 0.0
+    pause: i32 = 0
+    ticks: i32 = 0
+    server_busy: bool = false
+    server_at: minecraft.pos.Pos
+    started: i32 = 0
+    ticks_served: i32 = 0
+    late: bool = false
+    late_at: minecraft.pos.Pos
+    late_start: i32 = 0
+    last_sent: i32 = -1
+    worn: Option<minecraft.items.Stack> = .None
+}
+
+pub fn Mining.new() -> Mining {
+    let nowhere = minecraft.pos.at(-1, -1, -1)
+    Mining { at: nowhere, tool: minecraft.items.NONE, server_at: minecraft.pos.ZERO, late_at: minecraft.pos.ZERO }
+}
+
+pub fn speed(w: minecraft.living.World, m: Miner, state: minecraft.block.State) -> f32 {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    let hardness = w.items.hardness.hardness[s.block(state)]
+    if hardness == -1.0 { return 0.0 }
+    let speed = w.items.speed(m.held, state)
+    if m.in_water { speed *= 0.2 }
+    if !m.on_ground { speed /= 5.0 }
+    speed / hardness / (if w.items.is_right(s, m.held, state) { 30.0f32 } else { 100.0f32 })
+}
+
+pub fn within_reach(m: Miner, p: minecraft.pos.Pos, extra: f64) -> bool {
+    let x = (p.x.to_f64() - m.eye.x).max(m.eye.x - (p.x.to_f64() + 1.0)).max(0.0)
+    let y = (p.y.to_f64() - m.eye.y).max(m.eye.y - (p.y.to_f64() + 1.0)).max(0.0)
+    let z = (p.z.to_f64() - m.eye.z).max(m.eye.z - (p.z.to_f64() + 1.0)).max(0.0)
+    let reach = m.reach + extra
+    x * x + y * y + z * z < reach * reach
+}
+
+pub fn Mining.stage(d: Mining) -> i32 { if d.progress > 0.0 { (d.progress * 10.0).to_i32() } else { -1 } }
+
+pub fn Mining.start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    if m.creative {
+        d.serve_start(mut w, m, p)
+        d.pause = PAUSE
+        return
+    }
+    if d.busy && d.targets(m, p) { return }
+    if d.busy { d.serve_abort() }
+    let state = w.get(p)
+    if state.is_air() || speed(w, m, state) < 1.0 {
+        d.busy = true
+        d.at = p
+        d.tool = m.held
+        d.progress = 0.0
+        d.ticks = 0
+    }
+    d.serve_start(mut w, m, p)
+}
+
+fn Mining.targets(d: Mining, m: Miner, p: minecraft.pos.Pos) -> bool { p == d.at && d.tool.item == m.held.item && d.tool.damage == m.held.damage }
+
+pub fn Mining.keep_on(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    if d.pause > 0 {
+        d.pause -= 1
+        return
+    }
+    if m.creative {
+        d.pause = PAUSE
+        d.serve_start(mut w, m, p)
+        return
+    }
+    if !d.targets(m, p) {
+        d.start(mut w, m, p)
+        return
+    }
+    let state = w.get(p)
+    if state.is_air() {
+        d.busy = false
+        return
+    }
+    d.progress += speed(w, m, state)
+    d.ticks += 1
+    if d.progress >= 1.0 {
+        d.busy = false
+        d.serve_stop(mut w, m, p)
+        d.progress = 0.0
+        d.ticks = 0
+        d.pause = PAUSE
+    }
+}
+
+pub fn Mining.stop(mut d: Mining) {
+    if !d.busy { return }
+    d.serve_abort()
+    d.busy = false
+    d.progress = 0.0
+}
+
+fn Mining.serve_abort(mut d: Mining) { d.server_busy = false }
+
+pub fn Mining.serve_start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    if !within_reach(m, p, 1.0) || p.y > w.top() { return }
+    if m.creative {
+        d.finish(mut w, m, p)
+        return
+    }
+    d.started = d.ticks_served
+    let state = w.get(p)
+    let progress: f32 = 1.0
+    if !state.is_air() {
+        w.hit(state, p)
+        progress = speed(w, m, state)
+    }
+    if !state.is_air() && progress >= 1.0 {
+        d.finish(mut w, m, p)
+        return
+    }
+    d.server_busy = true
+    d.server_at = p
+    d.last_sent = (progress * 10.0).to_i32()
+}
+
+pub fn Mining.serve_stop(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    if !within_reach(m, p, 1.0) || p.y > w.top() || p != d.server_at { return }
+    let state = w.get(p)
+    if state.is_air() { return }
+    let progress = speed(w, m, state) * (d.ticks_served - d.started + 1).to_f32()
+    if progress >= 0.7 {
+        d.server_busy = false
+        d.finish(mut w, m, p)
+    } else if !d.late {
+        d.server_busy = false
+        d.late = true
+        d.late_at = p
+        d.late_start = d.started
+    }
+}
+
+pub fn Mining.serve_tick(mut d: Mining, mut w: minecraft.living.World, m: Miner) {
+    d.ticks_served += 1
+    if d.late {
+        let state = w.get(d.late_at)
+        if state.is_air() {
+            d.late = false
+        } else if d.advance(w, m, state, d.late_start) >= 1.0 {
+            d.late = false
+            d.finish(mut w, m, d.late_at)
+        }
+    } else if d.server_busy {
+        let state = w.get(d.server_at)
+        if state.is_air() {
+            d.last_sent = -1
+            d.server_busy = false
+        } else { let _ = d.advance(w, m, state, d.started) }
+    }
+}
+
+fn Mining.advance(mut d: Mining, w: minecraft.living.World, m: Miner, state: minecraft.block.State, since: i32) -> f32 {
+    let spent = d.ticks_served - since
+    let progress = speed(w, m, state) * (spent + 1).to_f32()
+    d.last_sent = (progress * 10.0).to_i32()
+    progress
+}
+
+fn Mining.finish(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    d.worn = .Some(w.break_block(p, m.held, m.creative, m.operator))
+}
