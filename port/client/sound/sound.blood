@@ -127,7 +127,7 @@ pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft
     let camera = player.eye()
     let over = biome(play.world, camera.block())
     let theme: Option<minecraft.sound_places.Theme> = if moment.fight { .Some(minecraft.music.dragon()) } else if over is .Some(b) {
-        s.places.theme(b, play.creative, player.under_water)
+        s.places.theme(b, play.inventory.creative, player.under_water)
     } else { .None }
     s.music.tick(mut s.engine, theme, if over is .Some(b) { s.places.volume(b) } else { 1.0 })
     let bodies: Map<i32, minecraft.phys.Vec3> = Map.new()
