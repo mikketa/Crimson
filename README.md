@@ -27,7 +27,7 @@ Crimson is the game you play, not a server. The goal is the same Minecraft: the 
 
 ## Is it really the same?
 
-A real Minecraft server and Crimson generated the same worlds from 4 seeds. In the 1,857 chunks compared, every block is identical. Chunks next to buildings, such as villages, are not compared yet.
+Every full check of the project generates the same worlds with Crimson and with a real Minecraft server, then compares them. In the last one, every block of 2,235 chunks was identical, across the Overworld, the Nether and the End. Trees, ores and buildings such as villages are not compared yet.
 
 ## Will I need Minecraft?
 
