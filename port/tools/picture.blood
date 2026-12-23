@@ -191,8 +191,9 @@ pub fn run(all: Vec<str>)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let minecraft.options.Options { plain: args, dimensions, preset, bare } = minecraft.options.Options.read(all)?
+    let minecraft.options.Options { plain: args, dimensions, preset, bare, at } = minecraft.options.Options.read(all)?
     if args.len() < 4 || args.len() > 12 { fail std.Malformed { at: args.len() } }
+    if at is .Some(_) { fail minecraft.density_json.Unsupported { what: "option --at in a picture" } }
     if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions in one picture" } }
     let seed = minecraft.slice.option(args, 2, 0)?
     let x = minecraft.slice.option(args, 4, 8)?.to_i32()

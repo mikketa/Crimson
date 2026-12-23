@@ -1,12 +1,28 @@
 // Options shared by the `slice` and `world` commands, written anywhere after the command:
 // --bare for the terrain alone, without trees, ores or structures,
+// --at X,Z to move the middle of the world to that chunk, which only `world` takes,
 // --dimension NAME (overworld, nether or end, repeated for several) and --preset NAME (normal, large_biomes or amplified).
 namespace minecraft.options
 
-pub struct Options { plain: Vec<str>, dimensions: Vec<str>, preset: str, bare: bool }
+const FARTHEST: i64 = 1_870_000
+
+pub struct Options { plain: Vec<str>, dimensions: Vec<str>, preset: str, bare: bool, at: Option<(i32, i32)> }
+
+fn middle(text: str) -> (i32, i32) fails { std.Malformed } {
+    let parts: Vec<str> = []
+    for part in text.split(",") { parts.push(part.clone()) }
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    let at: [i32; 2] = [0; 2]
+    for i in 0..2u64 {
+        let v = try { std.num.parse_i64(parts[i])? } catch { std.Overflow {} => fail std.Malformed { at: i }, _ => ? }
+        if v < -FARTHEST || v > FARTHEST { fail std.Malformed { at: i } }
+        at[i] = v.to_i32()
+    }
+    (at[0], at[1])
+}
 
 pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.density_json.Unsupported } {
-    let o = Options { plain: [], dimensions: [], preset: "minecraft:normal", bare: false }
+    let o = Options { plain: [], dimensions: [], preset: "minecraft:normal", bare: false, at: .None }
     let i: u64 = 0
     while i < args.len() {
         if !args[i].starts_with("--") {
@@ -25,6 +41,7 @@ pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.
                 let id = minecraft.dimension.named(args[i + 1])?
                 if !o.dimensions.contains(id) { o.dimensions.push(id) }
             },
+            "--at" => { o.at = .Some(middle(args[i + 1])?) },
             "--preset" => { o.preset = minecraft.density_json.qualified(args[i + 1]) },
             _ => fail minecraft.density_json.Unsupported { what: "option ${args[i]}" },
         }
@@ -34,15 +51,18 @@ pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.
 }
 
 test "options are read anywhere and keep the other arguments in order" {
-    let o = Options.read(["data", "--dimension", "nether", "-42", "--bare", "--preset", "amplified", "out", "--dimension", "the_nether"])?
+    let o = Options.read(["data", "--dimension", "nether", "-42", "--bare", "--preset", "amplified", "out", "--at", "-7,1000000", "--dimension", "the_nether"])?
     assert o.plain.len() == 3 && o.plain[1] == "-42" && o.plain[2] == "out"
     assert o.dimensions.len() == 1 && o.dimensions[0] == "minecraft:the_nether"
-    assert o.preset == "minecraft:amplified" && o.bare
+    assert o.preset == "minecraft:amplified" && o.bare && o.at is .Some(at) && at.0 == -7 && at.1 == 1000000
 }
 
 test "unknown and unfinished options are refused" {
     let size: Option<Options> = try Options.read(["--size", "3"])
     let unfinished: Option<Options> = try Options.read(["data", "--preset"])
     let aether: Option<Options> = try Options.read(["--dimension", "aether"])
+    let short: Option<Options> = try Options.read(["--at", "3"])
+    let outside: Option<Options> = try Options.read(["--at", "3,1900000"])
+    assert short is .None && outside is .None
     assert size is .None && unfinished is .None && aether is .None
 }

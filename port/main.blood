@@ -1,7 +1,7 @@
 // The command line: `slice` and `render` draw a world, `world` saves it for the game, and the `parity` commands print what tools/parity.sh compares.
 namespace minecraft
 
-const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n"
+const USAGE: str = "usage:\n  crimson slice DATA SEED OUTPUT.bmp [CHUNK_X] [Z] [CHUNKS] [--dimension NAME] [--preset NAME] [--bare]\n  crimson world DATA SEED FOLDER [RADIUS] [--at X,Z] [--dimension NAME]... [--preset NAME] [--bare]\n  crimson render ASSETS DATA SEED OUTPUT.bmp [X] [Z] [Y] [YAW] [PITCH] [CHUNKS] [WIDTH] [HEIGHT] [--dimension NAME] [--preset NAME] [--bare]\n  crimson parity DATA FOLDER [PART]...\n  crimson parity-world DATA SEED RADIUS FOLDER\n  crimson parity-far DATA SEED FOLDER GROUPS PRESET\n  crimson parity-light DATA SEED RADIUS\n  crimson parity-mesh ASSETS DATA SECTIONS COUNT [SEED]...\n  crimson parity-view DATA BIOME...\n"
 
 pub fn main()
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }

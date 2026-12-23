@@ -26,6 +26,8 @@ pub struct Sweep {
     spawner: minecraft.spawn.Spawner
     names: Vec<str>
     radius: i32
+    left: i32
+    back: i32
     row: i32
     waiting: Map<u64, minecraft.nbt.Compound>
     mobs: Map<u64, minecraft.nbt.Compound>
@@ -38,7 +40,7 @@ fn key_x(k: u64) -> i32 { (k & 0xFFFF_FFFF).to_u32().to_i32() }
 
 fn key_z(k: u64) -> i32 { (k >> 32).to_u32().to_i32() }
 
-fn distance(x: i32, z: i32) -> i32 { std.num.max(x.abs(), z.abs()) }
+fn Sweep.distance(s: Sweep, x: i32, z: i32) -> i32 { std.num.max((x - s.left).abs(), (z - s.back).abs()) }
 
 fn ticks(states: minecraft.block.States, all: Vec<minecraft.level.Tick>, fluid: bool) -> minecraft.nbt.Tag {
     let out: Vec<minecraft.nbt.Tag> = []
@@ -124,7 +126,7 @@ fn promote(mut t: minecraft.nbt.Compound, s: minecraft.level.Slot, states: minec
     .Some(move c)
 }
 
-pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius: i32) -> Sweep
+pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius: i32, center_x: i32 = 0, center_z: i32 = 0) -> Sweep
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
@@ -134,7 +136,8 @@ pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius:
     let light = minecraft.light.Light.new(decorator.level.terrain.generator.states, d.min_y, d.height, d.id != "minecraft:the_nether")
     let spawner = minecraft.spawn.Spawner.new(root, mut decorator.level)?
     Sweep {
-        decorator: move decorator, light: move light, spawner: move spawner, names: move names, radius: radius, row: -radius - READY
+        decorator: move decorator, light: move light, spawner: move spawner, names: move names, radius: radius, left: center_x, back: center_z
+        row: center_z - radius - READY
         waiting: Map.new(), mobs: Map.new(), outside: Map.new()
     }
 }
@@ -142,18 +145,18 @@ pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius:
 fn Sweep.decorate(mut s: Sweep, x: i32, z: i32) {
     s.decorator.decorate(x, z)
     for r in minecraft.decoration.reached(mut s.decorator.level, x, z) {
-        if distance(r.x, r.z) > s.radius + EDGE { s.outside.insert(key(r.x, r.z), true) }
+        if s.distance(r.x, r.z) > s.radius + EDGE { s.outside.insert(key(r.x, r.z), true) }
     }
 }
 
 fn Sweep.illuminate(mut s: Sweep, z: i32) {
-    if z <= s.radius + READY {
-        for x in -s.radius - READY..=s.radius + READY {
+    if z <= s.back + s.radius + READY {
+        for x in s.left - s.radius - READY..=s.left + s.radius + READY {
             if s.decorator.level.places.lookup(minecraft.level.place_key(x, z)) is .Some(slot) { s.light.load(s.decorator.level.slots[slot].chunk) }
         }
     }
-    if distance(0, z - 1) > s.radius { return }
-    for x in -s.radius..=s.radius {
+    if s.distance(s.left, z - 1) > s.radius { return }
+    for x in s.left - s.radius..=s.left + s.radius {
         s.light.spread(x, z - 1)
         s.light.run()
         let light: view minecraft.light.Light = s.light
@@ -162,9 +165,9 @@ fn Sweep.illuminate(mut s: Sweep, z: i32) {
 }
 
 fn Sweep.finish(mut s: Sweep, z: i32) {
-    for x in -s.radius - EDGE..=s.radius + EDGE {
+    for x in s.left - s.radius - EDGE..=s.left + s.radius + EDGE {
         let .Some(slot) = s.decorator.level.take(x, z) else { continue }
-        let far = distance(x, z) - s.radius
+        let far = s.distance(x, z) - s.radius
         let status = if far <= LIT { "full" } else if far == READY { "initialize_light" } else { "terrain" }
         let t = chunk_tag(mut slot, s.decorator.level.terrain.generator.states, s.names, status)
         if far <= LIT && promote(mut t, slot, s.decorator.level.terrain.generator.states) is .Some(mobs) { s.mobs.insert(key(x, z), move mobs) }
@@ -181,7 +184,7 @@ fn Sweep.structures(mut s: Sweep, x: i32, z: i32) -> minecraft.nbt.Tag {
 
 fn Sweep.flush(mut s: Sweep, z: i32) -> Vec<Saved> {
     let out: Vec<Saved> = []
-    for x in -s.radius - EDGE..=s.radius + EDGE {
+    for x in s.left - s.radius - EDGE..=s.left + s.radius + EDGE {
         let .Some(t) = s.waiting.remove(key(x, z)) else { continue }
         let chunk = t
         let starts = s.structures(x, z)
@@ -215,7 +218,7 @@ fn Sweep.started(s: Sweep, x: i32, z: i32, move starts: minecraft.nbt.Tag) -> mi
     t
 }
 
-pub fn Sweep.over(s: Sweep) -> bool { s.row > s.radius + EDGE + REACH * 2 }
+pub fn Sweep.over(s: Sweep) -> bool { s.row > s.back + s.radius + EDGE + REACH * 2 }
 
 pub fn Sweep.passed(s: Sweep, z: i32) -> bool { s.row - 1 - REACH >= z }
 
@@ -223,8 +226,8 @@ pub fn Sweep.next(mut s: Sweep) -> Vec<Saved> {
     let z = s.row
     s.row += 1
     let side = s.radius + READY
-    if z <= side {
-        for x in -side..=side { s.decorate(x, z) }
+    if z <= s.back + side {
+        for x in s.left - side..=s.left + side { s.decorate(x, z) }
     }
     s.illuminate(z - 1)
     s.finish(z - 3)
