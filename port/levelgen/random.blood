@@ -1,11 +1,13 @@
 // Port of net.minecraft.util.RandomSource, its generators and its positional factories.
-// One tagged struct replaces Java's class hierarchy.
+// One tagged struct replaces Java's class hierarchy. `Worldgen` is WorldgenRandom over Xoroshiro: the legacy formulas on
+// Xoroshiro bits. Like Java, reseeding it keeps a pending Gaussian value.
 namespace minecraft.random
 
 @derive(Copy, Eq)
 pub enum Kind {
     Legacy
     Xoroshiro
+    Worldgen
 }
 
 const LCG_MASK: u64 = 281474976710655
@@ -75,6 +77,12 @@ pub fn RandomSource.xoroshiro(seed: i64) -> RandomSource {
     RandomSource.xoroshiro_state(s.lo, s.hi)
 }
 
+pub fn RandomSource.worldgen(seed: i64) -> RandomSource {
+    let r = RandomSource.xoroshiro(seed)
+    r.kind = .Worldgen
+    r
+}
+
 pub fn RandomSource.xoroshiro_state(lo: u64, hi: u64) -> RandomSource {
     if (lo | hi) == 0 {
         RandomSource { kind: .Xoroshiro, lo: GOLDEN_RATIO_64, hi: SILVER_RATIO_64 }
@@ -87,6 +95,12 @@ pub fn RandomSource.set_seed(mut r: RandomSource, seed: i64) {
     r = match r.kind {
         .Legacy => RandomSource.legacy(seed)
         .Xoroshiro => RandomSource.xoroshiro(seed)
+        .Worldgen => {
+            let fresh = RandomSource.worldgen(seed)
+            fresh.next_gaussian_value = r.next_gaussian_value
+            fresh.have_gaussian = r.have_gaussian
+            fresh
+        }
     }
 }
 
@@ -107,9 +121,13 @@ priv fn RandomSource.xoro(mut r: RandomSource) -> u64 {
     result
 }
 
+priv fn RandomSource.bits(mut r: RandomSource, count: u64) -> i32 {
+    if r.kind == .Worldgen { (r.xoro() >> (64 - count)).to_i32() } else { r.lcg(count) }
+}
+
 pub fn RandomSource.next_int(mut r: RandomSource) -> i32 {
     match r.kind {
-        .Legacy => r.lcg(32)
+        .Legacy | .Worldgen => r.bits(32)
         .Xoroshiro => r.xoro().to_i32()
     }
 }
@@ -117,14 +135,14 @@ pub fn RandomSource.next_int(mut r: RandomSource) -> i32 {
 @overflow(wrap)
 pub fn RandomSource.next_int_bounded(mut r: RandomSource, bound: i32) -> i32 requires bound > 0 {
     match r.kind {
-        .Legacy => {
+        .Legacy | .Worldgen => {
             if (bound & (bound - 1)) == 0 {
-                return ((bound.to_i64() * r.lcg(31).to_i64()) >> 31).to_i32()
+                return ((bound.to_i64() * r.bits(31).to_i64()) >> 31).to_i32()
             }
-            let sample = r.lcg(31)
+            let sample = r.bits(31)
             let modulo = sample % bound
             while sample - modulo + (bound - 1) < 0 {
-                sample = r.lcg(31)
+                sample = r.bits(31)
                 modulo = sample % bound
             }
             modulo
@@ -150,9 +168,9 @@ pub fn RandomSource.next_int_between_inclusive(mut r: RandomSource, min: i32, ma
 @overflow(wrap)
 pub fn RandomSource.next_long(mut r: RandomSource) -> i64 {
     match r.kind {
-        .Legacy => {
-            let upper = r.lcg(32).to_i64()
-            let lower = r.lcg(32).to_i64()
+        .Legacy | .Worldgen => {
+            let upper = r.bits(32).to_i64()
+            let lower = r.bits(32).to_i64()
             (upper << 32) + lower
         }
         .Xoroshiro => r.xoro().to_i64()
@@ -161,23 +179,23 @@ pub fn RandomSource.next_long(mut r: RandomSource) -> i64 {
 
 pub fn RandomSource.next_boolean(mut r: RandomSource) -> bool {
     match r.kind {
-        .Legacy => r.lcg(1) != 0
+        .Legacy | .Worldgen => r.bits(1) != 0
         .Xoroshiro => (r.xoro() & 1) != 0
     }
 }
 
 pub fn RandomSource.next_float(mut r: RandomSource) -> f32 {
     match r.kind {
-        .Legacy => r.lcg(24).to_f32() * FLOAT_UNIT
+        .Legacy | .Worldgen => r.bits(24).to_f32() * FLOAT_UNIT
         .Xoroshiro => (r.xoro() >> 40).to_f32() * FLOAT_UNIT
     }
 }
 
 pub fn RandomSource.next_double(mut r: RandomSource) -> f64 {
     match r.kind {
-        .Legacy => {
-            let upper = r.lcg(26).to_i64()
-            let lower = r.lcg(27).to_i64()
+        .Legacy | .Worldgen => {
+            let upper = r.bits(26).to_i64()
+            let lower = r.bits(27).to_i64()
             ((upper << 27) + lower).to_f64() * DOUBLE_UNIT
         }
         .Xoroshiro => (r.xoro() >> 11).to_f64() * DOUBLE_UNIT
@@ -216,7 +234,7 @@ pub fn RandomSource.consume_count(mut r: RandomSource, rounds: u64) {
 pub fn RandomSource.fork(mut r: RandomSource) -> RandomSource {
     match r.kind {
         .Legacy => RandomSource.legacy(r.next_long())
-        .Xoroshiro => {
+        .Xoroshiro | .Worldgen => {
             let lo = r.xoro()
             let hi = r.xoro()
             RandomSource.xoroshiro_state(lo, hi)
@@ -230,7 +248,7 @@ pub struct Positional { kind: Kind, lo: u64, hi: u64 }
 pub fn RandomSource.fork_positional(mut r: RandomSource) -> Positional {
     match r.kind {
         .Legacy => Positional { kind: .Legacy, lo: r.next_long().to_u64(), hi: 0 }
-        .Xoroshiro => {
+        .Xoroshiro | .Worldgen => {
             let lo = r.xoro()
             let hi = r.xoro()
             Positional { kind: .Xoroshiro, lo: lo, hi: hi }
@@ -242,14 +260,14 @@ pub fn Positional.at(p: Positional, x: i32, y: i32, z: i32) -> RandomSource {
     let seed = minecraft.mth.get_seed(x, y, z).to_u64() ^ p.lo
     match p.kind {
         .Legacy => RandomSource.legacy(seed.to_i64())
-        .Xoroshiro => RandomSource.xoroshiro_state(seed, p.hi)
+        .Xoroshiro | .Worldgen => RandomSource.xoroshiro_state(seed, p.hi)
     }
 }
 
 pub fn Positional.from_hash_of(p: Positional, name: str) -> RandomSource {
     match p.kind {
         .Legacy => RandomSource.legacy(java_hash(name).to_i64() ^ p.lo.to_i64())
-        .Xoroshiro => {
+        .Xoroshiro | .Worldgen => {
             let s = seed_from_hash_of(name)
             RandomSource.xoroshiro_state(s.lo ^ p.lo, s.hi ^ p.hi)
         }
@@ -259,6 +277,6 @@ pub fn Positional.from_hash_of(p: Positional, name: str) -> RandomSource {
 pub fn Positional.from_seed(p: Positional, seed: i64) -> RandomSource {
     match p.kind {
         .Legacy => RandomSource.legacy(seed)
-        .Xoroshiro => RandomSource.xoroshiro_state(seed.to_u64() ^ p.lo, seed.to_u64() ^ p.hi)
+        .Xoroshiro | .Worldgen => RandomSource.xoroshiro_state(seed.to_u64() ^ p.lo, seed.to_u64() ^ p.hi)
     }
 }

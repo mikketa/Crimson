@@ -1,0 +1,230 @@
+// Reading of features and placed features. A nested placed feature can't use the biome filter: the game refuses it too.
+namespace minecraft.recipes
+
+fn Recipes.state(mut l: minecraft.level.Level, c: std.json.Cursor, key: str) -> minecraft.block.State
+    fails { std.NotFound, std.json.Bad }
+{
+    l.terrain.generator.states.read(c.field(key)?)?
+}
+
+fn Recipes.target_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<Target> = []
+    let entries = c.field("targets")?
+    while entries.next_elem()? is .Some(entry) {
+        let rule = r.rule(mut l, entry.field("target")?)?
+        list.push(Target { rule: rule, state: Recipes.state(mut l, entry, "state")? })
+    }
+    r.targets.push(move list)
+    r.targets.len() - 1
+}
+
+fn Recipes.nested(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found = if c.kind()? == std.json.Kind.Str {
+        r.placed_feature(mut l, minecraft.density_json.qualified(c.as_str()?))?
+    } else {
+        let one = r.read_placed(mut l, "", c)?
+        r.placed.push(move one)
+        r.placed.len() - 1
+    }
+    if r.placed[found].refused is .Some(reason) { fail unsupported(reason) }
+    for modifier in r.placed[found].modifiers {
+        if r.modifiers[modifier] is .Biome { fail unsupported("biome filter in a nested feature") }
+    }
+    found
+}
+
+fn Recipes.nested_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<u64> = []
+    let entries = c.field("features")?
+    if entries.kind()? == std.json.Kind.Array {
+        while entries.next_elem()? is .Some(entry) {
+            let one = r.nested(mut l, entry)?
+            list.push(one)
+        }
+    } else {
+        if entries.kind()? == std.json.Kind.Str && entries.as_str()?.starts_with("#") { fail unsupported("tag of placed features") }
+        let one = r.nested(mut l, entries)?
+        list.push(one)
+    }
+    r.lists.push(move list)
+    r.lists.len() - 1
+}
+
+fn Recipes.feature(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let text = read_registry(r.root, "feature", minecraft.density_json.qualified(c.as_str()?))?
+        let bytes = std.bytes.of_str(text)
+        return r.feature(mut l, std.json.Cursor.new(bytes))?
+    }
+    let kind = kind_of(c)?
+    let found: Feature = match kind {
+        "minecraft:no_op" => .Nothing,
+        "minecraft:ore" | "minecraft:scattered_ore" => {
+            let targets = r.target_list(mut l, c)?
+            .Ore {
+                targets: targets, size: whole(c, "size")?, discard: number(c, "discard_chance_on_air_exposure")?
+                scattered: kind == "minecraft:scattered_ore"
+            }
+        },
+        "minecraft:disk" => {
+            let provider = r.provider_field(mut l, c, "state_provider")?
+            let target = r.predicate_field(mut l, c, "target")?
+            let radius = r.int_field(c, "radius")?
+            .Disk { provider: provider, target: target, radius: radius, half_height: whole(c, "half_height")? }
+        },
+        "minecraft:spring_feature" => .Spring {
+            state: spring_fluid(c.field("state")?)?, needs_below: c.bool_or("requires_block_below", true)?
+            rocks: c.i64_or("rock_count", 4)?.to_i32(), holes: c.i64_or("hole_count", 1)?.to_i32()
+            valid: l.traits.set_of(l.terrain.generator.states, c.field("valid_blocks")?)?
+        },
+        "minecraft:lake" => {
+            let fluid = r.provider_field(mut l, c, "fluid")?
+            let barrier = r.provider_field(mut l, c, "barrier")?
+            let can_place = r.predicate_field(mut l, c, "can_place_feature")?
+            let can_carve = r.predicate_field(mut l, c, "can_replace_with_air_or_fluid")?
+            let can_edge = r.predicate_field(mut l, c, "can_replace_with_barrier")?
+            .Lake { fluid: fluid, barrier: barrier, can_place: can_place, can_carve: can_carve, can_edge: can_edge }
+        },
+        "minecraft:underwater_magma" => .Magma {
+            range: whole(c, "floor_search_range")?, radius: whole(c, "placement_radius_around_floor")?
+            probability: number(c, "placement_probability_per_valid_position")?
+        },
+        "minecraft:netherrack_replace_blobs" => {
+            let radius = r.int_field(c, "radius")?
+            let target = Recipes.state(mut l, c, "target")?
+            .Blobs { target: l.traits.only(l.terrain.generator.states, target), state: Recipes.state(mut l, c, "state")?, radius: radius }
+        },
+        "minecraft:replace_single_block" => {
+            let targets = r.target_list(mut l, c)?
+            .Replace(targets)
+        },
+        "minecraft:freeze_top_layer" => .Freeze,
+        "minecraft:block_blob" => {
+            let ground = r.predicate_field(mut l, c, "can_place_on")?
+            .Boulder { state: Recipes.state(mut l, c, "state")?, ground: ground }
+        },
+        "minecraft:blue_ice" => .BlueIce,
+        "minecraft:iceberg" => .Iceberg(Recipes.state(mut l, c, "state")?),
+        "minecraft:spike" => {
+            let ground = r.predicate_field(mut l, c, "can_place_on")?
+            let replaceable = r.predicate_field(mut l, c, "can_replace")?
+            .Spike { state: Recipes.state(mut l, c, "state")?, ground: ground, replaceable: replaceable }
+        },
+        "minecraft:large_dripstone" => {
+            let radius = r.int_field(c, "column_radius")?
+            r.dripstones.push(Dripstone {
+                replaceable: l.traits.set_of(l.terrain.generator.states, c.field("replaceable_blocks")?)?
+                base_stone: l.traits.tag(l.terrain.generator.states, "minecraft:base_stone_overworld")?
+                range: c.i64_or("floor_to_ceiling_search_range", 30)?.to_i32(), radius: radius
+                height_scale: minecraft.provider.FloatProvider.read(c.field("height_scale")?)?
+                max_ratio: number(c, "max_column_radius_to_cave_height_ratio")?
+                stalactite: minecraft.provider.FloatProvider.read(c.field("stalactite_bluntness")?)?
+                stalagmite: minecraft.provider.FloatProvider.read(c.field("stalagmite_bluntness")?)?
+                wind: minecraft.provider.FloatProvider.read(c.field("wind_speed")?)?
+                min_radius: whole(c, "min_radius_for_wind")?, min_bluntness: number(c, "min_bluntness_for_wind")?
+            })
+            .Dripstone(r.dripstones.len() - 1)
+        },
+        "minecraft:fill_layer" => .Layer { height: whole(c, "height")?, state: Recipes.state(mut l, c, "state")? },
+        "minecraft:sequence" => {
+            let list = r.nested_list(mut l, c)?
+            .Sequence(list)
+        },
+        "minecraft:overlay" => {
+            let list = r.nested_list(mut l, c)?
+            .Overlay(list)
+        },
+        "minecraft:simple_random_selector" => {
+            let list = r.nested_list(mut l, c)?
+            .AnyOf(list)
+        },
+        "minecraft:random_selector" => {
+            let table = ChanceTable { chances: [], features: [] }
+            let entries = c.field("features")?
+            while entries.next_elem()? is .Some(entry) {
+                let one = r.nested(mut l, entry.field("feature")?)?
+                table.chances.push(number(entry, "chance")?)
+                table.features.push(one)
+            }
+            let fallback = r.nested(mut l, c.field("default")?)?
+            r.chances.push(move table)
+            .Chances { table: r.chances.len() - 1, fallback: fallback }
+        },
+        "minecraft:weighted_random_selector" => {
+            let table = Weighted { values: [], weights: [], total: 0 }
+            let entries = c.field("features")?
+            while entries.next_elem()? is .Some(entry) {
+                let one = r.nested(mut l, entry.field("data")?)?
+                table.add(one, whole(entry, "weight")?)
+            }
+            r.weights.push(move table)
+            .Weighted(r.weights.len() - 1)
+        },
+        "minecraft:random_boolean_selector" => {
+            let yes = r.nested(mut l, c.field("feature_true")?)?
+            let no = r.nested(mut l, c.field("feature_false")?)?
+            .Coin { yes: yes, no: no }
+        },
+        _ => fail unsupported("feature $kind"),
+    }
+    r.features.push(found)
+    r.features.len() - 1
+}
+
+fn spring_fluid(c: std.json.Cursor) -> minecraft.block.State fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let name = c.field("id")?.as_str()?
+    match name {
+        "minecraft:water" => minecraft.block.WATER,
+        "minecraft:lava" => minecraft.block.LAVA,
+        _ => fail unsupported("spring of $name"),
+    }
+}
+
+pub fn Recipes.read_placed(mut r: Recipes, mut l: minecraft.level.Level, name: str, c: std.json.Cursor) -> Placed
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let refused: Option<str> = .None
+    let modifiers = r.modifier_list(mut l, c.field("placement")?) catch {
+        minecraft.density_json.Unsupported { what } => {
+            refused = .Some(what.clone())
+            []
+        },
+        _ => ?,
+    }
+    let located = refused.is_none()
+    let feature = r.feature(mut l, c.field("feature")?) catch {
+        minecraft.density_json.Unsupported { what } => {
+            if located { refused = .Some(what.clone()) }
+            0
+        },
+        _ => ?,
+    }
+    Placed { name: name.clone(), feature: feature, modifiers: move modifiers, located: located, refused: move refused }
+}
+
+pub fn Recipes.placed_feature(mut r: Recipes, mut l: minecraft.level.Level, id: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if r.placed_ids.lookup(id) is .Some(known) { return known }
+    let text = read_registry(r.root, "placed_feature", id)?
+    let bytes = std.bytes.of_str(text)
+    let one = r.read_placed(mut l, id, std.json.Cursor.new(bytes))?
+    r.placed.push(move one)
+    let index = r.placed.len() - 1
+    r.placed_ids.insert(id.clone(), index)
+    index
+}

@@ -1,0 +1,93 @@
+// What features ask about blocks besides minecraft.block: sets of blocks, snow and the blocks they know by name.
+namespace minecraft.traits
+
+pub struct Traits {
+    tags: minecraft.block_tags.Tags
+    sets: Vec<minecraft.block_tags.BlockSet>
+    no_snow: u64
+    snow_anyway: u64
+    void_air: minecraft.block.State
+    cave_air: minecraft.block.State
+    ice: minecraft.block.State
+    packed_ice: minecraft.block.State
+    blue_ice: minecraft.block.State
+    snow: minecraft.block.State
+    snow_block: minecraft.block.State
+    magma: minecraft.block.State
+    soul_sand: minecraft.block.State
+    brown_mushroom: minecraft.block.State
+    red_mushroom: minecraft.block.State
+    dripstone: minecraft.block.State
+    bedrock: minecraft.block.State
+}
+
+pub fn Traits.new(root: str, s: minecraft.block.States) -> Traits
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let t = Traits {
+        tags: minecraft.block_tags.Tags.new(root), sets: [], no_snow: 0, snow_anyway: 0, void_air: s.intern("void_air")
+        cave_air: s.intern("cave_air"), ice: s.intern("ice"), packed_ice: s.intern("packed_ice"), blue_ice: s.intern("blue_ice")
+        snow: s.intern("snow"), snow_block: s.intern("snow_block"), magma: s.intern("magma_block"), soul_sand: s.intern("soul_sand")
+        brown_mushroom: s.intern("brown_mushroom"), red_mushroom: s.intern("red_mushroom"), dripstone: s.intern("dripstone_block")
+        bedrock: s.intern("bedrock")
+    }
+    t.no_snow = t.tag(s, "cannot_support_snow_layer")?
+    t.snow_anyway = t.tag(s, "support_override_snow_layer")?
+    t
+}
+
+@inline
+pub fn is_water(state: minecraft.block.State) -> bool { state.id >= minecraft.block.WATER.id && state.id < minecraft.block.WATER.id + 16 }
+
+@inline
+pub fn is_lava(state: minecraft.block.State) -> bool { state.id >= minecraft.block.LAVA.id && state.id < minecraft.block.LAVA.id + 16 }
+
+@inline
+pub fn Traits.is_snow(t: Traits, state: minecraft.block.State) -> bool { state.id >= t.snow.id && state.id < t.snow.id + 8 }
+
+@inline
+pub fn Traits.has(t: Traits, set: u64, state: minecraft.block.State) -> bool { t.sets[set].contains(state) }
+
+pub fn Traits.fluid_later(t: Traits, state: minecraft.block.State) -> Option<i32> {
+    if state == t.magma || state == t.soul_sand { return .Some(1) }
+    if state == t.brown_mushroom || state == t.red_mushroom { .Some(0) } else { .None }
+}
+
+pub fn Traits.holds_snow(t: Traits, s: minecraft.block.States, state: minecraft.block.State) -> bool {
+    if t.has(t.no_snow, state) { return false }
+    if t.has(t.snow_anyway, state) || s.full_collision(state) { return true }
+    if t.is_snow(state) { state.id == t.snow.id + 7 } else { s.sturdy(state, .Up, .Full) }
+}
+
+pub fn Traits.tag(mut t: Traits, s: minecraft.block.States, id: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let set = t.tags.get(s, id)?
+    t.sets.push(move set)
+    t.sets.len() - 1
+}
+
+pub fn Traits.set_of(mut t: Traits, s: minecraft.block.States, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let name = c.as_str()?
+        if name.starts_with("#") { return t.tag(s, name[1..name.len()].clone())? }
+        return t.only(s, s.find(name) ?? fail std.NotFound {})
+    }
+    let set = minecraft.block_tags.BlockSet.new(s)
+    let names = c
+    while names.next_elem()? is .Some(entry) { set.add(s, s.block(s.find(entry.as_str()?) ?? fail std.NotFound {})) }
+    t.sets.push(move set)
+    t.sets.len() - 1
+}
+
+pub fn Traits.only(mut t: Traits, s: minecraft.block.States, state: minecraft.block.State) -> u64 {
+    let set = minecraft.block_tags.BlockSet.new(s)
+    set.add(s, s.block(state))
+    t.sets.push(move set)
+    t.sets.len() - 1
+}

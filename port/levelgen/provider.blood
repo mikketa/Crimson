@@ -1,5 +1,5 @@
 // Port of the random value providers in net.minecraft.util.valueproviders and net.minecraft.world.level.levelgen.heightproviders.
-// `clamped` and `weighted_list` aren't ported yet.
+// `clamped` and `weighted_list` refer to other providers: minecraft.recipes handles them.
 namespace minecraft.provider
 
 @derive(Copy)
@@ -196,5 +196,16 @@ pub fn HeightProvider.sample(p: HeightProvider, mut r: minecraft.random.RandomSo
             let high = max.resolve(w)
             if low > high { low } else { trapezoid(mut r, low, high, plateau) }
         },
+    }
+}
+
+pub fn IntProvider.bounds(p: IntProvider) -> (i32, i32) {
+    match p {
+        .Constant(value) => (value, value),
+        .Uniform { min, max } => (min, max),
+        .BiasedToBottom { min, max } => (min, max),
+        .VeryBiasedToBottom { min, max } => (min, max),
+        .Trapezoid { min, max, plateau: _ } => (min, max),
+        .ClampedNormal { mean: _, deviation: _, min, max } => (min, max),
     }
 }

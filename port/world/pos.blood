@@ -1,0 +1,28 @@
+// A block position, with the neighbours in the order of net.minecraft.core.Direction.
+namespace minecraft.pos
+
+@derive(Copy, Eq)
+pub struct Pos { x: i32, y: i32, z: i32 }
+
+pub const ZERO: Pos = Pos { x: 0, y: 0, z: 0 }
+pub const DOWN: Pos = Pos { x: 0, y: -1, z: 0 }
+pub const UP: Pos = Pos { x: 0, y: 1, z: 0 }
+pub const NORTH: Pos = Pos { x: 0, y: 0, z: -1 }
+pub const SOUTH: Pos = Pos { x: 0, y: 0, z: 1 }
+pub const WEST: Pos = Pos { x: -1, y: 0, z: 0 }
+pub const EAST: Pos = Pos { x: 1, y: 0, z: 0 }
+pub const DIRECTIONS: [Pos; 6] = [DOWN, UP, NORTH, SOUTH, WEST, EAST]
+
+pub fn at(x: i32, y: i32, z: i32) -> Pos { Pos { x: x, y: y, z: z } }
+
+@inline
+pub fn Pos.offset(p: Pos, x: i32, y: i32, z: i32) -> Pos { Pos { x: p.x + x, y: p.y + y, z: p.z + z } }
+
+@inline
+pub fn Pos.plus(p: Pos, by: Pos) -> Pos { p.offset(by.x, by.y, by.z) }
+
+pub fn Pos.above(p: Pos, by: i32 = 1) -> Pos { p.offset(0, by, 0) }
+
+pub fn Pos.below(p: Pos, by: i32 = 1) -> Pos { p.offset(0, -by, 0) }
+
+pub fn Pos.with_y(p: Pos, y: i32) -> Pos { Pos { x: p.x, y: y, z: p.z } }

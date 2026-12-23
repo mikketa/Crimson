@@ -8,3 +8,18 @@ pub fn RandomSource.set_large_feature_seed(mut r: RandomSource, seed: i64, chunk
     let z_scale = r.next_long()
     r.set_seed((chunk_x.to_i64() * x_scale) ^ (chunk_z.to_i64() * z_scale) ^ seed)
 }
+
+@overflow(wrap)
+pub fn RandomSource.set_decoration_seed(mut r: RandomSource, seed: i64, x: i32, z: i32) -> i64 {
+    r.set_seed(seed)
+    let x_scale = r.next_long() | 1
+    let z_scale = r.next_long() | 1
+    let result = (x.to_i64() * x_scale + z.to_i64() * z_scale) ^ seed
+    r.set_seed(result)
+    result
+}
+
+@overflow(wrap)
+pub fn RandomSource.set_feature_seed(mut r: RandomSource, seed: i64, index: i32, step: i32) {
+    r.set_seed(seed + index.to_i64() + (10000 * step).to_i64())
+}

@@ -1,0 +1,100 @@
+// Port of ChunkGenerator.applyBiomeDecoration: the "features" step of a chunk.
+// Each feature has its own seed, made of the chunk, its rank in the step and the step, so a skipped one never shifts the others.
+// Only a pending Gaussian value survives between features, as in the game. No ported feature asks for one.
+// The result depends on which neighbours are already decorated, and the game doesn't fix that order: a finished chunk makes the
+// eight chunks around it generate too, each with its own task, and terrain threads decide which one gets there first.
+// full() takes them x first then z, the order of a task that no other overtakes.
+// Structures aren't ported. They go first in every step, and decorate_with() gives them their place.
+namespace minecraft.decoration
+
+const STEPS: u64 = 11
+
+pub struct Decorator {
+    level: minecraft.level.Level
+    recipes: minecraft.recipes.Recipes
+    order: minecraft.feature_order.Order
+    biomes: Vec<Vec<Vec<u64>>>
+    skipped: Vec<u64>
+    seed: i64
+}
+
+pub fn Decorator.load(root: str, settings: str, seed: i64) -> Decorator
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let terrain = minecraft.terrain.Terrain.load(root, settings, seed)?
+    let level = minecraft.level.Level.new(root, move terrain)?
+    let recipes = minecraft.recipes.Recipes.new(root)
+    let biomes: Vec<Vec<Vec<u64>>> = []
+    for i in 0..level.terrain.biomes.list.len() {
+        let name = level.terrain.biomes.list[i].name.clone()
+        let text = minecraft.recipes.read_registry(root, "biome", name)?
+        let bytes = std.bytes.of_str(text)
+        let steps: Vec<Vec<u64>> = []
+        let grown: Set<u64> = Set.new()
+        let lists = std.json.Cursor.new(bytes).field("features")?
+        while lists.next_elem()? is .Some(list) {
+            let step: Vec<u64> = []
+            let single = list.kind()? == std.json.Kind.Str
+            if single { step.push(recipes.placed_feature(mut level, minecraft.density_json.qualified(list.as_str()?))?) } else {
+                while list.next_elem()? is .Some(entry) {
+                    step.push(recipes.placed_feature(mut level, minecraft.density_json.qualified(entry.as_str()?))?)
+                }
+            }
+            for feature in step { let _ = grown.insert(feature) }
+            steps.push(move step)
+        }
+        biomes.push(move steps)
+        recipes.grown.push(move grown)
+    }
+    let order = minecraft.feature_order.Order.build(biomes)?
+    let skipped: Vec<u64> = Vec.filled(recipes.placed.len(), 0)
+    Decorator {
+        level: move level, recipes: move recipes, order: move order, biomes: move biomes, skipped: move skipped, seed: seed
+    }
+}
+
+pub fn Decorator.present(d: Decorator, step: u64) -> Vec<u64> {
+    let present: Vec<u64> = []
+    if step >= d.order.steps.len() { return present }
+    let nearby = d.level.nearby_biomes()
+    for biome in 0..nearby.len() {
+        if !nearby[biome] || step >= d.biomes[biome].len() { continue }
+        for feature in d.biomes[biome][step] { present.push(d.order.positions[step].lookup(feature) ?? 0) }
+    }
+    present.sort()
+    present.dedup()
+    present
+}
+
+pub fn Decorator.decorate_with(
+    mut d: Decorator, x: i32, z: i32, structures: (mut minecraft.level.Level, mut minecraft.random.RandomSource, i64, u64) -> (),
+) {
+    d.level.center(x, z)
+    let center = d.level.near[4]
+    if d.level.slots[center].decorated { return }
+    let origin = minecraft.pos.at(x * 16, d.level.world.min_y, z * 16)
+    let random = minecraft.random.RandomSource.worldgen(d.seed)
+    let seed = random.set_decoration_seed(d.seed, origin.x, origin.z)
+    for step in 0..std.num.max(STEPS, d.order.steps.len()) {
+        structures(mut d.level, mut random, seed, step)
+        for index in d.present(step) {
+            let feature = d.order.steps[step][index]
+            if d.recipes.placed[feature].refused.is_some() {
+                d.skipped[feature] = d.skipped[feature] + 1
+                continue
+            }
+            random.set_feature_seed(seed, index.to_i32(), step.to_i32())
+            let _ = d.recipes.place(mut d.level, mut random, feature, origin, .Some(feature))
+        }
+    }
+    d.level.slots[center].decorated = true
+}
+
+pub fn Decorator.decorate(mut d: Decorator, x: i32, z: i32) { d.decorate_with(x, z) { _, _, _, _ => () } }
+
+pub fn Decorator.full(mut d: Decorator, x: i32, z: i32) {
+    for cx in x - 1..=x + 1 {
+        for cz in z - 1..=z + 1 { d.decorate(cx, cz) }
+    }
+}

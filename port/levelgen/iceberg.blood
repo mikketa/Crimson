@@ -1,0 +1,183 @@
+// Port of net.minecraft.world.level.levelgen.feature.IcebergFeature.
+namespace minecraft.recipes
+
+const DOUBLE_PI: f64 = 3.141592653589793
+
+@derive(Copy)
+struct Berg {
+    origin: minecraft.pos.Pos
+    main: minecraft.block.State
+    ellipse: bool
+    angle: f64
+    a: i32
+    c: i32
+    snowy: bool
+}
+
+fn at_least_one(v: i32) -> i32 { std.num.max(v, 1) }
+
+fn iceberg(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, main: minecraft.block.State, start: minecraft.pos.Pos) -> bool {
+    let snowy = random.next_double() > 0.7
+    let angle = random.next_double() * 2.0 * DOUBLE_PI
+    let long_side = 11 - random.next_int_bounded(5)
+    let c = 3 + random.next_int_bounded(3)
+    let ellipse = random.next_double() > 0.7
+    let height = if ellipse { random.next_int_bounded(6) + 6 } else { random.next_int_bounded(15) + 3 }
+    if !ellipse && random.next_double() > 0.9 { height += random.next_int_bounded(19) + 7 }
+    let depth = std.num.min(height + random.next_int_bounded(11), 18)
+    let grown = height + random.next_int_bounded(7)
+    let width = std.num.min(grown - random.next_int_bounded(5), 11)
+    let a = if ellipse { long_side } else { 11 }
+    let b = Berg {
+        origin: start.with_y(l.world.sea_level), main: main, ellipse: ellipse, angle: angle, a: long_side, c: c, snowy: snowy
+    }
+    for x in -a..a {
+        for z in -a..a {
+            for y in 0..height {
+                let radius = if ellipse { ellipse_radius(y, height, width) } else { round_radius(mut random, y, height, width) }
+                if ellipse || x < radius { iceberg_block(mut l, mut random, b, height, minecraft.pos.at(x, y, z), radius, a) }
+            }
+        }
+    }
+    smooth_iceberg(mut l, b.origin, height, if ellipse { long_side } else { width / 2 })
+    for x in -a..a {
+        for z in -a..a {
+            for down in 1..depth {
+                let shrunk = if ellipse {
+                    ceil(a.to_f32() * (1.0 - (down * down).to_f32() / (depth.to_f32() * 8.0)))
+                } else {
+                    a
+                }
+                let radius = steep_radius(mut random, down, depth, width)
+                if x < radius { iceberg_block(mut l, mut random, b, depth, minecraft.pos.at(x, -down, z), radius, shrunk) }
+            }
+        }
+    }
+    let cut = if ellipse { random.next_double() > 0.1 } else { random.next_double() > 0.7 }
+    if cut { cut_iceberg(mut l, mut random, b, width, height) }
+    true
+}
+
+fn cut_offset(mut random: minecraft.random.RandomSource, width: i32) -> i32 {
+    let offset = random.next_int_bounded(at_least_one(width / 2 - 2))
+    if random.next_boolean() { width / 2 + 1 - random.next_int_bounded(at_least_one(width - width / 2 - 1)) } else { offset }
+}
+
+fn cut_iceberg(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, b: Berg, width: i32, height: i32) {
+    let sign_x = if random.next_boolean() { -1 } else { 1 }
+    let sign_z = if random.next_boolean() { -1 } else { 1 }
+    let x = cut_offset(mut random, width)
+    let z = cut_offset(mut random, width)
+    if b.ellipse {
+        x = random.next_int_bounded(at_least_one(b.a - 5))
+        z = x
+    }
+    let local = minecraft.pos.at(sign_x * x, 0, sign_z * z)
+    let angle = if b.ellipse { b.angle + DOUBLE_PI / 2.0 } else { random.next_double() * 2.0 * DOUBLE_PI }
+    for y in 0..height - 3 {
+        let radius = round_radius(mut random, y, height, width)
+        carve_iceberg(mut l, b, radius, y, angle, local)
+    }
+    let y = -1
+    while y > -height + random.next_int_bounded(5) {
+        let radius = steep_radius(mut random, -y, height, width)
+        carve_iceberg(mut l, b, radius, y, angle, local)
+        y -= 1
+    }
+}
+
+fn carve_iceberg(mut l: minecraft.level.Level, b: Berg, radius: i32, y: i32, angle: f64, local: minecraft.pos.Pos) {
+    let a = radius + 1 + b.a / 3
+    let c = std.num.min(radius - 3, 3) + b.c / 2 - 1
+    for x in -a..a {
+        for z in -a..a {
+            if !(ellipse_distance(x, z, local, a, c, angle) < 0.0) { continue }
+            let p = b.origin.offset(x, y, z)
+            if !is_iceberg(l, l.get(p)) { continue }
+            if y < 0 {
+                let _ = l.set(p, minecraft.block.WATER)
+                continue
+            }
+            let _ = l.set(p, minecraft.block.AIR)
+            if l.traits.is_snow(l.get(p.above())) { let _ = l.set(p.above(), minecraft.block.AIR) }
+        }
+    }
+}
+
+fn iceberg_block(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, b: Berg, height: i32, at: minecraft.pos.Pos, radius: i32, a: i32,
+) {
+    let distance = if b.ellipse {
+        let c = if at.y > 0 && height - at.y <= 3 { b.c - (4 - (height - at.y)) } else { b.c }
+        ellipse_distance(at.x, at.z, minecraft.pos.ZERO, a, c, b.angle)
+    } else {
+        let off = 10.0 * minecraft.mth.clamp(random.next_float(), 0.2, 0.8) / radius.to_f32()
+        off.to_f64() + (at.x * at.x).to_f64() + (at.z * at.z).to_f64() - (radius * radius).to_f64()
+    }
+    if !(distance < 0.0) { return }
+    let limit = if b.ellipse { -0.5 } else { (-6 - random.next_int_bounded(3)).to_f64() }
+    if distance > limit && random.next_double() > 0.9 { return }
+    let p = b.origin.plus(at)
+    let state = l.get(p)
+    if !state.is_air() && state != l.traits.snow_block && state != l.traits.ice && !minecraft.traits.is_water(state) { return }
+    let lucky = !b.ellipse || random.next_double() > 0.05
+    let divisor = if b.ellipse { 3 } else { 2 }
+    let under_top = (height - at.y).to_f64()
+    let snow = b.snowy && !minecraft.traits.is_water(state)
+        && under_top <= random.next_int_bounded(at_least_one(height / divisor)).to_f64() + height.to_f64() * 0.6 && lucky
+    let _ = l.set(p, if snow { l.traits.snow_block } else { b.main })
+}
+
+fn squared(v: f64) -> f64 { v * v }
+
+fn ellipse_distance(x: i32, z: i32, center: minecraft.pos.Pos, a: i32, c: i32, angle: f64) -> f64 {
+    let dx = (x - center.x).to_f64()
+    let dz = (z - center.z).to_f64()
+    squared((dx * angle.cos() - dz * angle.sin()) / a.to_f64()) + squared((dx * angle.sin() + dz * angle.cos()) / c.to_f64()) - 1.0
+}
+
+fn round_radius(mut random: minecraft.random.RandomSource, y: i32, height: i32, width: i32) -> i32 {
+    let k = 3.5 - random.next_float()
+    let scale = (1.0 - (y * y).to_f32() / (height.to_f32() * k)) * width.to_f32()
+    if height > 15 + random.next_int_bounded(5) {
+        let halved = if y < 3 + random.next_int_bounded(6) { y / 2 } else { y }
+        scale = (1.0 - halved.to_f32() / (height.to_f32() * k * 0.4)) * width.to_f32()
+    }
+    ceil(scale / 2.0)
+}
+
+fn ellipse_radius(y: i32, height: i32, width: i32) -> i32 {
+    ceil((1.0 - (y * y).to_f32() / (height.to_f32() * 1.0)) * width.to_f32() / 2.0)
+}
+
+fn steep_radius(mut random: minecraft.random.RandomSource, y: i32, height: i32, width: i32) -> i32 {
+    let k = 1.0 + random.next_float() / 2.0
+    ceil((1.0 - y.to_f32() / (height.to_f32() * k)) * width.to_f32() / 2.0)
+}
+
+fn is_iceberg(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    state == l.traits.packed_ice || state == l.traits.snow_block || state == l.traits.blue_ice
+}
+
+fn smooth_iceberg(mut l: minecraft.level.Level, origin: minecraft.pos.Pos, height: i32, a: i32) {
+    for x in -a..=a {
+        for z in -a..=a {
+            for y in 0..=height {
+                let p = origin.offset(x, y, z)
+                let state = l.get(p)
+                let ice = is_iceberg(l, state)
+                if !ice && !l.traits.is_snow(state) { continue }
+                if l.is_air(p.below()) {
+                    let _ = l.set(p, minecraft.block.AIR)
+                    let _ = l.set(p.above(), minecraft.block.AIR)
+                } else if ice {
+                    let open: i32 = 0
+                    for d in minecraft.pos.DIRECTIONS {
+                        if d.y == 0 && !is_iceberg(l, l.get(p.plus(d))) { open += 1 }
+                    }
+                    if open >= 3 { let _ = l.set(p, minecraft.block.AIR) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,158 @@
+// Decoration of real chunks, in the same order as tools/FeaturesOracle.java. Both read their requests from parity/features.txt:
+// "trace" keeps the positions given by placement modifiers, "near" decorates one chunk, "area" its eight neighbours too,
+// and "custom" then runs the placed features written in the file, for what the Overworld doesn't use.
+namespace minecraft.features_parity
+
+fn text_hash(s: str) -> u64 { minecraft.random.java_hash(s).to_i64().to_u64() }
+
+fn mix(hash: u64, value: i32) -> u64 { minecraft.parity.mix(hash, value.to_i64().to_u64()) }
+
+fn mix_position(hash: u64, p: minecraft.pos.Pos) -> u64 { mix(mix(mix(hash, p.x), p.y), p.z) }
+
+fn dump_states(mut b: std.bytes.Bytes, l: minecraft.level.Level) {
+    let states: view minecraft.block.States = l.terrain.generator.states
+    let sides: [minecraft.block.Side; 5] = [.Up, .North, .South, .West, .East]
+    let hash: u64 = 0
+    for id in 0..states.len() {
+        let state = states.at(id)
+        let bits: u64 = if l.traits.holds_snow(states, state) { 1 } else { 0 }
+        for side in sides { bits = bits * 2 + (if minecraft.recipes.covers(l, state, side) { 1 } else { 0 }) }
+        hash = mix(minecraft.parity.mix(hash, bits), l.traits.fluid_later(state) ?? -1)
+        if id % 32 == 31 { minecraft.parity.line(mut b, "state_shapes", hash) }
+    }
+}
+
+fn dump_order(mut b: std.bytes.Bytes, d: minecraft.decoration.Decorator) {
+    for step in d.order.steps {
+        minecraft.parity.line(mut b, "step_size", step.len())
+        for i in 0..step.len() {
+            let placed: view minecraft.recipes.Placed = d.recipes.placed[step[i]]
+            minecraft.parity.line(mut b, "step_feature", minecraft.parity.mix(text_hash(placed.name), i))
+            minecraft.parity.line(mut b, "ported", if placed.refused.is_none() { 1 } else { 0 })
+        }
+    }
+    for biome in 0..d.biomes.len() {
+        let hash = text_hash(d.level.terrain.biomes.list[biome].name)
+        for step in d.biomes[biome] {
+            hash = minecraft.parity.mix(hash, 1)
+            for feature in step { hash = minecraft.parity.mix(hash, text_hash(d.recipes.placed[feature].name)) }
+        }
+        minecraft.parity.line(mut b, "biome_features", hash)
+    }
+}
+
+fn dump_positions(mut b: std.bytes.Bytes, mut d: minecraft.decoration.Decorator, names: Vec<str>, x: i32, z: i32) {
+    d.level.center(x, z)
+    let origin = minecraft.pos.at(x * 16, d.level.world.min_y, z * 16)
+    let random = minecraft.random.RandomSource.worldgen(d.seed)
+    let seed = random.set_decoration_seed(d.seed, origin.x, origin.z)
+    let found: Map<str, u64> = Map.new()
+    for step in 0..d.order.steps.len() {
+        for index in d.present(step) {
+            let feature = d.order.steps[step][index]
+            if !d.recipes.placed[feature].located { continue }
+            random.set_feature_seed(seed, index.to_i32(), step.to_i32())
+            let hash: u64 = 0
+            let _ = d.recipes.spread(mut d.level, mut random, feature, origin, .Some(feature)) { _, _, p =>
+                hash = mix_position(if hash == 0 { 7 } else { hash }, p)
+                true
+            }
+            found.insert(d.recipes.placed[feature].name.clone(), hash)
+        }
+    }
+    for name in names { minecraft.parity.line(mut b, "positions", minecraft.parity.mix(found.lookup(name) ?? 0, text_hash(name))) }
+}
+
+fn dump_ticks(l: minecraft.level.Level, slot: u64, fluid: bool) -> u64 {
+    let hash: u64 = if fluid { 1 } else { 0 }
+    for t in l.slots[slot].ticks {
+        if t.fluid == fluid { hash = mix(minecraft.parity.mix(mix_position(hash, t.at), text_hash(l.terrain.generator.states.name(t.state))), 0) }
+    }
+    hash
+}
+
+fn dump_chunk(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
+    let s: view minecraft.level.Slot = l.slots[slot]
+    for z in 0..16i32 {
+        let hash: u64 = 0
+        for x in 0..16i32 {
+            for y in s.chunk.min_y..s.chunk.min_y + s.chunk.height {
+                hash = minecraft.parity.mix(hash, l.get(minecraft.pos.at(s.chunk.x * 16 + x, y, s.chunk.z * 16 + z)).id.to_u64())
+            }
+        }
+        minecraft.parity.line(mut b, "decorated_blocks", hash)
+        for map in 0..4u64 {
+            let heights: u64 = 0
+            for x in 0..16u64 { heights = mix(heights, s.heights[map * 256 + z.to_u64() * 16 + x]) }
+            minecraft.parity.line(mut b, "decorated_heights", heights)
+        }
+    }
+    let later: u64 = 0
+    for section in 0..(s.chunk.height / 16).to_u64() {
+        for i in s.chunk.fluid_order {
+            let y = i % s.chunk.height.to_u64()
+            if y / 16 != section { continue }
+            let column = (i / s.chunk.height.to_u64()).to_i32()
+            later = mix_position(later, minecraft.pos.at(s.chunk.x * 16 + column % 16, s.chunk.min_y + y.to_i32(), s.chunk.z * 16 + column / 16))
+        }
+    }
+    minecraft.parity.line(mut b, "decorated_updates", later)
+    minecraft.parity.line(mut b, "decorated_ticks", minecraft.parity.mix(dump_ticks(l, slot, false), dump_ticks(l, slot, true)))
+}
+
+fn dump_customs(mut b: std.bytes.Bytes, mut d: minecraft.decoration.Decorator, customs: Vec<u64>, x: i32, z: i32) {
+    let origin = minecraft.pos.at(x * 16, d.level.world.min_y, z * 16)
+    for i in 0..customs.len() {
+        let random = minecraft.random.RandomSource.worldgen(0)
+        random.set_feature_seed(d.seed + origin.x.to_i64() * 31 + origin.z.to_i64(), i.to_i32(), 3)
+        let placed = d.recipes.place(mut d.level, mut random, customs[i], origin)
+        minecraft.parity.line(mut b, "custom_placed", if placed { 1 } else { 0 })
+        minecraft.parity.line(mut b, "custom_random", random.next_long().to_u64())
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str, requests: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    for seed in minecraft.parity.DENSITY_SEEDS {
+        let d = minecraft.decoration.Decorator.load(root, "minecraft:overworld", seed)?
+        let names: Vec<str> = []
+        for step in d.order.steps {
+            for feature in step { names.push(d.recipes.placed[feature].name.clone()) }
+        }
+        names.sort()
+        let customs: Vec<u64> = []
+        for line in requests.lines() {
+            if !line.starts_with("{") { continue }
+            let bytes = std.bytes.of_str(line)
+            let one = d.recipes.read_placed(mut d.level, "custom", std.json.Cursor.new(bytes))?
+            if one.refused is .Some(what) { fail minecraft.density_json.Unsupported { what: what.clone() } }
+            d.recipes.placed.push(move one)
+            customs.push(d.recipes.placed.len() - 1)
+        }
+        if seed == 0 {
+            dump_states(mut b, d.level)
+            dump_order(mut b, d)
+        }
+        for line in requests.lines() {
+            let words = line.split(" ")
+            if line.starts_with("{") || words.len() != 4 || words[1] != "$seed" { continue }
+            let x = (std.text.parse_i64(words[2]) ?? 0).to_i32()
+            let z = (std.text.parse_i64(words[3]) ?? 0).to_i32()
+            if words[0] == "trace" {
+                dump_positions(mut b, mut d, names, x, z)
+                continue
+            }
+            if words[0] == "area" { d.full(x, z) } else { d.decorate(x, z) }
+            if words[0] == "custom" { dump_customs(mut b, mut d, customs, x, z) }
+            for dx in -1..=1i32 {
+                for dz in -1..=1i32 {
+                    let slot = d.level.load(x + dx, z + dz)
+                    dump_chunk(mut b, d.level, slot)
+                }
+            }
+            d.level.clear()
+        }
+    }
+}

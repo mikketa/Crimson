@@ -1,0 +1,333 @@
+// Where features go: predicates, rule tests, state providers, placement modifiers and the depth-first walk of FeaturePlacer.
+// Every position left by the last modifier is found before the feature is placed at any of them, as in the game.
+namespace minecraft.recipes
+
+const NOWHERE: i32 = 2147483647
+
+fn Weighted.pick(w: Weighted, mut random: minecraft.random.RandomSource) -> u64 {
+    let selection = random.next_int_bounded(w.total)
+    for i in 0..w.values.len() {
+        selection -= w.weights[i]
+        if selection < 0 { return w.values[i] }
+    }
+    w.values[w.values.len() - 1]
+}
+
+pub fn Recipes.sample(r: Recipes, mut random: minecraft.random.RandomSource, id: u64) -> i32 {
+    match r.ints[id] {
+        .Plain(p) => p.sample(mut random),
+        .Clamped { source, min, max } => {
+            let value = r.sample(mut random, source)
+            if value < min { min } else if value > max { max } else { value }
+        },
+        .Weighted(table) => {
+            let picked = r.weights[table].pick(mut random)
+            r.sample(mut random, picked)
+        },
+    }
+}
+
+fn Recipes.bounds(r: Recipes, id: u64) -> (i32, i32) {
+    match r.ints[id] {
+        .Plain(p) => p.bounds(),
+        .Clamped { source: _, min, max } => (min, max),
+        .Weighted(table) => {
+            let lowest = std.i32.MAX
+            let highest = std.i32.MIN
+            for value in r.weights[table].values {
+                let inner = r.bounds(value)
+                lowest = std.num.min(lowest, inner.0)
+                highest = std.num.max(highest, inner.1)
+            }
+            (lowest, highest)
+        },
+    }
+}
+
+fn Recipes.sample_height(r: Recipes, mut random: minecraft.random.RandomSource, id: u64, w: minecraft.provider.World) -> i32 {
+    match r.heights[id] {
+        .Plain(p) => p.sample(mut random, w),
+        .Weighted(table) => {
+            let picked = r.weights[table].pick(mut random)
+            r.sample_height(mut random, picked, w)
+        },
+    }
+}
+
+pub fn Recipes.allows(r: Recipes, l: minecraft.level.Level, id: u64, p: minecraft.pos.Pos) -> bool {
+    match r.predicates[id] {
+        .Always => true,
+        .Blocks { offset, set } => l.traits.has(set, l.get(p.plus(offset))),
+        .Fluids { offset, kinds } => {
+            let bit: u32 = match l.terrain.generator.states.fluid(l.get(p.plus(offset))).kind {
+                .Empty => 1,
+                .Water => 2,
+                .FlowingWater => 4,
+                .Lava => 8,
+                .FlowingLava => 16,
+            }
+            kinds & bit != 0
+        },
+        .Biomes(set) => r.biome_sets[set][l.biome(p)],
+        .Sturdy { offset, side } => l.terrain.generator.states.sturdy(l.get(p.plus(offset)), side, .Full),
+        .Solid(offset) => l.terrain.generator.states.legacy_solid(l.get(p.plus(offset))),
+        .Replaceable(offset) => l.terrain.generator.states.replaceable(l.get(p.plus(offset))),
+        .Inside(offset) => l.inside(p.y + offset.y),
+        .AnyOf(list) => {
+            for one in r.lists[list] {
+                if r.allows(l, one, p) { return true }
+            }
+            false
+        },
+        .AllOf(list) => {
+            for one in r.lists[list] {
+                if !r.allows(l, one, p) { return false }
+            }
+            true
+        },
+        .Not(inner) => !r.allows(l, inner, p),
+        .HeightRange { min, max } => p.y >= min.resolve(l.world) && p.y <= max.resolve(l.world),
+        .Volume { min, max, inner } => {
+            for x in min.x..=max.x {
+                for z in min.z..=max.z {
+                    for y in min.y..=max.y {
+                        if !r.allows(l, inner, p.offset(x, y, z)) { return false }
+                    }
+                }
+            }
+            true
+        },
+    }
+}
+
+pub fn Recipes.matches(
+    r: Recipes, t: minecraft.traits.Traits, mut random: minecraft.random.RandomSource, id: u64, state: minecraft.block.State, p: minecraft.pos.Pos,
+) -> bool {
+    match r.rules[id] {
+        .Always => true,
+        .Blocks(set) => t.has(set, state),
+        .State(wanted) => state == wanted,
+        .Height { min, max } => min <= p.y && p.y <= max,
+        .AllOf(list) => {
+            for one in r.lists[list] {
+                if !r.matches(t, mut random, one, state, p) { return false }
+            }
+            true
+        },
+        .AnyOf(list) => {
+            for one in r.lists[list] {
+                if r.matches(t, mut random, one, state, p) { return true }
+            }
+            false
+        },
+        .Not(inner) => !r.matches(t, mut random, inner, state, p),
+        .RandomBlocks { set, probability } => t.has(set, state) && random.next_float() < probability,
+        .RandomState { state: wanted, probability } => state == wanted && random.next_float() < probability,
+    }
+}
+
+pub fn Recipes.optional_state(
+    r: Recipes, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, id: u64, p: minecraft.pos.Pos,
+) -> Option<minecraft.block.State> {
+    match r.providers[id] {
+        .State(state) => .Some(state),
+        .Weighted(table) => .Some(l.terrain.generator.states.at(r.weights[table].pick(mut random))),
+        .AnyBlock(list) => {
+            let count = r.lists[list].len()
+            if count == 0 { return .None }
+            let index = random.next_int_bounded(count.to_i32()).to_u64()
+            .Some(l.terrain.generator.states.at(r.lists[list][index]))
+        },
+        .Rules(table) => {
+            let rules: view RuleTable = r.rule_tables[table]
+            for i in 0..rules.checks.len() {
+                if !r.allows(l, rules.checks[i], p) { continue }
+                let found = r.optional_state(l, mut random, rules.results[i], p)
+                if found.is_some() { return found }
+            }
+            match rules.fallback { .Some(other) => r.optional_state(l, mut random, other, p), .None => .None }
+        },
+    }
+}
+
+pub fn Recipes.provided_state(
+    r: Recipes, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, id: u64, p: minecraft.pos.Pos,
+) -> minecraft.block.State {
+    r.optional_state(l, mut random, id, p) ?? l.get(p)
+}
+
+fn layer_ground(l: minecraft.level.Level, x: i32, start: i32, z: i32, layer: i32) -> i32 {
+    let found = 0
+    let above = l.get(minecraft.pos.at(x, start, z))
+    let y = start
+    while y >= l.world.min_y + 1 {
+        let below = l.get(minecraft.pos.at(x, y - 1, z))
+        if !hollow(l, below) && hollow(l, above) && below != l.traits.bedrock {
+            if found == layer { return y }
+            found += 1
+        }
+        above = below
+        y -= 1
+    }
+    NOWHERE
+}
+
+fn hollow(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    state.is_air() || minecraft.traits.is_water(state) || minecraft.traits.is_lava(state)
+}
+
+fn repeat(mut out: Vec<minecraft.pos.Pos>, count: i32, p: minecraft.pos.Pos) {
+    for _ in 0..count { out.push(p) }
+}
+
+fn keep(mut out: Vec<minecraft.pos.Pos>, passes: bool, p: minecraft.pos.Pos) {
+    if passes { out.push(p) }
+}
+
+fn Recipes.scan(
+    r: Recipes, l: minecraft.level.Level, start: minecraft.pos.Pos, up: bool, target: u64, allowed: u64, steps: i32,
+    mut out: Vec<minecraft.pos.Pos>,
+) {
+    let p = start
+    if !r.allows(l, allowed, p) { return }
+    for _ in 0..steps {
+        if r.allows(l, target, p) {
+            out.push(p)
+            return
+        }
+        p = p.above(if up { 1 } else { -1 })
+        if !l.inside(p.y) { return }
+        if !r.allows(l, allowed, p) { break }
+    }
+    keep(mut out, r.allows(l, target, p), p)
+}
+
+pub fn Recipes.modify(
+    r: Recipes, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, id: u64, p: minecraft.pos.Pos, top: Option<u64>,
+    mut out: Vec<minecraft.pos.Pos>,
+) {
+    match r.modifiers[id] {
+        .Filter(check) => keep(mut out, r.allows(l, check, p), p),
+        .Rarity(chance) => keep(mut out, random.next_float() < 1.0 / chance.to_f32(), p),
+        .Chance(chance) => keep(mut out, random.next_float() < chance, p),
+        .SurfaceThreshold { map, min, max } => {
+            let surface = l.height(map, p.x, p.z).to_i64()
+            keep(mut out, surface + min.to_i64() <= p.y.to_i64() && p.y.to_i64() <= surface + max.to_i64(), p)
+        },
+        .WaterDepth(max) => keep(mut out, l.height(.WorldSurface, p.x, p.z) - l.height(.OceanFloor, p.x, p.z) <= max, p),
+        .Biome => {
+            if top is .Some(feature) { keep(mut out, r.grown[l.biome(p)].contains(feature), p) }
+        },
+        .Count(count) => {
+            let times = r.sample(mut random, count)
+            repeat(mut out, times, p)
+        },
+        .NoiseCount { ratio, factor, offset } => {
+            let noise = l.terrain.biomes.noises.info.simplex2(p.x.to_f64() / factor, p.z.to_f64() / factor).to_f64()
+            repeat(mut out, ((noise + offset) * ratio.to_f64()).ceil().to_i32(), p)
+        },
+        .NoiseThreshold { level, below, above } => {
+            let noise = l.terrain.biomes.noises.info.simplex2(p.x.to_f64() / 200.0, p.z.to_f64() / 200.0).to_f64()
+            repeat(mut out, if noise < level { below } else { above }, p)
+        },
+        .EveryLayer(count) => {
+            let layer = 0
+            let found = true
+            while found {
+                found = false
+                let i = 0
+                while i < r.sample(mut random, count) {
+                    let x = random.next_int_bounded(16) + p.x
+                    let z = random.next_int_bounded(16) + p.z
+                    let y = layer_ground(l, x, l.height(.MotionBlocking, x, z), z, layer)
+                    if y != NOWHERE {
+                        out.push(minecraft.pos.at(x, y, z))
+                        found = true
+                    }
+                    i += 1
+                }
+                layer += 1
+            }
+        },
+        .Cuboid { xz, y, edges, interior } => {
+            let height = r.sample(mut random, y)
+            let width = r.sample(mut random, xz)
+            let length = r.sample(mut random, xz)
+            for dx in 0..=width {
+                for dy in 0..=height {
+                    for dz in 0..=length {
+                        let side_x = dx == 0 || dx == width
+                        let side_y = dy == 0 || dy == height
+                        let side_z = dz == 0 || dz == length
+                        let edge = (side_x && side_y) || (side_z && side_y) || (side_x && side_z)
+                        keep(mut out, (edges || !edge) && (interior || side_x || side_y || side_z), p.offset(dx, dy, dz))
+                    }
+                }
+            }
+        },
+        .Scan { up, target, allowed, steps } => r.scan(l, p, up, target, allowed, steps, mut out),
+        .Height(map) => {
+            let y = l.height(map, p.x, p.z)
+            keep(mut out, y > l.world.min_y, p.with_y(y))
+        },
+        .HeightRange(height) => {
+            let y = r.sample_height(mut random, height, l.world)
+            out.push(p.with_y(y))
+        },
+        .InSquare => {
+            let x = random.next_int_bounded(16) + p.x
+            let z = random.next_int_bounded(16) + p.z
+            out.push(minecraft.pos.at(x, p.y, z))
+        },
+        .Offset { x, y, z } => {
+            let dx = r.sample(mut random, x)
+            let dy = r.sample(mut random, y)
+            let dz = r.sample(mut random, z)
+            out.push(p.offset(dx, dy, dz))
+        },
+        .Selected(list) => {
+            let index = random.next_int_bounded(r.lists[list].len().to_i32()).to_u64()
+            r.modify(l, mut random, r.lists[list][index], p, top, mut out)
+        },
+        .Fixed(list) => {
+            for at in r.positions[list] { keep(mut out, at.x >> 4 == p.x >> 4 && at.z >> 4 == p.z >> 4, at) }
+        },
+    }
+}
+
+pub fn Recipes.spread(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, placed: u64, origin: minecraft.pos.Pos, top: Option<u64>,
+    put: (mut minecraft.level.Level, mut minecraft.random.RandomSource, minecraft.pos.Pos) -> bool,
+) -> bool {
+    let modifiers: view Vec<u64> = r.placed[placed].modifiers
+    if modifiers.is_empty() { return put(mut l, mut random, origin) }
+    let any = false
+    let waiting: Vec<minecraft.pos.Pos> = [origin]
+    let depths: Vec<u64> = [0]
+    let found: Vec<minecraft.pos.Pos> = []
+    while (try waiting.pop()).ok() is .Some(p) {
+        let depth = depths[depths.len() - 1]
+        depths.truncate(depths.len() - 1)
+        found.clear()
+        r.modify(l, mut random, modifiers[depth], p, top, mut found)
+        if depth + 1 < modifiers.len() {
+            for i in 0..found.len() {
+                waiting.push(found[found.len() - 1 - i])
+                depths.push(depth + 1)
+            }
+        } else {
+            for at in found {
+                if put(mut l, mut random, at) { any = true }
+            }
+        }
+    }
+    any
+}
+
+pub fn Recipes.place(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, placed: u64, origin: minecraft.pos.Pos,
+    top: Option<u64> = .None,
+) -> bool {
+    let feature = r.placed[placed].feature
+    r.spread(mut l, mut random, placed, origin, top) { mut w, mut own, at => r.grow(mut w, mut own, feature, at) }
+}

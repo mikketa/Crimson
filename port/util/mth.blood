@@ -3,6 +3,7 @@
 // `sin` and `cos` give the entries of Java's 65536-step table without storing it.
 // `log` replaces std.f64.ln, which can be one unit off where Java's Math.log is correctly rounded.
 // `pow` is Java's (float) Math.pow of two floats. It differs from C on 1 to an infinite power, which is NaN.
+// `power` is Math.pow of a positive, ordinary double whose result is ordinary too.
 namespace minecraft.mth
 
 @inline
@@ -151,5 +152,7 @@ pub fn pow(base: f32, exponent: f32) -> f32 {
     if power.hi < -120.0 { return sign * 0.0 }
     sign * wide_exp(power).to_f32()
 }
+
+pub fn power(base: f64, exponent: f64) -> f64 { wide_exp(wide_mul(Wide { hi: exponent, lo: 0.0 }, wide_log(base))) }
 
 pub fn round(v: f32) -> i32 { (v.to_f64() + 0.5).floor().to_i32() }

@@ -1,0 +1,577 @@
+// The simple features of net.minecraft.world.level.levelgen.feature: ores, disks, springs, lakes, magma, ice, snow and selectors.
+// The calls to `random` keep Java's order and count, even where a result isn't used.
+namespace minecraft.recipes
+
+const PI: f32 = 3.1415927
+
+pub fn Recipes.grow(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, feature: u64, origin: minecraft.pos.Pos,
+) -> bool {
+    match r.features[feature] {
+        .Nothing => true,
+        .Ore { targets, size, discard, scattered } => {
+            if scattered { r.scattered_ore(mut l, mut random, targets, size, discard, origin) } else {
+                r.ore(mut l, mut random, targets, size, discard, origin)
+            }
+        },
+        .Disk { provider, target, radius, half_height } => r.disk(mut l, mut random, provider, target, radius, half_height, origin),
+        .Spring { state, needs_below, rocks, holes, valid } => spring(mut l, state, needs_below, rocks, holes, valid, origin),
+        .Lake { fluid, barrier, can_place, can_carve, can_edge } => {
+            r.lake(mut l, mut random, LakeParts { fluid: fluid, barrier: barrier, can_place: can_place, can_carve: can_carve, can_edge: can_edge }, origin)
+        },
+        .Magma { range, radius, probability } => underwater_magma(mut l, mut random, range, radius, probability, origin),
+        .Blobs { target, state, radius } => r.replace_blobs(mut l, mut random, target, state, radius, origin),
+        .Replace(targets) => {
+            for t in r.targets[targets] {
+                if r.matches(l.traits, mut random, t.rule, l.get(origin), origin) {
+                    let _ = l.set(origin, t.state)
+                    break
+                }
+            }
+            true
+        },
+        .Freeze => freeze_top_layer(mut l, origin),
+        .Boulder { state, ground } => r.boulder(mut l, mut random, state, ground, origin),
+        .BlueIce => blue_ice(mut l, mut random, origin),
+        .Iceberg(state) => iceberg(mut l, mut random, state, origin),
+        .Spike { state, ground, replaceable } => r.spike(mut l, mut random, state, ground, replaceable, origin),
+        .Dripstone(index) => r.large_dripstone(mut l, mut random, r.dripstones[index], origin),
+        .Layer { height, state } => {
+            for dx in 0..16i32 {
+                for dz in 0..16i32 {
+                    let p = minecraft.pos.at(origin.x + dx, l.world.min_y + height, origin.z + dz)
+                    if l.is_air(p) { let _ = l.set(p, state) }
+                }
+            }
+            true
+        },
+        .Sequence(list) => {
+            for one in r.lists[list] {
+                if !r.place(mut l, mut random, one, origin) { return false }
+            }
+            true
+        },
+        .Overlay(list) => {
+            let any = false
+            for one in r.lists[list] {
+                if r.place(mut l, mut random, one, origin) { any = true }
+            }
+            any
+        },
+        .Chances { table, fallback } => {
+            for i in 0..r.chances[table].chances.len() {
+                if random.next_float() < r.chances[table].chances[i] {
+                    return r.place(mut l, mut random, r.chances[table].features[i], origin)
+                }
+            }
+            r.place(mut l, mut random, fallback, origin)
+        },
+        .Weighted(table) => {
+            if r.weights[table].total == 0 { return false }
+            let picked = r.weights[table].pick(mut random)
+            r.place(mut l, mut random, picked, origin)
+        },
+        .AnyOf(list) => {
+            let index = random.next_int_bounded(r.lists[list].len().to_i32()).to_u64()
+            r.place(mut l, mut random, r.lists[list][index], origin)
+        },
+        .Coin { yes, no } => {
+            let first = random.next_boolean()
+            r.place(mut l, mut random, if first { yes } else { no }, origin)
+        },
+    }
+}
+
+fn ceil(v: f32) -> i32 { v.to_f64().ceil().to_i32() }
+
+fn between(a: f64, from: f64, to: f64) -> f64 { from + a * (to - from) }
+
+fn Recipes.replaces(
+    r: Recipes, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Target, discard: f32, state: minecraft.block.State,
+    p: minecraft.pos.Pos,
+) -> bool {
+    if !r.matches(l.traits, mut random, t.rule, state, p) { return false }
+    if discard <= 0.0 || (discard < 1.0 && random.next_float() >= discard) { return true }
+    for d in minecraft.pos.DIRECTIONS {
+        if l.is_air(p.plus(d)) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+struct Ball { x: f64, y: f64, z: f64, r: f64 }
+
+fn ore_balls(mut random: minecraft.random.RandomSource, size: i32, from: Ball, to: Ball) -> Vec<Ball> {
+    let balls: Vec<Ball> = []
+    for i in 0..size {
+        let step = i.to_f32() / size.to_f32()
+        let s = random.next_double() * size.to_f64() / 16.0
+        let r = ((minecraft.mth.sin((PI * step).to_f64()) + 1.0).to_f64() * s + 1.0) / 2.0
+        let a = step.to_f64()
+        balls.push(Ball { x: between(a, from.x, to.x), y: between(a, from.y, to.y), z: between(a, from.z, to.z), r: r })
+    }
+    let count = balls.len()
+    for i in 0..count {
+        if balls[i].r <= 0.0 { continue }
+        for k in i + 1..count {
+            if balls[k].r <= 0.0 { continue }
+            let dx = balls[i].x - balls[k].x
+            let dy = balls[i].y - balls[k].y
+            let dz = balls[i].z - balls[k].z
+            let dr = balls[i].r - balls[k].r
+            if dr * dr > dx * dx + dy * dy + dz * dz {
+                if dr > 0.0 { balls[k].r = -1.0 } else { balls[i].r = -1.0 }
+            }
+        }
+    }
+    balls
+}
+
+fn Recipes.ore(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, targets: u64, size: i32, discard: f32,
+    origin: minecraft.pos.Pos,
+) -> bool {
+    let direction = (random.next_float() * PI).to_f64()
+    let spread = size.to_f32() / 8.0
+    let max_radius = ceil((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0)
+    let dx = direction.sin() * spread.to_f64()
+    let dz = direction.cos() * spread.to_f64()
+    let y0 = (origin.y + random.next_int_bounded(3) - 2).to_f64()
+    let y1 = (origin.y + random.next_int_bounded(3) - 2).to_f64()
+    let from = Ball { x: origin.x.to_f64() + dx, y: y0, z: origin.z.to_f64() + dz, r: 0.0 }
+    let to = Ball { x: origin.x.to_f64() - dx, y: y1, z: origin.z.to_f64() - dz, r: 0.0 }
+    let start = origin.offset(-ceil(spread) - max_radius, -2 - max_radius, -ceil(spread) - max_radius)
+    let size_xz = 2 * (ceil(spread) + max_radius)
+    let size_y = 2 * (2 + max_radius)
+    for x in start.x..=start.x + size_xz {
+        for z in start.z..=start.z + size_xz {
+            if start.y <= l.height(.OceanFloorWg, x, z) {
+                let balls = ore_balls(mut random, size, from, to)
+                return r.fill_ore(mut l, mut random, targets, discard, balls, start, size_xz, size_y)
+            }
+        }
+    }
+    false
+}
+
+fn Recipes.fill_ore(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, targets: u64, discard: f32, balls: Vec<Ball>,
+    start: minecraft.pos.Pos, size_xz: i32, size_y: i32,
+) -> bool {
+    let any = false
+    let tested: Vec<bool> = Vec.filled(((size_xz + 1) * (size_xz + 1) * (size_y + 1)).to_u64(), false)
+    for b in balls {
+        if b.r < 0.0 { continue }
+        let min_x = std.num.max(minecraft.mth.floor(b.x - b.r), start.x)
+        let min_y = std.num.max(minecraft.mth.floor(b.y - b.r), start.y)
+        let min_z = std.num.max(minecraft.mth.floor(b.z - b.r), start.z)
+        let max_x = std.num.max(minecraft.mth.floor(b.x + b.r), min_x)
+        let max_y = std.num.max(minecraft.mth.floor(b.y + b.r), min_y)
+        let max_z = std.num.max(minecraft.mth.floor(b.z + b.r), min_z)
+        for x in min_x..=max_x {
+            let dx = (x.to_f64() + 0.5 - b.x) / b.r
+            if !(dx * dx < 1.0) { continue }
+            for y in min_y..=max_y {
+                let dy = (y.to_f64() + 0.5 - b.y) / b.r
+                if !(dx * dx + dy * dy < 1.0) { continue }
+                for z in min_z..=max_z {
+                    let dz = (z.to_f64() + 0.5 - b.z) / b.r
+                    if !(dx * dx + dy * dy + dz * dz < 1.0) || !l.inside(y) { continue }
+                    let i = (x - start.x + (y - start.y) * size_xz + (z - start.z) * size_xz * size_y).to_u64()
+                    if tested[i] { continue }
+                    tested[i] = true
+                    let p = minecraft.pos.at(x, y, z)
+                    if !l.can_write(p) { continue }
+                    let state = l.get_in_section(p)
+                    for t in r.targets[targets] {
+                        if r.replaces(l, mut random, t, discard, state, p) {
+                            l.set_in_section(p, t.state)
+                            any = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
+fn scatter(mut random: minecraft.random.RandomSource, distance: i32) -> i32 {
+    let first = random.next_float()
+    let second = random.next_float()
+    minecraft.mth.round((first - second) * distance.to_f32())
+}
+
+fn Recipes.scattered_ore(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, targets: u64, size: i32, discard: f32,
+    origin: minecraft.pos.Pos,
+) -> bool {
+    for i in 0..random.next_int_bounded(size + 1) {
+        let distance = std.num.min(i, 7)
+        let dx = scatter(mut random, distance)
+        let dy = scatter(mut random, distance)
+        let dz = scatter(mut random, distance)
+        let p = origin.offset(dx, dy, dz)
+        let state = l.get(p)
+        for t in r.targets[targets] {
+            if r.replaces(l, mut random, t, discard, state, p) {
+                let _ = l.set(p, t.state)
+                break
+            }
+        }
+    }
+    true
+}
+
+fn Recipes.disk(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: u64, target: u64, radius: u64,
+    half_height: i32, origin: minecraft.pos.Pos,
+) -> bool {
+    let any = false
+    let size = r.sample(mut random, radius)
+    for dz in -size..=size {
+        for dx in -size..=size {
+            if dx * dx + dz * dz > size * size { continue }
+            let placed_above = false
+            for down in 0..=half_height * 2 {
+                let p = origin.offset(dx, half_height - down, dz)
+                if !r.allows(l, target, p) {
+                    placed_above = false
+                    continue
+                }
+                if r.optional_state(l, mut random, provider, p) is .Some(state) {
+                    let _ = l.set(p, state)
+                    if !placed_above { l.mark_above(p) }
+                    any = true
+                    placed_above = true
+                }
+            }
+        }
+    }
+    any
+}
+
+fn spring(
+    mut l: minecraft.level.Level, state: minecraft.block.State, needs_below: bool, rocks: i32, holes: i32, valid: u64, origin: minecraft.pos.Pos,
+) -> bool {
+    if !l.traits.has(valid, l.get(origin.above())) { return false }
+    if needs_below && !l.traits.has(valid, l.get(origin.below())) { return false }
+    let current = l.get(origin)
+    if !current.is_air() && !l.traits.has(valid, current) { return false }
+    let solid: i32 = 0
+    let open: i32 = 0
+    for d in minecraft.pos.DIRECTIONS {
+        if d.y > 0 { continue }
+        let next = l.get(origin.plus(d))
+        if l.traits.has(valid, next) { solid += 1 }
+        if next.is_air() { open += 1 }
+    }
+    if solid != rocks || open != holes { return false }
+    let _ = l.set(origin, state)
+    l.schedule(origin, state, true)
+    true
+}
+
+@derive(Copy)
+struct LakeParts { fluid: u64, barrier: u64, can_place: u64, can_carve: u64, can_edge: u64 }
+
+fn cell(x: i32, y: i32, z: i32) -> u64 { ((x * 16 + z) * 8 + y).to_u64() }
+
+fn lake_edge(grid: Vec<bool>, x: i32, y: i32, z: i32) -> bool {
+    if grid[cell(x, y, z)] { return false }
+    (x < 15 && grid[cell(x + 1, y, z)]) || (x > 0 && grid[cell(x - 1, y, z)]) || (z < 15 && grid[cell(x, y, z + 1)])
+        || (z > 0 && grid[cell(x, y, z - 1)]) || (y < 7 && grid[cell(x, y + 1, z)]) || (y > 0 && grid[cell(x, y - 1, z)])
+}
+
+fn lake_grid(mut random: minecraft.random.RandomSource) -> Vec<bool> {
+    let grid: Vec<bool> = Vec.filled(2048, false)
+    for _ in 0..random.next_int_bounded(4) + 4 {
+        let xr = random.next_double() * 6.0 + 3.0
+        let yr = random.next_double() * 4.0 + 2.0
+        let zr = random.next_double() * 6.0 + 3.0
+        let xp = random.next_double() * (16.0 - xr - 2.0) + 1.0 + xr / 2.0
+        let yp = random.next_double() * (8.0 - yr - 4.0) + 2.0 + yr / 2.0
+        let zp = random.next_double() * (16.0 - zr - 2.0) + 1.0 + zr / 2.0
+        for x in 1..15i32 {
+            for z in 1..15i32 {
+                for y in 1..7i32 {
+                    let dx = (x.to_f64() - xp) / (xr / 2.0)
+                    let dy = (y.to_f64() - yp) / (yr / 2.0)
+                    let dz = (z.to_f64() - zp) / (zr / 2.0)
+                    if dx * dx + dy * dy + dz * dz < 1.0 { grid[cell(x, y, z)] = true }
+                }
+            }
+        }
+    }
+    grid
+}
+
+fn Recipes.lake_fits(r: Recipes, l: minecraft.level.Level, grid: Vec<bool>, fluid: minecraft.block.State, can_place: u64, origin: minecraft.pos.Pos) -> bool {
+    for x in 0..16i32 {
+        for z in 0..16i32 {
+            for y in 0..8i32 {
+                if !lake_edge(grid, x, y, z) { continue }
+                let p = origin.offset(x, y, z)
+                let state = l.get(p)
+                if y >= 4 && (minecraft.traits.is_water(state) || minecraft.traits.is_lava(state)) { return false }
+                if y < 4 && !l.terrain.generator.states.legacy_solid(state) && state != fluid { return false }
+                if !r.allows(l, can_place, p) { return false }
+            }
+        }
+    }
+    true
+}
+
+fn Recipes.lake(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, parts: LakeParts, center: minecraft.pos.Pos,
+) -> bool {
+    if center.y <= l.world.min_y + 4 { return false }
+    let origin = center.offset(-8, -4, -8)
+    let grid = lake_grid(mut random)
+    let fluid = r.provided_state(l, mut random, parts.fluid, origin)
+    if !r.lake_fits(l, grid, fluid, parts.can_place, origin) { return false }
+    let cave_air = l.traits.cave_air
+    for x in 0..16i32 {
+        for z in 0..16i32 {
+            for y in 0..8i32 {
+                let p = origin.offset(x, y, z)
+                if !grid[cell(x, y, z)] || !r.allows(l, parts.can_carve, p) { continue }
+                let _ = l.set(p, if y >= 4 { cave_air } else { fluid })
+                if y >= 4 {
+                    l.schedule(p, cave_air, false)
+                    l.mark_above(p)
+                }
+            }
+        }
+    }
+    let barrier = r.provided_state(l, mut random, parts.barrier, origin)
+    if !barrier.is_air() {
+        for x in 0..16i32 {
+            for z in 0..16i32 {
+                for y in 0..8i32 {
+                    if !lake_edge(grid, x, y, z) || (y >= 4 && random.next_int_bounded(2) == 0) { continue }
+                    let p = origin.offset(x, y, z)
+                    if !l.terrain.generator.states.legacy_solid(l.get(p)) || !r.allows(l, parts.can_edge, p) { continue }
+                    let _ = l.set(p, barrier)
+                    l.mark_above(p)
+                }
+            }
+        }
+    }
+    if fluid_is_water(l, fluid) {
+        for x in 0..16i32 {
+            for z in 0..16i32 {
+                let p = origin.offset(x, 4, z)
+                if l.freezes(l.biome(p), p) && r.allows(l, parts.can_carve, p) { let _ = l.set(p, l.traits.ice) }
+            }
+        }
+    }
+    true
+}
+
+fn fluid_is_water(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let kind = l.terrain.generator.states.fluid(state).kind
+    kind == .Water || kind == .FlowingWater
+}
+
+pub fn facing(d: minecraft.pos.Pos) -> minecraft.block.Side {
+    if d.z < 0 { .South } else if d.z > 0 { .North } else if d.x < 0 { .East } else { .West }
+}
+
+pub fn covers(l: minecraft.level.Level, state: minecraft.block.State, side: minecraft.block.Side) -> bool {
+    l.terrain.generator.states.occludes(state) && l.terrain.generator.states.sturdy(state, side, .Full)
+}
+
+fn magma_fits(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    if minecraft.traits.is_water(state) || state.is_air() || !covers(l, l.get(p.below()), .Up) { return false }
+    for d in minecraft.pos.DIRECTIONS {
+        if d.y == 0 && !covers(l, l.get(p.plus(d)), facing(d)) { return false }
+    }
+    true
+}
+
+fn underwater_magma(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, range: i32, radius: i32, probability: f32, origin: minecraft.pos.Pos,
+) -> bool {
+    if !minecraft.traits.is_water(l.get(origin)) { return false }
+    let floor = origin
+    for _ in 1..range {
+        if !minecraft.traits.is_water(l.get(floor)) { break }
+        floor = floor.below()
+    }
+    if minecraft.traits.is_water(l.get(floor)) { return false }
+    let any = false
+    for dz in -radius..=radius {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let p = floor.offset(dx, dy, dz)
+                if random.next_float() < probability && magma_fits(l, p) {
+                    let _ = l.set(p, l.traits.magma)
+                    any = true
+                }
+            }
+        }
+    }
+    any
+}
+
+fn Recipes.replace_blobs(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, target: u64, state: minecraft.block.State, radius: u64,
+    origin: minecraft.pos.Pos,
+) -> bool {
+    let lowest = l.world.min_y + 1
+    let center = origin.with_y(std.num.min(std.num.max(origin.y, lowest), l.terrain.generator.world_min_y + l.terrain.generator.world_height - 1))
+    while center.y > lowest && !l.traits.has(target, l.get(center)) { center = center.below() }
+    if center.y <= lowest { return false }
+    let rx = r.sample(mut random, radius)
+    let ry = r.sample(mut random, radius)
+    let rz = r.sample(mut random, radius)
+    let any = false
+    for depth in 0..=std.num.max(rx, std.num.max(ry, rz)) {
+        let mx = std.num.min(rx, depth)
+        for x in -mx..=mx {
+            let my = std.num.min(ry, depth - x.abs())
+            for y in -my..=my {
+                let z = depth - x.abs() - y.abs()
+                if z > rz { continue }
+                for side in [z, -z] {
+                    let p = center.offset(x, y, side)
+                    if l.traits.has(target, l.get(p)) {
+                        let _ = l.set(p, state)
+                        any = true
+                    }
+                    if z == 0 { break }
+                }
+            }
+        }
+    }
+    any
+}
+
+fn freeze_top_layer(mut l: minecraft.level.Level, origin: minecraft.pos.Pos) -> bool {
+    for dx in 0..16i32 {
+        for dz in 0..16i32 {
+            let x = origin.x + dx
+            let z = origin.z + dz
+            let top = minecraft.pos.at(x, l.height(.MotionBlocking, x, z), z)
+            let below = top.below()
+            let biome = l.biome(top)
+            if l.freezes(biome, below) { let _ = l.set(below, l.traits.ice) }
+            if l.snows(biome, top) {
+                let _ = l.set(top, l.traits.snow)
+                if l.terrain.generator.states.try_with(l.get(below), "snowy", "true") is .Some(snowy) { let _ = l.set(below, snowy) }
+            }
+        }
+    }
+    true
+}
+
+fn Recipes.boulder(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, state: minecraft.block.State, ground: u64,
+    start: minecraft.pos.Pos,
+) -> bool {
+    let origin = start
+    while origin.y > l.world.min_y + 3 && !r.allows(l, ground, origin.below()) { origin = origin.below() }
+    if origin.y <= l.world.min_y + 3 { return false }
+    for _ in 0..3i32 {
+        let xr = random.next_int_bounded(2)
+        let yr = random.next_int_bounded(2)
+        let zr = random.next_int_bounded(2)
+        let reach = (xr + yr + zr).to_f32() * 0.333 + 0.5
+        for dz in -zr..=zr {
+            for dy in -yr..=yr {
+                for dx in -xr..=xr {
+                    if (dx * dx + dy * dy + dz * dz).to_f64() <= (reach * reach).to_f64() { let _ = l.set(origin.offset(dx, dy, dz), state) }
+                }
+            }
+        }
+        let dx = -1 + random.next_int_bounded(2)
+        let dy = -random.next_int_bounded(2)
+        let dz = -1 + random.next_int_bounded(2)
+        origin = origin.offset(dx, dy, dz)
+    }
+    true
+}
+
+fn blue_ice(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    if origin.y > l.world.sea_level - 1 { return false }
+    if !minecraft.traits.is_water(l.get(origin)) && !minecraft.traits.is_water(l.get(origin.below())) { return false }
+    let touches = false
+    for d in minecraft.pos.DIRECTIONS {
+        if d.y >= 0 && l.get(origin.plus(d)) == l.traits.packed_ice { touches = true }
+    }
+    if !touches { return false }
+    let _ = l.set(origin, l.traits.blue_ice)
+    for _ in 0..200i32 {
+        let up = random.next_int_bounded(5)
+        let dy = up - random.next_int_bounded(6)
+        let width = if dy < 2 { 3 + dy / 2 } else { 3 }
+        if width < 1 { continue }
+        let x0 = random.next_int_bounded(width)
+        let x1 = random.next_int_bounded(width)
+        let z0 = random.next_int_bounded(width)
+        let z1 = random.next_int_bounded(width)
+        let p = origin.offset(x0 - x1, dy, z0 - z1)
+        let state = l.get(p)
+        if !state.is_air() && !minecraft.traits.is_water(state) && state != l.traits.packed_ice && state != l.traits.ice { continue }
+        for d in minecraft.pos.DIRECTIONS {
+            if l.get(p.plus(d)) == l.traits.blue_ice {
+                let _ = l.set(p, l.traits.blue_ice)
+                break
+            }
+        }
+    }
+    true
+}
+
+fn Recipes.spike(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, state: minecraft.block.State, ground: u64,
+    replaceable: u64, start: minecraft.pos.Pos,
+) -> bool {
+    let origin = start
+    while l.is_air(origin) && origin.y > l.world.min_y + 2 { origin = origin.below() }
+    if !r.allows(l, ground, origin) { return false }
+    origin = origin.above(random.next_int_bounded(4))
+    let height = random.next_int_bounded(4) + 7
+    let width = height / 4 + random.next_int_bounded(2)
+    if width > 1 && random.next_int_bounded(60) == 0 { origin = origin.above(10 + random.next_int_bounded(30)) }
+    for dy in 0..height {
+        let scale = (1.0 - dy.to_f32() / height.to_f32()) * width.to_f32()
+        let reach = ceil(scale)
+        for dx in -reach..=reach {
+            let fx = dx.abs().to_f32() - 0.25
+            for dz in -reach..=reach {
+                let fz = dz.abs().to_f32() - 0.25
+                if (dx != 0 || dz != 0) && fx * fx + fz * fz > scale * scale { continue }
+                if (dx.abs() == reach || dz.abs() == reach) && random.next_float() > 0.75 { continue }
+                r.spike_block(mut l, state, replaceable, origin.offset(dx, dy, dz))
+                if dy != 0 && reach > 1 { r.spike_block(mut l, state, replaceable, origin.offset(dx, -dy, dz)) }
+            }
+        }
+    }
+    let pillar = std.num.min(std.num.max(width - 1, 0), 1)
+    for dx in -pillar..=pillar {
+        for dz in -pillar..=pillar {
+            let p = origin.offset(dx, -1, dz)
+            let run = if dx.abs() == 1 && dz.abs() == 1 { random.next_int_bounded(5) } else { 50 }
+            while p.y > 50 {
+                let found = l.get(p)
+                if !found.is_air() && !r.allows(l, replaceable, p) && found != state { break }
+                let _ = l.set(p, state)
+                p = p.below()
+                run -= 1
+                if run <= 0 {
+                    p = p.below(random.next_int_bounded(5) + 1)
+                    run = random.next_int_bounded(5)
+                }
+            }
+        }
+    }
+    true
+}
+
+fn Recipes.spike_block(r: Recipes, mut l: minecraft.level.Level, state: minecraft.block.State, replaceable: u64, p: minecraft.pos.Pos) {
+    if l.is_air(p) || r.allows(l, replaceable, p) { let _ = l.set(p, state) }
+}

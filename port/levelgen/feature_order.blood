@@ -1,0 +1,72 @@
+// Port of net.minecraft.world.level.biome.FeatureSorter: one order of the features of each step that suits every biome.
+// Features are numbered in the order biomes first name them. Those numbers, sorted, break every tie.
+namespace minecraft.feature_order
+
+pub struct Order { steps: Vec<Vec<u64>>, positions: Vec<Map<u64, u64>> }
+
+struct Search { edges: Map<u64, Vec<u64>>, done: Set<u64>, active: Set<u64>, sorted: Vec<u64> }
+
+const STEP: u64 = 4294967296
+
+fn Search.visit(mut s: Search, node: u64) -> bool {
+    if s.done.contains(node) { return false }
+    if !s.active.insert(node) { return true }
+    let next = s.edges.lookup(node) ?? []
+    for n in next {
+        if s.visit(n) { return true }
+    }
+    let _ = s.active.remove(node)
+    let _ = s.done.insert(node)
+    s.sorted.push(node)
+    false
+}
+
+pub fn Order.build(biomes: Vec<Vec<Vec<u64>>>) -> Order fails { minecraft.density_json.Unsupported } {
+    let numbers: Map<u64, u64> = Map.new()
+    let names: Vec<u64> = []
+    let s = Search { edges: Map.new(), done: Set.new(), active: Set.new(), sorted: [] }
+    let nodes: Vec<u64> = []
+    let step_count: u64 = 0
+    for steps in biomes {
+        step_count = std.num.max(step_count, steps.len())
+        let last: Option<u64> = .None
+        for step in 0..steps.len() {
+            for feature in steps[step] {
+                if !numbers.contains(feature) {
+                    numbers.insert(feature, names.len())
+                    names.push(feature)
+                }
+                let node = step * STEP + (numbers.lookup(feature) ?? 0)
+                if !s.edges.contains(node) {
+                    s.edges.insert(node, [])
+                    nodes.push(node)
+                }
+                if last is .Some(before) { let _ = s.edges.push_entry(before, node) }
+                last = .Some(node)
+            }
+        }
+    }
+    nodes.sort()
+    for node in nodes {
+        let next = s.edges.lookup(node) ?? []
+        next.sort()
+        next.dedup()
+        s.edges.insert(node, move next)
+    }
+    for node in nodes {
+        if s.visit(node) { fail minecraft.density_json.Unsupported { what: "cycle in the order of features" } }
+    }
+    let order = Order { steps: [], positions: [] }
+    for _ in 0..step_count {
+        order.steps.push([])
+        order.positions.push(Map.new())
+    }
+    for i in 0..s.sorted.len() {
+        let node = s.sorted[s.sorted.len() - 1 - i]
+        let step = node / STEP
+        let feature = names[node % STEP]
+        order.positions[step].insert(feature, order.steps[step].len())
+        order.steps[step].push(feature)
+    }
+    order
+}

@@ -1,0 +1,574 @@
+// Placed features, features and their parts, read from the player's copy of the game.
+// Parts refer to each other by index. A placed feature that needs something not ported keeps the reason and is never placed.
+// State providers based on noise or on block properties only serve vegetation: they come with it.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub enum IntSource {
+    Plain(minecraft.provider.IntProvider)
+    Clamped { source: u64, min: i32, max: i32 }
+    Weighted(u64)
+}
+
+@derive(Copy)
+pub enum HeightSource {
+    Plain(minecraft.provider.HeightProvider)
+    Weighted(u64)
+}
+
+pub struct Weighted { values: Vec<u64>, weights: Vec<i32>, total: i32 }
+
+@derive(Copy)
+pub enum Predicate {
+    Always
+    Blocks { offset: minecraft.pos.Pos, set: u64 }
+    Fluids { offset: minecraft.pos.Pos, kinds: u32 }
+    Biomes(u64)
+    Sturdy { offset: minecraft.pos.Pos, side: minecraft.block.Side }
+    Solid(minecraft.pos.Pos)
+    Replaceable(minecraft.pos.Pos)
+    Inside(minecraft.pos.Pos)
+    AnyOf(u64)
+    AllOf(u64)
+    Not(u64)
+    HeightRange { min: minecraft.provider.Anchor, max: minecraft.provider.Anchor }
+    Volume { min: minecraft.pos.Pos, max: minecraft.pos.Pos, inner: u64 }
+}
+
+@derive(Copy)
+pub enum Rule {
+    Always
+    Blocks(u64)
+    State(minecraft.block.State)
+    Height { min: i32, max: i32 }
+    AllOf(u64)
+    AnyOf(u64)
+    Not(u64)
+    RandomBlocks { set: u64, probability: f32 }
+    RandomState { state: minecraft.block.State, probability: f32 }
+}
+
+@derive(Copy)
+pub enum Provider {
+    State(minecraft.block.State)
+    Weighted(u64)
+    AnyBlock(u64)
+    Rules(u64)
+}
+
+pub struct RuleTable { checks: Vec<u64>, results: Vec<u64>, fallback: Option<u64> }
+
+@derive(Copy)
+pub enum Modifier {
+    Filter(u64)
+    Rarity(i32)
+    Chance(f32)
+    SurfaceThreshold { map: minecraft.level.Heightmap, min: i32, max: i32 }
+    WaterDepth(i32)
+    Biome
+    Count(u64)
+    NoiseCount { ratio: i32, factor: f64, offset: f64 }
+    NoiseThreshold { level: f64, below: i32, above: i32 }
+    EveryLayer(u64)
+    Cuboid { xz: u64, y: u64, edges: bool, interior: bool }
+    Scan { up: bool, target: u64, allowed: u64, steps: i32 }
+    Height(minecraft.level.Heightmap)
+    HeightRange(u64)
+    InSquare
+    Offset { x: u64, y: u64, z: u64 }
+    Selected(u64)
+    Fixed(u64)
+}
+
+@derive(Copy)
+pub struct Target { rule: u64, state: minecraft.block.State }
+
+@derive(Copy)
+pub struct Dripstone {
+    replaceable: u64
+    base_stone: u64
+    range: i32
+    radius: u64
+    height_scale: minecraft.provider.FloatProvider
+    max_ratio: f32
+    stalactite: minecraft.provider.FloatProvider
+    stalagmite: minecraft.provider.FloatProvider
+    wind: minecraft.provider.FloatProvider
+    min_radius: i32
+    min_bluntness: f32
+}
+
+@derive(Copy)
+pub enum Feature {
+    Nothing
+    Ore { targets: u64, size: i32, discard: f32, scattered: bool }
+    Disk { provider: u64, target: u64, radius: u64, half_height: i32 }
+    Spring { state: minecraft.block.State, needs_below: bool, rocks: i32, holes: i32, valid: u64 }
+    Lake { fluid: u64, barrier: u64, can_place: u64, can_carve: u64, can_edge: u64 }
+    Magma { range: i32, radius: i32, probability: f32 }
+    Blobs { target: u64, state: minecraft.block.State, radius: u64 }
+    Replace(u64)
+    Freeze
+    Boulder { state: minecraft.block.State, ground: u64 }
+    BlueIce
+    Iceberg(minecraft.block.State)
+    Spike { state: minecraft.block.State, ground: u64, replaceable: u64 }
+    Dripstone(u64)
+    Layer { height: i32, state: minecraft.block.State }
+    Sequence(u64)
+    Overlay(u64)
+    Chances { table: u64, fallback: u64 }
+    Weighted(u64)
+    AnyOf(u64)
+    Coin { yes: u64, no: u64 }
+}
+
+pub struct ChanceTable { chances: Vec<f32>, features: Vec<u64> }
+
+pub struct Placed { name: str, feature: u64, modifiers: Vec<u64>, located: bool, refused: Option<str> }
+
+pub struct Recipes {
+    root: str
+    ints: Vec<IntSource>
+    heights: Vec<HeightSource>
+    weights: Vec<Weighted>
+    lists: Vec<Vec<u64>>
+    biome_sets: Vec<Vec<bool>>
+    predicates: Vec<Predicate>
+    rules: Vec<Rule>
+    providers: Vec<Provider>
+    rule_tables: Vec<RuleTable>
+    modifiers: Vec<Modifier>
+    positions: Vec<Vec<minecraft.pos.Pos>>
+    targets: Vec<Vec<Target>>
+    dripstones: Vec<Dripstone>
+    chances: Vec<ChanceTable>
+    features: Vec<Feature>
+    placed: Vec<Placed>
+    placed_ids: Map<str, u64>
+    grown: Vec<Set<u64>>
+}
+
+pub fn Recipes.new(root: str) -> Recipes {
+    Recipes {
+        root: root.clone(), ints: [], heights: [], weights: [], lists: [], biome_sets: [], predicates: [], rules: [], providers: []
+        rule_tables: [], modifiers: [], positions: [], targets: [], dripstones: [], chances: [], features: [], placed: []
+        placed_ids: Map.new(), grown: []
+    }
+}
+
+fn unsupported(what: str) -> minecraft.density_json.Unsupported { minecraft.density_json.Unsupported { what: what.clone() } }
+
+fn kind_of(c: std.json.Cursor, key: str = "type") -> str fails { std.json.Bad } {
+    minecraft.density_json.qualified(c.field(key)?.as_str()?).clone()
+}
+
+fn read_registry(root: str, kind: str, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let colon = id.find(":")?
+    std.sys.Fs.read_text("$root/${id[0..colon]}/worldgen/$kind/${id[colon + 1..id.len()]}.json")?
+}
+
+fn vector(c: std.json.Cursor) -> minecraft.pos.Pos fails { std.json.Bad } {
+    minecraft.pos.at(c.index(0)?.as_i64()?.to_i32(), c.index(1)?.as_i64()?.to_i32(), c.index(2)?.as_i64()?.to_i32())
+}
+
+fn offset(c: std.json.Cursor) -> minecraft.pos.Pos fails { std.json.Bad } {
+    match c.get_field("offset")? { .Some(at) => vector(at)?, .None => minecraft.pos.ZERO }
+}
+
+fn number(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { minecraft.density_json.field_number(c, key)? }
+
+fn whole(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad } { c.field(key)?.as_i64()?.to_i32() }
+
+fn heightmap(c: std.json.Cursor) -> minecraft.level.Heightmap fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let name = c.field("heightmap")?.as_str()?
+    match name {
+        "WORLD_SURFACE_WG" => .WorldSurfaceWg,
+        "WORLD_SURFACE" => .WorldSurface,
+        "OCEAN_FLOOR_WG" => .OceanFloorWg,
+        "OCEAN_FLOOR" => .OceanFloor,
+        "MOTION_BLOCKING" => .MotionBlocking,
+        "MOTION_BLOCKING_NO_LEAVES" => .MotionBlockingNoLeaves,
+        _ => fail unsupported("heightmap $name"),
+    }
+}
+
+fn Recipes.int(mut r: Recipes, c: std.json.Cursor) -> u64 fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    if c.kind()? == std.json.Kind.Object {
+        let kind = kind_of(c)?
+        if kind == "minecraft:clamped" {
+            let source = r.int(c.field("source")?)?
+            r.ints.push(.Clamped { source: source, min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")? })
+            return r.ints.len() - 1
+        }
+        if kind == "minecraft:weighted_list" {
+            let table = Weighted { values: [], weights: [], total: 0 }
+            let entries = c.field("distribution")?
+            while entries.next_elem()? is .Some(entry) {
+                let value = r.int(entry.field("data")?)?
+                table.add(value, whole(entry, "weight")?)
+            }
+            r.weights.push(move table)
+            r.ints.push(.Weighted(r.weights.len() - 1))
+            return r.ints.len() - 1
+        }
+    }
+    r.ints.push(.Plain(minecraft.provider.IntProvider.read(c)?))
+    r.ints.len() - 1
+}
+
+fn Recipes.height(mut r: Recipes, c: std.json.Cursor) -> u64 fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    if c.get_field("type")?.is_some() && kind_of(c)? == "minecraft:weighted_list" {
+        let table = Weighted { values: [], weights: [], total: 0 }
+        let entries = c.field("distribution")?
+        while entries.next_elem()? is .Some(entry) {
+            let value = r.height(entry.field("data")?)?
+            table.add(value, whole(entry, "weight")?)
+        }
+        r.weights.push(move table)
+        r.heights.push(.Weighted(r.weights.len() - 1))
+        return r.heights.len() - 1
+    }
+    r.heights.push(.Plain(minecraft.provider.HeightProvider.read(c)?))
+    r.heights.len() - 1
+}
+
+fn Weighted.add(mut w: Weighted, value: u64, weight: i32) {
+    w.values.push(value)
+    w.weights.push(weight)
+    w.total += weight
+}
+
+fn Recipes.predicate(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    let found: Predicate = match kind {
+        "minecraft:true" | "minecraft:unobstructed" => .Always,
+        "minecraft:matching_blocks" => .Blocks {
+            offset: offset(c)?, set: l.traits.set_of(l.terrain.generator.states, c.field("blocks")?)?
+        },
+        "minecraft:matching_block_tag" => .Blocks {
+            offset: offset(c)?
+            set: l.traits.tag(l.terrain.generator.states, c.field("tag")?.as_str()?)?
+        },
+        "minecraft:matching_fluids" => fluids(c)?,
+        "minecraft:matching_biomes" => {
+            let set = r.biomes(l, c.field("biomes")?)?
+            .Biomes(set)
+        },
+        "minecraft:has_sturdy_face" => .Sturdy { offset: offset(c)?, side: side_of(c.field("direction")?.as_str()?)? },
+        "minecraft:solid" => .Solid(offset(c)?),
+        "minecraft:replaceable" => .Replaceable(offset(c)?),
+        "minecraft:inside_world_bounds" => .Inside(offset(c)?),
+        "minecraft:any_of" => {
+            let list = r.predicate_list(mut l, c.field("predicates")?)?
+            .AnyOf(list)
+        },
+        "minecraft:all_of" => {
+            let list = r.predicate_list(mut l, c.field("predicates")?)?
+            .AllOf(list)
+        },
+        "minecraft:not" => {
+            let inner = r.predicate(mut l, c.field("predicate")?)?
+            .Not(inner)
+        },
+        "minecraft:height_range" => .HeightRange {
+            min: minecraft.provider.Anchor.read(c.field("min_inclusive")?)?, max: minecraft.provider.Anchor.read(c.field("max_inclusive")?)?
+        },
+        "minecraft:volume_match" => {
+            let inner = r.predicate(mut l, c.field("match")?)?
+            .Volume { min: vector(c.field("min")?)?, max: vector(c.field("max")?)?, inner: inner }
+        },
+        _ => fail unsupported("block predicate $kind"),
+    }
+    r.predicates.push(found)
+    r.predicates.len() - 1
+}
+
+fn side_of(name: str) -> minecraft.block.Side fails { minecraft.density_json.Unsupported } {
+    match name {
+        "down" => .Down,
+        "up" => .Up,
+        "north" => .North,
+        "south" => .South,
+        "west" => .West,
+        "east" => .East,
+        _ => fail unsupported("side $name"),
+    }
+}
+
+fn fluids(c: std.json.Cursor) -> Predicate fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let kinds: u32 = 0
+    let list = c.field("fluids")?
+    let single = list.kind()? == std.json.Kind.Str
+    let names: Vec<str> = []
+    if single { names.push(list.as_str()?) } else {
+        while list.next_elem()? is .Some(entry) { names.push(entry.as_str()?) }
+    }
+    for name in names {
+        let bits: u32 = match name {
+            "minecraft:empty" => 1,
+            "minecraft:water" => 2,
+            "minecraft:flowing_water" => 4,
+            "#minecraft:water" => 6,
+            "minecraft:lava" => 8,
+            "minecraft:flowing_lava" => 16,
+            "#minecraft:lava" => 24,
+            _ => fail unsupported("fluid $name"),
+        }
+        kinds |= bits
+    }
+    .Fluids { offset: offset(c)?, kinds: kinds }
+}
+
+fn Recipes.biomes(mut r: Recipes, l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    fails { std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let names: Vec<str> = []
+    let entries = c
+    if c.kind()? == std.json.Kind.Str { names.push(c.as_str()?) } else {
+        while entries.next_elem()? is .Some(entry) { names.push(entry.as_str()?) }
+    }
+    let set: Vec<bool> = Vec.filled(l.terrain.biomes.list.len(), false)
+    for name in names {
+        if name.starts_with("#") { fail unsupported("biome tag $name") }
+        for i in 0..set.len() {
+            if l.terrain.biomes.list[i].name == minecraft.density_json.qualified(name) { set[i] = true }
+        }
+    }
+    r.biome_sets.push(move set)
+    r.biome_sets.len() - 1
+}
+
+fn Recipes.predicate_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<u64> = []
+    let entries = c
+    while entries.next_elem()? is .Some(entry) {
+        let one = r.predicate(mut l, entry)?
+        list.push(one)
+    }
+    r.lists.push(move list)
+    r.lists.len() - 1
+}
+
+fn Recipes.predicate_field(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor, key: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    r.predicate(mut l, c.field(key)?)?
+}
+
+fn Recipes.rule(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c, "predicate_type")?
+    let found: Rule = match kind {
+        "minecraft:always_true" => .Always,
+        "minecraft:block_match" => .Blocks(l.traits.set_of(l.terrain.generator.states, c.field("block")?)?),
+        "minecraft:tag_match" => .Blocks(
+            l.traits.tag(l.terrain.generator.states, c.field("tag")?.as_str()?)?,
+        ),
+        "minecraft:blockstate_match" => .State(l.terrain.generator.states.read(c.field("block_state")?)?),
+        "minecraft:height_match" => .Height { min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")? },
+        "minecraft:random_block_match" => .RandomBlocks {
+            set: l.traits.set_of(l.terrain.generator.states, c.field("block")?)?, probability: number(c, "probability")?
+        },
+        "minecraft:random_blockstate_match" => .RandomState {
+            state: l.terrain.generator.states.read(c.field("block_state")?)?, probability: number(c, "probability")?
+        },
+        "minecraft:all_of" => {
+            let list = r.rule_list(mut l, c.field("rules")?)?
+            .AllOf(list)
+        },
+        "minecraft:any_of" => {
+            let list = r.rule_list(mut l, c.field("rules")?)?
+            .AnyOf(list)
+        },
+        "minecraft:not" => {
+            let inner = r.rule(mut l, c.field("rule")?)?
+            .Not(inner)
+        },
+        _ => fail unsupported("rule test $kind"),
+    }
+    r.rules.push(found)
+    r.rules.len() - 1
+}
+
+fn Recipes.rule_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<u64> = []
+    let entries = c
+    while entries.next_elem()? is .Some(entry) {
+        let one = r.rule(mut l, entry)?
+        list.push(one)
+    }
+    r.lists.push(move list)
+    r.lists.len() - 1
+}
+
+fn Recipes.provider(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let name = c.as_str()?
+        let text = read_registry(r.root, "block_state_provider", minecraft.density_json.qualified(name))?
+        let bytes = std.bytes.of_str(text)
+        return r.provider(mut l, std.json.Cursor.new(bytes))?
+    }
+    if c.get_field("type")?.is_none() {
+        r.providers.push(.State(l.terrain.generator.states.read(c)?))
+        return r.providers.len() - 1
+    }
+    let kind = kind_of(c)?
+    let found: Provider = match kind {
+        "minecraft:simple" => .State(l.terrain.generator.states.read(c.field("state")?)?),
+        "minecraft:weighted" => {
+            let table = Weighted { values: [], weights: [], total: 0 }
+            let entries = c.field("entries")?
+            while entries.next_elem()? is .Some(entry) {
+                let state = l.terrain.generator.states.read(entry.field("data")?)?
+                table.add(state.id.to_u64(), whole(entry, "weight")?)
+            }
+            r.weights.push(move table)
+            .Weighted(r.weights.len() - 1)
+        },
+        "minecraft:random_block" => {
+            let list: Vec<u64> = []
+            let entries = c.field("blocks")?
+            if entries.kind()? == std.json.Kind.Str { fail unsupported("random_block of a tag") }
+            while entries.next_elem()? is .Some(entry) {
+                list.push(l.terrain.generator.states.read(entry)?.id.to_u64())
+            }
+            r.lists.push(move list)
+            .AnyBlock(r.lists.len() - 1)
+        },
+        "minecraft:rule_based" => {
+            let table = RuleTable { checks: [], results: [], fallback: .None }
+            let entries = c.field("rules")?
+            while entries.next_elem()? is .Some(entry) {
+                let check = r.predicate(mut l, entry.field("if_true")?)?
+                let result = r.provider(mut l, entry.field("then")?)?
+                table.checks.push(check)
+                table.results.push(result)
+            }
+            if c.get_field("fallback")? is .Some(other) {
+                let fallback = r.provider(mut l, other)?
+                table.fallback = .Some(fallback)
+            }
+            r.rule_tables.push(move table)
+            .Rules(r.rule_tables.len() - 1)
+        },
+        _ => fail unsupported("block state provider $kind"),
+    }
+    r.providers.push(found)
+    r.providers.len() - 1
+}
+
+fn Recipes.provider_field(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor, key: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    r.provider(mut l, c.field(key)?)?
+}
+
+fn Recipes.int_field(mut r: Recipes, c: std.json.Cursor, key: str) -> u64
+    fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported }
+{
+    r.int(c.field(key)?)?
+}
+
+fn Recipes.modifier(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    let found: Modifier = match kind {
+        "minecraft:block_predicate_filter" => {
+            let check = r.predicate_field(mut l, c, "predicate")?
+            .Filter(check)
+        },
+        "minecraft:rarity_filter" => .Rarity(whole(c, "chance")?),
+        "minecraft:random_chance" => .Chance(number(c, "chance")?),
+        "minecraft:surface_relative_threshold_filter" => .SurfaceThreshold {
+            map: heightmap(c)?, min: c.i64_or("min_inclusive", -2147483648)?.to_i32(), max: c.i64_or("max_inclusive", 2147483647)?.to_i32()
+        },
+        "minecraft:surface_water_depth_filter" => .WaterDepth(whole(c, "max_water_depth")?),
+        "minecraft:biome" => .Biome,
+        "minecraft:count" => {
+            let count = r.int_field(c, "count")?
+            .Count(count)
+        },
+        "minecraft:noise_based_count" => .NoiseCount {
+            ratio: whole(c, "noise_to_count_ratio")?, factor: c.field("noise_factor")?.as_f64()?, offset: c.f64_or("noise_offset", 0.0)?
+        },
+        "minecraft:noise_threshold_count" => .NoiseThreshold {
+            level: c.field("noise_level")?.as_f64()?, below: whole(c, "below_noise")?, above: whole(c, "above_noise")?
+        },
+        "minecraft:count_on_every_layer" => {
+            let count = r.int_field(c, "count")?
+            .EveryLayer(count)
+        },
+        "minecraft:cuboid" => {
+            let xz = r.int_field(c, "xz_size")?
+            let y = r.int_field(c, "y_size")?
+            .Cuboid { xz: xz, y: y, edges: c.bool_or("include_edges", true)?, interior: c.bool_or("include_interior", true)? }
+        },
+        "minecraft:environment_scan" => {
+            let target = r.predicate_field(mut l, c, "target_condition")?
+            let allowed = if c.get_field("allowed_search_condition")? is .Some(check) { r.predicate(mut l, check)? } else {
+                r.predicates.push(.Always)
+                r.predicates.len() - 1
+            }
+            .Scan { up: c.field("direction_of_search")?.as_str()? == "up", target: target, allowed: allowed, steps: whole(c, "max_steps")? }
+        },
+        "minecraft:heightmap" => .Height(heightmap(c)?),
+        "minecraft:height_range" => {
+            let height = r.height(c.field("height")?)?
+            .HeightRange(height)
+        },
+        "minecraft:in_square" => .InSquare,
+        "minecraft:offset" => {
+            let x = r.int_field(c, "x")?
+            let y = r.int_field(c, "y")?
+            let z = r.int_field(c, "z")?
+            .Offset { x: x, y: y, z: z }
+        },
+        "minecraft:randomly_selected" => {
+            let list = r.modifier_list(mut l, c.field("placements")?)?
+            r.lists.push(move list)
+            .Selected(r.lists.len() - 1)
+        },
+        "minecraft:fixed_placement" => {
+            let list: Vec<minecraft.pos.Pos> = []
+            let entries = c.field("positions")?
+            while entries.next_elem()? is .Some(entry) { list.push(vector(entry)?) }
+            r.positions.push(move list)
+            .Fixed(r.positions.len() - 1)
+        },
+        _ => fail unsupported("placement modifier $kind"),
+    }
+    r.modifiers.push(found)
+    r.modifiers.len() - 1
+}
+
+fn Recipes.modifier_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Vec<u64>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<u64> = []
+    let entries = c
+    while entries.next_elem()? is .Some(entry) {
+        let one = r.modifier(mut l, entry)?
+        list.push(one)
+    }
+    list
+}

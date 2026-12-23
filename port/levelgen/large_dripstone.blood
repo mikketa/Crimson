@@ -1,0 +1,137 @@
+// Port of net.minecraft.world.level.levelgen.feature.LargeDripstoneFeature and of the shape functions of SpeleothemUtils.
+namespace minecraft.recipes
+
+const FULL_TURN: f32 = 6.2831855
+
+@derive(Copy)
+struct Cone { root: minecraft.pos.Pos, up: bool, radius: i32, bluntness: f64, scale: f64 }
+
+@derive(Copy)
+struct Wind { active: bool, origin_y: i32, x: f64, z: f64, max: i32 }
+
+fn is_open(l: minecraft.level.Level, state: minecraft.block.State, lava: bool) -> bool {
+    state.is_air() || minecraft.traits.is_water(state) || (lava && minecraft.traits.is_lava(state))
+}
+
+fn find_edge(l: minecraft.level.Level, start: minecraft.pos.Pos, range: i32, step: i32, valid: u64) -> Option<i32> {
+    let p = start
+    for _ in 1..range {
+        if !is_open(l, l.get(p), false) { break }
+        p = p.above(step)
+    }
+    let state = l.get(p)
+    if state == l.traits.dripstone || l.traits.has(valid, state) || minecraft.traits.is_lava(state) { .Some(p.y) } else { .None }
+}
+
+fn dripstone_height(distance: f64, radius: f64, scale: f64, bluntness: f64) -> f64 {
+    let d = if distance < bluntness { bluntness } else { distance }
+    let r = d / radius * 0.384
+    let first = 0.75 * minecraft.mth.power(r, 1.3333333333333333)
+    let second = minecraft.mth.power(r, 0.6666666666666666)
+    let third = 0.3333333333333333 * minecraft.mth.log(r)
+    let height = scale * (first - second - third)
+    (if height > 0.0 { height } else { 0.0 }) / 0.384 * radius
+}
+
+fn Cone.height(c: Cone, distance: f32) -> i32 { dripstone_height(distance.to_f64(), c.radius.to_f64(), c.scale, c.bluntness).to_i32() }
+
+fn limited(v: i32, max: i32) -> i32 { if v < -max { -max } else if v > max { max } else { v } }
+
+fn Wind.move_by(w: Wind, p: minecraft.pos.Pos) -> minecraft.pos.Pos {
+    if !w.active { return p }
+    let dy = (w.origin_y - p.y).to_f64()
+    p.offset(limited(minecraft.mth.floor(w.x * dy), w.max), 0, limited(minecraft.mth.floor(w.z * dy), w.max))
+}
+
+fn embedded(l: minecraft.level.Level, center: minecraft.pos.Pos, radius: i32) -> bool {
+    if is_open(l, l.get(center), true) { return false }
+    let step = 6.0 / radius.to_f32()
+    let angle = 0.0f32
+    while angle < FULL_TURN {
+        let dx = (minecraft.mth.cos(angle.to_f64()) * radius.to_f32()).to_i32()
+        let dz = (minecraft.mth.sin(angle.to_f64()) * radius.to_f32()).to_i32()
+        if is_open(l, l.get(center.offset(dx, 0, dz)), true) { return false }
+        angle = angle + step
+    }
+    true
+}
+
+fn Cone.embed(mut c: Cone, l: minecraft.level.Level, wind: Wind) -> bool {
+    while c.radius > 1 {
+        let root = c.root
+        for _ in 0..std.num.min(c.height(0.0), 10) {
+            if minecraft.traits.is_lava(l.get(root)) { return false }
+            if embedded(l, wind.move_by(root), c.radius) {
+                c.root = root
+                return true
+            }
+            root = root.above(if c.up { -1 } else { 1 })
+        }
+        c.radius = c.radius / 2
+    }
+    false
+}
+
+fn Cone.build(c: Cone, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, wind: Wind, base_stone: u64) {
+    for dx in -c.radius..=c.radius {
+        for dz in -c.radius..=c.radius {
+            let distance = (dx * dx + dz * dz).to_f32().sqrt()
+            if distance > c.radius.to_f32() { continue }
+            let height = c.height(distance)
+            if height <= 0 { continue }
+            if random.next_float().to_f64() < 0.2 {
+                height = (height.to_f32() * minecraft.provider.random_between(mut random, 0.8, 1.0)).to_i32()
+            }
+            let p = c.root.offset(dx, 0, dz)
+            let max_y = if c.up { l.height(.WorldSurfaceWg, p.x, p.z) } else { std.i32.MAX }
+            let left_stone = false
+            for _ in 0..height {
+                if p.y >= max_y { break }
+                let at = wind.move_by(p)
+                let state = l.get(at)
+                if is_open(l, state, true) {
+                    left_stone = true
+                    let _ = l.set(at, l.traits.dripstone)
+                } else if left_stone && l.traits.has(base_stone, state) {
+                    break
+                }
+                p = p.above(if c.up { 1 } else { -1 })
+            }
+        }
+    }
+}
+
+fn Recipes.large_dripstone(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, d: Dripstone, origin: minecraft.pos.Pos,
+) -> bool {
+    if !is_open(l, l.get(origin), false) { return false }
+    let .Some(ceiling) = find_edge(l, origin, d.range, 1, d.replaceable) else { return false }
+    let .Some(floor) = find_edge(l, origin, d.range, -1, d.replaceable) else { return false }
+    let space = ceiling - floor - 1
+    if space < 4 { return false }
+    let limits = r.bounds(d.radius)
+    let fitting = (space.to_f32() * d.max_ratio).to_i32()
+    let widest = if fitting < limits.0 { limits.0 } else { std.num.min(fitting, limits.1) }
+    let radius = random.next_int_between_inclusive(limits.0, widest)
+    let bluntness = d.stalactite.sample(mut random).to_f64()
+    let scale = d.height_scale.sample(mut random).to_f64()
+    let hanging = Cone { root: origin.with_y(ceiling - 1), up: false, radius: radius, bluntness: bluntness, scale: scale }
+    bluntness = d.stalagmite.sample(mut random).to_f64()
+    scale = d.height_scale.sample(mut random).to_f64()
+    let standing = Cone { root: origin.with_y(floor + 1), up: true, radius: radius, bluntness: bluntness, scale: scale }
+    let wind = Wind { active: false, origin_y: 0, x: 0.0, z: 0.0, max: 0 }
+    let blunt = d.min_bluntness.to_f64()
+    if radius >= d.min_radius && hanging.bluntness >= blunt && standing.bluntness >= blunt {
+        let speed = d.wind.sample(mut random)
+        let direction = minecraft.provider.random_between(mut random, 0.0, PI).to_f64()
+        wind = Wind {
+            active: true, origin_y: origin.y, x: (minecraft.mth.cos(direction) * speed).to_f64()
+            z: (minecraft.mth.sin(direction) * speed).to_f64(), max: 16 - radius
+        }
+    }
+    let above = hanging.embed(l, wind)
+    let below = standing.embed(l, wind)
+    if above { hanging.build(mut l, mut random, wind, d.base_stone) }
+    if below { standing.build(mut l, mut random, wind, d.base_stone) }
+    true
+}
