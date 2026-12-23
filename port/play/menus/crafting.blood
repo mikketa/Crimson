@@ -1,0 +1,717 @@
+// Every recipe of the player's game files, in the game's order: port of net.minecraft.world.item.crafting's RecipeManager and of its crafting and
+// cooking recipes. Kinds of recipes that aren't ported are counted in `missing`: brewing, the smithing table and extending a map, which needs its saved data.
+namespace minecraft.crafting
+
+const CRAFTING: str = "minecraft:crafting_"
+
+struct Made { item: Option<u32>, count: i32, patch: minecraft.nbt.Compound }
+
+enum How {
+    Shaped { width: u64, height: u64, cells: Vec<u64>, filled: u64 }
+    Shapeless(Vec<u64>)
+    Changed { input: u64, material: u64, least: u64, most: u64, grows: bool }
+    Dyed { target: u64, dye: u64 }
+    Mended
+    Banner(u64)
+    Shield { banner: u64, target: u64 }
+    Book { source: u64, material: u64, least: i64, most: i64 }
+    Star { shapes: Vec<(str, u64)>, trail: u64, twinkle: u64, fuel: u64, dye: u64 }
+    Fade { target: u64, dye: u64 }
+    Rocket { shell: u64, fuel: u64, star: u64 }
+    Imbued { source: u64, material: u64 }
+    Pot { back: u64, left: u64, right: u64, front: u64 }
+}
+
+pub struct Craft { name: str, how: How, made: Made }
+
+pub struct Cooked { name: str, input: u64, made: Made, experience: f32, time: i32 }
+
+pub struct Grid { width: u64, height: u64, items: Vec<minecraft.item_stack.ItemStack>, left: u64, top: u64, filled: u64 }
+
+pub const SMELTING: u64 = 0
+pub const BLASTING: u64 = 1
+pub const SMOKING: u64 = 2
+pub const CAMPFIRE: u64 = 3
+pub const CUTTING: u64 = 4
+
+pub struct Recipes {
+    crafts: Vec<Craft>
+    cooked: Vec<Vec<Cooked>>
+    takes: Vec<Vec<bool>>
+    known: Map<str, u64>
+    missing: Map<str, i32>
+}
+
+const DYES: [(i32, i32); 16] = [
+    (16383998, 15790320), (16351261, 15435844), (13061821, 12801229), (3847130, 6719955), (16701501, 14602026), (8439583, 4312372),
+    (15961002, 14188952), (4673362, 4408131), (10329495, 11250603), (1481884, 2651799), (8991416, 8073150), (3949738, 2437522),
+    (8606770, 5320730), (6192150, 3887386), (11546150, 11743532), (1908001, 1973019),
+]
+
+fn file_names(folder: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(folder)? {
+        if e.name.ends_with(".json") {
+            out.push("$prefix${e.name[0..e.name.len() - 5]}")
+        } else {
+            file_names("$folder/${e.name}", "$prefix${e.name}/", mut out)?
+        }
+    }
+}
+
+pub fn Recipes.new(root: str, k: minecraft.kinds.Kinds) -> Recipes
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let r = Recipes { crafts: [], cooked: [[], [], [], [], []], takes: [], known: Map.new(), missing: Map.new() }
+    let names: Vec<str> = []
+    file_names("$root/minecraft/recipe", "", mut names)?
+    names.sort_by { a, b => a.cmp(b) }
+    for name in names {
+        let text = std.sys.Fs.read_text("$root/minecraft/recipe/$name.json")?
+        r.add(k, name, std.json.Cursor.new(std.bytes.of_str(text)))?
+    }
+    r
+}
+
+fn to_tag(c: std.json.Cursor) -> minecraft.nbt.Tag fails { std.json.Bad } {
+    match c.kind()? {
+        .Str => minecraft.nbt.Tag.text(c.as_str()?),
+        .Bool => minecraft.nbt.Tag.bool(c.as_bool()?),
+        .Array => {
+            let items: Vec<minecraft.nbt.Tag> = []
+            let list = c
+            while list.next_elem()? is .Some(each) { items.push(to_tag(each)?) }
+            minecraft.nbt.Tag.List(move items)
+        },
+        .Object => {
+            let made = minecraft.nbt.Compound.new()
+            let fields = c
+            while fields.next_field()? is .Some(field) { made.put(field.key_str()?, to_tag(field.value)?) }
+            minecraft.nbt.Tag.Compound(move made)
+        },
+        _ => {
+            let value = c.as_f64()?
+            if value == value.floor() { minecraft.nbt.Tag.Int(value.to_i32()) } else { minecraft.nbt.Tag.Double(value) }
+        },
+    }
+}
+
+fn read_made(k: minecraft.kinds.Kinds, c: std.json.Cursor) -> Made fails { std.json.Bad, std.NotFound } {
+    if c.kind()? == std.json.Kind.Str { return Made { item: .Some(k.find(c.as_str()?) ?? fail std.NotFound {}), count: 1, patch: minecraft.nbt.Compound.new() } }
+    let item: Option<u32> = .None
+    if c.get_field("id")? is .Some(id) { item = .Some(k.find(id.as_str()?) ?? fail std.NotFound {}) }
+    let patch = minecraft.nbt.Compound.new()
+    if c.get_field("components")? is .Some(given) && to_tag(given)? is .Compound(found) { patch = minecraft.item_stack.read_patch(k, found) ?? fail std.NotFound {} }
+    Made { item: item, count: c.i64_or("count", 1)?.to_i32(), patch: move patch }
+}
+
+fn Recipes.taking(mut r: Recipes, k: minecraft.kinds.Kinds, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let names: Vec<str> = []
+    if c.kind()? == std.json.Kind.Str {
+        names.push(c.as_str()?)
+    } else {
+        let list = c
+        while list.next_elem()? is .Some(each) { names.push(each.as_str()?) }
+    }
+    let key = ""
+    for name in names { key = "$key $name" }
+    if r.known.lookup(key) is .Some(found) { return found }
+    let set: Vec<bool> = Vec.filled(k.names.len(), false)
+    for name in names { k.add_named(name, mut set)? }
+    r.takes.push(move set)
+    let _ = r.known.insert(key, r.takes.len() - 1)
+    r.takes.len() - 1
+}
+
+fn Recipes.field(mut r: Recipes, k: minecraft.kinds.Kinds, c: std.json.Cursor, name: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    r.taking(k, c.field(name)?)?
+}
+
+fn Recipes.shaped(mut r: Recipes, k: minecraft.kinds.Kinds, c: std.json.Cursor) -> How
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let lines: Vec<str> = []
+    let pattern = c.field("pattern")?
+    while pattern.next_elem()? is .Some(line) { lines.push(line.as_str()?) }
+    let left = lines[0].len()
+    let right: u64 = 0
+    let top = lines.len()
+    let bottom: u64 = 0
+    for y in 0..lines.len() {
+        for x in 0..lines[y].len() {
+            if lines[y][x..x + 1] == " " { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            top = std.num.min(top, y)
+            bottom = y + 1
+        }
+    }
+    let cells: Vec<u64> = []
+    let filled: u64 = 0
+    let key = c.field("key")?
+    for y in top..bottom {
+        for x in left..right {
+            let symbol = lines[y][x..x + 1].clone()
+            if symbol == " " {
+                cells.push(0)
+            } else {
+                cells.push(r.field(k, key, symbol)? + 1)
+                filled += 1
+            }
+        }
+    }
+    How.Shaped { width: right - left, height: bottom - top, cells: move cells, filled: filled }
+}
+
+fn Recipes.add(mut r: Recipes, k: minecraft.kinds.Kinds, name: str, c: std.json.Cursor)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let kind = c.field("type")?.as_str()?
+    let station: Option<u64> = match kind {
+        "minecraft:smelting" => .Some(SMELTING),
+        "minecraft:blasting" => .Some(BLASTING),
+        "minecraft:smoking" => .Some(SMOKING),
+        "minecraft:campfire_cooking" => .Some(CAMPFIRE),
+        "minecraft:stonecutting" => .Some(CUTTING),
+        _ => .None,
+    }
+    if station is .Some(at) {
+        let made = Cooked {
+            name: name.clone(), input: r.field(k, c, "ingredient")?, made: read_made(k, c.field("result")?)?
+            experience: c.f64_or("experience", 0.0)?.to_f32(), time: c.i64_or("cookingtime", 0)?.to_i32()
+        }
+        r.cooked[at].push(move made)
+        return
+    }
+    let how: How = match if kind.starts_with(CRAFTING) { kind[19..kind.len()] } else { "" } {
+        "shaped" => r.shaped(k, c)?,
+        "shapeless" => {
+            let needs_: Vec<u64> = []
+            let list = c.field("ingredients")?
+            while list.next_elem()? is .Some(each) { needs_.push(r.taking(k, each)?) }
+            How.Shapeless(move needs_)
+        },
+        "transmute" => {
+            let least: i64 = 1
+            let most: i64 = 1
+            if c.get_field("material_count")? is .Some(count) {
+                if count.kind()? == std.json.Kind.Object {
+                    least = count.i64_or("min", 1)?
+                    most = count.i64_or("max", 8)?
+                } else {
+                    least = count.as_i64()?
+                    most = least
+                }
+            }
+            How.Changed {
+                input: r.field(k, c, "input")?, material: r.field(k, c, "material")?, least: least.to_u64(), most: most.to_u64()
+                grows: c.bool_or("add_material_count_to_result", false)?
+            }
+        },
+        "dye" => How.Dyed { target: r.field(k, c, "target")?, dye: r.field(k, c, "dye")? },
+        "special_repairitem" => How.Mended,
+        "special_bannerduplicate" => How.Banner(r.field(k, c, "banner")?),
+        "special_shielddecoration" => How.Shield { banner: r.field(k, c, "banner")?, target: r.field(k, c, "target")? },
+        "special_bookcloning" => {
+            let least: i64 = 0
+            let most: i64 = 1
+            if c.get_field("allowed_generations")? is .Some(range) {
+                least = range.i64_or("min", 0)?
+                most = range.i64_or("max", 2)?
+            }
+            How.Book { source: r.field(k, c, "source")?, material: r.field(k, c, "material")?, least: least, most: most }
+        },
+        "special_firework_star" => {
+            let shapes: Vec<(str, u64)> = []
+            let given = c.field("shapes")?
+            while given.next_field()? is .Some(shape) { shapes.push((shape.key_str()?, r.taking(k, shape.value)?)) }
+            How.Star {
+                shapes: move shapes, trail: r.field(k, c, "trail")?, twinkle: r.field(k, c, "twinkle")?, fuel: r.field(k, c, "fuel")?
+                dye: r.field(k, c, "dye")?
+            }
+        },
+        "special_firework_star_fade" => How.Fade { target: r.field(k, c, "target")?, dye: r.field(k, c, "dye")? },
+        "special_firework_rocket" => How.Rocket { shell: r.field(k, c, "shell")?, fuel: r.field(k, c, "fuel")?, star: r.field(k, c, "star")? },
+        "imbue" => How.Imbued { source: r.field(k, c, "source")?, material: r.field(k, c, "material")? },
+        "decorated_pot" => How.Pot {
+            back: r.field(k, c, "back")?, left: r.field(k, c, "left")?, right: r.field(k, c, "right")?, front: r.field(k, c, "front")?
+        },
+        _ => {
+            let seen = r.missing.lookup(kind) ?? 0
+            let _ = r.missing.insert(kind.clone(), seen + 1)
+            return
+        },
+    }
+    let made = match c.get_field("result")? {
+        .Some(given) => read_made(k, given)?,
+        .None => Made { item: .None, count: 1, patch: minecraft.nbt.Compound.new() },
+    }
+    r.crafts.push(Craft { name: name.clone(), how: move how, made: move made })
+}
+
+pub fn Grid.new(width: u64, height: u64, items: Vec<minecraft.item_stack.ItemStack>) -> Grid {
+    let left = width
+    let right: u64 = 0
+    let top = height
+    let bottom: u64 = 0
+    let filled: u64 = 0
+    for y in 0..height {
+        for x in 0..width {
+            if items[x + y * width].is_empty() { continue }
+            filled += 1
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            top = std.num.min(top, y)
+            bottom = y + 1
+        }
+    }
+    let kept: Vec<minecraft.item_stack.ItemStack> = []
+    if filled == 0 { return Grid { width: 0, height: 0, items: move kept, left: 0, top: 0, filled: 0 } }
+    for y in top..bottom { for x in left..right { kept.push(items[x + y * width].clone()) } }
+    Grid { width: right - left, height: bottom - top, items: move kept, left: left, top: top, filled: filled }
+}
+
+fn Recipes.fits(r: Recipes, takes: u64, s: minecraft.item_stack.ItemStack) -> bool { r.takes[takes][s.kind().to_u64()] }
+
+fn Recipes.fits_shape(r: Recipes, width: u64, height: u64, cells: Vec<u64>, g: Grid, flipped: bool) -> bool {
+    for y in 0..height {
+        for x in 0..width {
+            let cell = cells[(if flipped { width - x - 1 } else { x }) + y * width]
+            let there = g.items[x + y * width]
+            if !(if cell == 0 { there.is_empty() } else { !there.is_empty() && r.fits(cell - 1, there) }) { return false }
+        }
+    }
+    true
+}
+
+fn Recipes.pair(r: Recipes, wanted: Vec<u64>, given: Vec<u32>, i: u64, mut seen: Vec<bool>, mut held: Vec<u64>) -> bool {
+    for j in 0..given.len() {
+        if seen[j] || !r.takes[wanted[i]][given[j].to_u64()] { continue }
+        seen[j] = true
+        if held[j] == 0 || r.pair(wanted, given, held[j] - 1, mut seen, mut held) {
+            held[j] = i + 1
+            return true
+        }
+    }
+    false
+}
+
+fn Recipes.fits_all(r: Recipes, wanted: Vec<u64>, g: Grid) -> bool {
+    let given: Vec<u32> = []
+    for item in g.items { if !item.is_empty() { given.push(item.item) } }
+    let held: Vec<u64> = Vec.filled(given.len(), 0)
+    for i in 0..wanted.len() {
+        let seen: Vec<bool> = Vec.filled(given.len(), false)
+        if !r.pair(wanted, given, i, mut seen, mut held) { return false }
+    }
+    true
+}
+
+fn layers(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+    if s.get(k, "banner_patterns") is .Some(t) && t is .List(items) { items.len() } else { 0 }
+}
+
+fn mendable(k: minecraft.kinds.Kinds, g: Grid) -> Option<(u64, u64)> {
+    if g.filled != 2 { return .None }
+    let first = g.items.len()
+    for i in 0..g.items.len() {
+        if g.items[i].is_empty() { continue }
+        if first == g.items.len() {
+            first = i
+            continue
+        }
+        for each in [first, i] {
+            let s = g.items[each]
+            if s.item != g.items[first].item || s.count != 1 || !s.has(k, "max_damage") || !s.has(k, "damage") { return .None }
+        }
+        return .Some((first, i))
+    }
+    .None
+}
+
+fn Recipes.matches(r: Recipes, k: minecraft.kinds.Kinds, c: Craft, g: Grid) -> bool {
+    match c.how {
+        .Shaped { width, height, cells, filled } => {
+            g.filled == filled && g.width == width && g.height == height && (r.fits_shape(width, height, cells, g, true) || r.fits_shape(width, height, cells, g, false))
+        },
+        .Shapeless(wanted) => g.filled == wanted.len() && r.fits_all(wanted, g),
+        .Changed { input, material, least, most, grows } => {
+            if g.filled < least + 1 || g.filled > most + 1 { return false }
+            let found = g.items.len()
+            let count: u64 = 0
+            for i in 0..g.items.len() {
+                if g.items[i].is_empty() { continue }
+                if r.fits(input, g.items[i]) {
+                    if found < g.items.len() { return false }
+                    found = i
+                } else {
+                    if !r.fits(material, g.items[i]) { return false }
+                    count += 1
+                }
+            }
+            if found == g.items.len() || count < least || count > most { return false }
+            if c.made.count + (if grows { count.to_i32() } else { 0 }) != 1 { return true }
+            let made = c.made.apply(k, g.items[found], 0)
+            !made.is_empty() && !g.items[found].is_alike(made)
+        },
+        .Dyed { target, dye } => {
+            if g.filled < 2 { return false }
+            let targets: u64 = 0
+            let dyes: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(target, item) {
+                    targets += 1
+                } else {
+                    if !r.fits(dye, item) || !item.has(k, "dye") { return false }
+                    dyes += 1
+                }
+            }
+            targets == 1 && dyes > 0
+        },
+        .Mended => mendable(k, g).is_some(),
+        .Banner(banner) => {
+            if g.filled != 2 { return false }
+            let color: i32 = -1
+            let sources: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                let own = k.of(item.item).banner
+                if !r.fits(banner, item) || own < 0 || (color >= 0 && color != own) { return false }
+                color = own
+                let count = layers(k, item)
+                if count > 6 { return false }
+                if count > 0 { sources += 1 }
+            }
+            sources == 1
+        },
+        .Shield { banner, target } => {
+            if g.filled != 2 { return false }
+            let banners: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(banner, item) && k.of(item.item).banner >= 0 {
+                    banners += 1
+                } else if !r.fits(target, item) || layers(k, item) > 0 {
+                    return false
+                }
+            }
+            banners == 1
+        },
+        .Book { source, material, least, most } => {
+            if g.filled < 2 { return false }
+            let sources: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(source, item) {
+                    let content = item.get(k, "written_book_content") ?? return false
+                    let copies = generation(content)
+                    if copies < least || copies > most { return false }
+                    sources += 1
+                } else if !r.fits(material, item) {
+                    return false
+                }
+            }
+            sources == 1
+        },
+        .Star { shapes, trail, twinkle, fuel, dye } => {
+            if g.filled < 2 { return false }
+            let counts: [u64; 4] = [0, 0, 0, 0]
+            let dyes: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(twinkle, item) {
+                    counts[0] += 1
+                } else if r.fits(trail, item) {
+                    counts[1] += 1
+                } else if r.fits(fuel, item) {
+                    counts[2] += 1
+                } else if r.fits(dye, item) && item.has(k, "dye") {
+                    dyes += 1
+                } else if r.shape_of(shapes, item).is_some() {
+                    counts[3] += 1
+                } else {
+                    return false
+                }
+            }
+            for count in counts { if count > 1 { return false } }
+            counts[2] == 1 && dyes > 0
+        },
+        .Fade { target, dye } => {
+            if g.filled < 2 { return false }
+            let targets: u64 = 0
+            let dyes: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(dye, item) && item.has(k, "dye") {
+                    dyes += 1
+                } else if r.fits(target, item) {
+                    targets += 1
+                } else {
+                    return false
+                }
+            }
+            targets == 1 && dyes > 0
+        },
+        .Rocket { shell, fuel, star } => {
+            if g.filled < 2 { return false }
+            let shells: u64 = 0
+            let fuels: u64 = 0
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(shell, item) {
+                    shells += 1
+                } else if r.fits(fuel, item) {
+                    fuels += 1
+                } else if !r.fits(star, item) {
+                    return false
+                }
+            }
+            shells == 1 && fuels >= 1 && fuels <= 3
+        },
+        .Imbued { source, material } => {
+            if g.width != 3 || g.height != 3 || g.filled != 9 { return false }
+            for i in 0..9u64 { if !r.fits(if i == 4 { source } else { material }, g.items[i]) { return false } }
+            true
+        },
+        .Pot { back, left, right, front } => {
+            g.width == 3 && g.height == 3 && g.filled == 4 && r.fits(back, g.items[1]) && r.fits(left, g.items[3]) && r.fits(right, g.items[5])
+                && r.fits(front, g.items[7])
+        },
+    }
+}
+
+fn generation(t: minecraft.nbt.Tag) -> i64 { if t is .Compound(c) { c.whole("generation") ?? 0 } else { 0 } }
+
+fn Recipes.shape_of(r: Recipes, shapes: Vec<(str, u64)>, s: minecraft.item_stack.ItemStack) -> Option<str> {
+    for i in 0..shapes.len() { if r.fits(shapes[i].1, s) { return .Some(shapes[i].0.clone()) } }
+    .None
+}
+
+pub fn Recipes.find(r: Recipes, k: minecraft.kinds.Kinds, g: Grid) -> Option<u64> {
+    if g.filled == 0 { return .None }
+    for i in 0..r.crafts.len() { if r.matches(k, r.crafts[i], g) { return .Some(i) } }
+    .None
+}
+
+fn Made.create(m: Made, k: minecraft.kinds.Kinds) -> minecraft.item_stack.ItemStack {
+    minecraft.item_stack.ItemStack.made(k, m.item ?? 0, m.count, m.patch, minecraft.nbt.Compound.new())
+}
+
+fn Made.apply(m: Made, k: minecraft.kinds.Kinds, from: minecraft.item_stack.ItemStack, extra: i32) -> minecraft.item_stack.ItemStack {
+    minecraft.item_stack.ItemStack.made(k, m.item ?? from.item, m.count + extra, from.patch, m.patch)
+}
+
+fn Recipes.first(r: Recipes, takes: u64, g: Grid) -> u64 {
+    for i in 0..g.items.len() { if !g.items[i].is_empty() && r.fits(takes, g.items[i]) { return i } }
+    g.items.len()
+}
+
+fn mix_dyes(k: minecraft.kinds.Kinds, own: Option<i32>, dyes: Vec<u64>) -> i32 {
+    let sums: [i32; 3] = [0, 0, 0]
+    let strength: i32 = 0
+    let colors: Vec<i32> = []
+    if own is .Some(color) { colors.push(color) }
+    for dye in dyes { colors.push(DYES[dye].0) }
+    for color in colors {
+        let most: i32 = 0
+        for i in 0..3u64 {
+            let part = (color >> (16 - 8 * i.to_i32())) & 255
+            sums[i] += part
+            most = std.num.max(most, part)
+        }
+        strength += most
+    }
+    let count = colors.len().to_i32()
+    let most: i32 = 0
+    for i in 0..3u64 {
+        sums[i] = sums[i] / count
+        most = std.num.max(most, sums[i])
+    }
+    let average = strength.to_f32() / count.to_f32()
+    let mixed: i32 = 0
+    for i in 0..3u64 { mixed = (mixed << 8) | ((sums[i].to_f32() * average / most.to_f32()).to_i32() & 255) }
+    mixed
+}
+
+fn dye_of(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+    if s.get(k, "dye") is .Some(t) && t is .String(name) { k.color(name) ?? 0 } else { 0 }
+}
+
+fn levels(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> minecraft.nbt.Compound {
+    let name = if k.names[s.item.to_u64()] == "enchanted_book" { "stored_enchantments" } else { "enchantments" }
+    if s.get(k, name) is .Some(t) && t is .Compound(c) { c.clone() } else { minecraft.nbt.Compound.new() }
+}
+
+pub fn Recipes.assemble(r: Recipes, k: minecraft.kinds.Kinds, index: u64, g: Grid) -> minecraft.item_stack.ItemStack {
+    let made = r.crafts[index].made
+    match r.crafts[index].how {
+        .Shaped { .. } | .Shapeless(_) => made.create(k),
+        .Changed { input, material, least: _, most: _, grows } => {
+            let count: i32 = 0
+            for item in g.items { if grows && !item.is_empty() && !r.fits(input, item) && r.fits(material, item) { count += 1 } }
+            made.apply(k, g.items[r.first(input, g)], count)
+        },
+        .Dyed { target, dye: _ } => {
+            let from = g.items[r.first(target, g)]
+            let dyes: Vec<u64> = []
+            for item in g.items { if !item.is_empty() && !r.fits(target, item) { dyes.push(dye_of(k, item)) } }
+            let result = made.apply(k, from, 0)
+            if !result.is_empty() { result.set(k, "dyed_color", minecraft.nbt.Tag.Int(mix_dyes(k, from.whole(k, "dyed_color"), dyes))) }
+            result
+        },
+        .Mended => {
+            let (one, two) = mendable(k, g) ?? return minecraft.item_stack.nothing()
+            let a = g.items[one]
+            let b = g.items[two]
+            let wear = std.num.max(a.wear_limit(k), b.wear_limit(k))
+            let left = a.wear_limit(k) - a.wear(k) + b.wear_limit(k) - b.wear(k) + wear * 5 / 100
+            let result = minecraft.item_stack.plain(a.item, 1)
+            result.set(k, "max_damage", minecraft.nbt.Tag.Int(wear))
+            result.set_wear(k, std.num.max(wear - left, 0))
+            let own = levels(k, a)
+            let other = levels(k, b)
+            let kept = minecraft.nbt.Compound.new()
+            for curse in k.curses {
+                let level = std.num.max(own.whole(curse) ?? 0, other.whole(curse) ?? 0)
+                if level > 0 { kept.put(curse, minecraft.nbt.Tag.Int(level.to_i32())) }
+            }
+            if !kept.entries.is_empty() { result.set(k, "enchantments", minecraft.nbt.Tag.Compound(move kept)) }
+            result
+        },
+        .Banner(_) => {
+            for item in g.items { if !item.is_empty() && layers(k, item) > 0 { return made.apply(k, item, 0) } }
+            minecraft.item_stack.nothing()
+        },
+        .Shield { banner, target: _ } => {
+            let at = r.first(banner, g)
+            let other = at
+            for i in 0..g.items.len() { if i != at && !g.items[i].is_empty() { other = i } }
+            let result = made.apply(k, g.items[other], 0)
+            match g.items[at].get(k, "banner_patterns") {
+                .Some(found) => result.set(k, "banner_patterns", found.clone()),
+                .None => result.unset(k, "banner_patterns"),
+            }
+            result.set(k, "base_color", minecraft.nbt.Tag.text(k.families[0].1[k.of(g.items[at].item).banner.to_u64()]))
+            result
+        },
+        .Book { source, material: _, least: _, most: _ } => {
+            let from = g.items[r.first(source, g)]
+            let result = made.apply(k, from, g.filled.to_i32() - 2)
+            if from.get(k, "written_book_content") is .Some(t) && t is .Compound(c) && !result.is_empty() {
+                let copy = c.clone()
+                copy.put("generation", minecraft.nbt.Tag.Int(generation(t).to_i32() + 1))
+                result.set(k, "written_book_content", minecraft.nbt.Tag.Compound(move copy))
+            }
+            result
+        },
+        .Star { shapes, trail, twinkle, fuel: _, dye } => {
+            let shape = "small_ball"
+            let has_trail = false
+            let has_twinkle = false
+            let colors: Vec<i32> = []
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.shape_of(shapes, item) is .Some(found) {
+                    shape = found.clone()
+                } else if r.fits(twinkle, item) {
+                    has_twinkle = true
+                } else if r.fits(trail, item) {
+                    has_trail = true
+                } else if r.fits(dye, item) {
+                    colors.push(DYES[dye_of(k, item)].1)
+                }
+            }
+            let c = minecraft.nbt.Compound.new()
+            c.put("shape", minecraft.nbt.Tag.text(shape))
+            c.put("colors", minecraft.item_stack.colors_tag(colors))
+            if has_trail { c.put("has_trail", minecraft.nbt.Tag.Byte(1)) }
+            if has_twinkle { c.put("has_twinkle", minecraft.nbt.Tag.Byte(1)) }
+            let result = made.create(k)
+            result.set(k, "firework_explosion", minecraft.nbt.Tag.Compound(move c))
+            result
+        },
+        .Fade { target, dye } => {
+            let from = g.items[r.first(target, g)]
+            let colors: Vec<i32> = []
+            for item in g.items { if !item.is_empty() && r.fits(dye, item) { colors.push(DYES[dye_of(k, item)].1) } }
+            let c = minecraft.nbt.Compound.new()
+            c.put("shape", minecraft.nbt.Tag.text("small_ball"))
+            if from.get(k, "firework_explosion") is .Some(t) && t is .Compound(own) { c = own.clone() }
+            c.put("fade_colors", minecraft.item_stack.colors_tag(colors))
+            let result = made.apply(k, from, 0)
+            result.set(k, "firework_explosion", minecraft.nbt.Tag.Compound(move c))
+            result
+        },
+        .Rocket { shell: _, fuel, star } => {
+            let fuels: i32 = 0
+            let stars: Vec<minecraft.nbt.Tag> = []
+            for item in g.items {
+                if item.is_empty() { continue }
+                if r.fits(fuel, item) {
+                    fuels += 1
+                } else if r.fits(star, item) && item.get(k, "firework_explosion") is .Some(t) {
+                    stars.push(t.clone())
+                }
+            }
+            let c = minecraft.nbt.Compound.new()
+            c.put("flight_duration", minecraft.nbt.Tag.Byte(fuels.to_i8()))
+            if !stars.is_empty() { c.put("explosions", minecraft.nbt.Tag.List(move stars)) }
+            let result = minecraft.item_stack.plain(made.item ?? 0, made.count)
+            result.set(k, "fireworks", minecraft.nbt.Tag.Compound(move c))
+            result
+        },
+        .Imbued { .. } => {
+            let result = made.create(k)
+            match g.items[4].get(k, "potion_contents") {
+                .Some(found) => result.set(k, "potion_contents", found.clone()),
+                .None => result.unset(k, "potion_contents"),
+            }
+            result
+        },
+        .Pot { .. } => {
+            let c = minecraft.nbt.Compound.new()
+            for side in [("back", 1u64), ("left", 3), ("right", 5), ("front", 7)] {
+                c.put(side.0, minecraft.item_stack.part(k, g.items[side.1].with_count(1)))
+            }
+            let result = made.create(k)
+            result.set(k, "pot_decorations", minecraft.nbt.Tag.Compound(move c))
+            result
+        },
+    }
+}
+
+pub fn Recipes.leftovers(r: Recipes, k: minecraft.kinds.Kinds, recipe: Option<u64>, g: Grid) -> Vec<minecraft.item_stack.ItemStack> {
+    let index = recipe ?? return g.items.clone()
+    let copies = r.crafts[index].how is .Banner(_)
+    let books = r.crafts[index].how is .Book { .. }
+    let left: Vec<minecraft.item_stack.ItemStack> = Vec.filled(g.items.len(), minecraft.item_stack.nothing())
+    for i in 0..g.items.len() {
+        if g.items[i].is_empty() { continue }
+        let leaves = k.of(g.items[i].item).leaves
+        if leaves != 0 {
+            left[i] = minecraft.item_stack.plain(leaves, 1)
+        } else if copies && layers(k, g.items[i]) > 0 {
+            left[i] = g.items[i].with_count(1)
+        } else if books && g.items[i].has(k, "written_book_content") {
+            left[i] = g.items[i].with_count(1)
+            break
+        }
+    }
+    left
+}
+
+pub fn Recipes.cook(r: Recipes, at: u64, s: minecraft.item_stack.ItemStack) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let list = r.cooked[at].view_of()
+    for i in 0..list.len() { if r.takes[list[i].input][s.item.to_u64()] { return .Some(i) } }
+    .None
+}
