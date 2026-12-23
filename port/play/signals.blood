@@ -230,15 +230,9 @@ fn World.reshape_corners(mut w: World, state: minecraft.block.State, p: minecraf
     }
 }
 
-fn World.is_locked(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State) -> bool {
-    let right = minecraft.neighbors.clockwise(w.facing(state))
-    for side in [right, minecraft.survival.opposite(right)] {
-        let at = p.plus(minecraft.survival.step(side))
-        let other = w.get(at)
-        let family = w.level.terrain.generator.states.kinds[w.level.terrain.generator.states.blocks[w.block_of(other)].kind].family.clone()
-        if (family == "repeater" || family == "comparator") && w.direct_signal(at, side) > 0 { return true }
-    }
-    false
+fn World.locked(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    w.focus(p)
+    minecraft.neighbors.locked(w.level, state, p)
 }
 
 fn World.repeats(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
@@ -248,7 +242,7 @@ fn World.repeats(mut w: World, state: minecraft.block.State, p: minecraft.pos.Po
 }
 
 fn World.check_repeater(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
-    if w.is_locked(p, state) { return }
+    if w.locked(state, p) { return }
     let on = w.on(state, "powered")
     if on == w.repeats(state, p) || w.blocks.runs_now(p, w.block_of(state)) { return }
     let back = minecraft.survival.opposite(w.facing(state))
@@ -259,7 +253,7 @@ fn World.check_repeater(mut w: World, state: minecraft.block.State, p: minecraft
 }
 
 fn World.tick_repeater(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
-    if w.is_locked(p, state) { return }
+    if w.locked(state, p) { return }
     let on = w.on(state, "powered")
     let wanted = w.repeats(state, p)
     if on && !wanted { let _ = w.set(p, w.switched(state, "powered", false), 2) }

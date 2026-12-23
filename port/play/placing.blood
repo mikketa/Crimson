@@ -250,7 +250,7 @@ fn World.shape_for(mut w: World, state: minecraft.block.State, family: str, s: S
         "shelf" => .Some(w.switched(w.toward(state, back), "powered", w.has_signal(p))),
         "repeater" => {
             let turned = w.toward(state, back)
-            .Some(w.switched(turned, "locked", w.is_locked(p, turned)))
+            .Some(w.switched(turned, "locked", w.locked(turned, p)))
         },
         "decorated_pot" | "calibrated_sculk_sensor" => .Some(w.toward(state, ahead)),
         "campfire" | "soul_campfire" => {

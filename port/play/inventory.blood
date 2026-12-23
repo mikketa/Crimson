@@ -61,7 +61,7 @@ pub fn Inventory.add(mut v: Inventory, items: minecraft.items.Items, stack: mine
         v.put(slot, minecraft.items.Stack { count: had + moved, ..left })
         left = minecraft.items.Stack { count: left.count - moved, ..left }
     }
-    if left.count <= 0 || (creative && left.count == stack.count) { minecraft.items.NONE } else { left }
+    if left.count <= 0 || creative { minecraft.items.NONE } else { left }
 }
 
 fn Inventory.suitable(v: Inventory) -> u64 {

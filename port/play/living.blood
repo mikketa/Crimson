@@ -209,9 +209,6 @@ fn World.wet_tick(mut w: World, p: minecraft.pos.Pos) { w.ask_fluid(p, .Water, 5
 fn World.updated(
     mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
 ) -> minecraft.block.State {
-    if w.act(state) is .Repeater && side != .Down && side != .Up && minecraft.neighbors.on_x(side) != minecraft.neighbors.on_x(w.facing(state)) {
-        return w.switched(state, "locked", w.is_locked(p, state))
-    }
     if w.act(state) is .Note && (side == .Down || side == .Up) { return w.tuned(state, p) }
     w.focus(p)
     w.see(state, p)

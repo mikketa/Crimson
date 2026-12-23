@@ -1,6 +1,6 @@
 // What a right click on a block does before anything is placed: port of useItemOn and useWithoutItem of each block.
 // A block whose use isn't ported (menus, beds, signs, food, records, compost, drying racks) still takes the click, so nothing is placed
-// against it by mistake, and its name goes to `gaps`.
+// against it by mistake, except a composter, which can't tell what it would take. Its name goes to `gaps`.
 namespace minecraft.living
 
 @derive(Copy, Eq)
@@ -157,7 +157,7 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         _ => (),
     }
     match name {
-        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" => w.gap(state),
+        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" | "moving_piston" => w.gap(state),
         "test_instance_block" => if c.gaze.operator { w.gap(state) } else { .Passed },
         "sweet_berry_bush" => if w.number(state, "age") > 1 { w.gap(state) } else { .Passed },
         "pumpkin" => if held == "shears" { w.gap(state) } else { .Passed },

@@ -1,5 +1,6 @@
 // Breaking a block: how fast, when it gives way and what follows, for the client that holds the button and the server that decides.
 // Port of Player.getDestroySpeed, MultiPlayerGameMode and ServerPlayerGameMode, which share this one world, so the client guesses nothing.
+// As in the game, a block that the server finishes late counts from the tick number when it was started, not from the ticks since then.
 // Effects, attributes and enchantments don't exist here: only the tool, the block, water at the eyes and the ground count.
 namespace minecraft.mining
 
@@ -172,12 +173,11 @@ pub fn Mining.serve_tick(mut d: Mining, mut w: minecraft.living.World, m: Miner)
         if state.is_air() {
             d.last_sent = -1
             d.server_busy = false
-        } else { let _ = d.advance(w, m, state, d.started) }
+        } else { let _ = d.advance(w, m, state, d.ticks_served - d.started) }
     }
 }
 
-fn Mining.advance(mut d: Mining, w: minecraft.living.World, m: Miner, state: minecraft.block.State, since: i32) -> f32 {
-    let spent = d.ticks_served - since
+fn Mining.advance(mut d: Mining, w: minecraft.living.World, m: Miner, state: minecraft.block.State, spent: i32) -> f32 {
     let progress = speed(w, m, state) * (spent + 1).to_f32()
     d.last_sent = (progress * 10.0).to_i32()
     progress

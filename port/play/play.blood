@@ -10,6 +10,7 @@
 namespace minecraft.play
 
 const USE_PAUSE: i32 = 4
+const MISS_PAUSE: i32 = 10
 
 pub struct Play {
     world: minecraft.living.World
@@ -18,6 +19,9 @@ pub struct Play {
     creative: bool
     operator: bool
     use_pause: i32 = 0
+    miss_pause: i32 = 0
+    struck: bool = false
+    aim: Option<Option<minecraft.phys.Hit>> = .None
 }
 
 pub fn Play.new(move world: minecraft.living.World, creative: bool) -> Play {
@@ -52,17 +56,29 @@ pub fn Play.target(g: Play, player: minecraft.player.Player) -> Option<minecraft
     if hit.missed { .None } else { .Some(hit) }
 }
 
+fn Play.aimed(mut g: Play, player: minecraft.player.Player) -> Option<minecraft.phys.Hit> {
+    if g.aim is .Some(known) { return known }
+    let found = g.target(player)
+    g.aim = .Some(found)
+    found
+}
+
 pub fn Play.crack(g: Play) -> Option<(minecraft.pos.Pos, i32)> {
     if g.mining.busy && g.mining.stage() >= 0 { .Some((g.mining.at, std.num.min(g.mining.stage(), 9))) } else { .None }
 }
 
 pub fn Play.attack(mut g: Play, player: minecraft.player.Player) {
-    let hit = g.target(player) ?? return
-    let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
-    if g.world.get(p).is_air() { return }
+    if g.miss_pause > 0 { return }
+    let hit = g.aimed(player)
+    let p = if hit is .Some(at) { minecraft.pos.at(at.pos.x, at.pos.y, at.pos.z) } else { minecraft.pos.ZERO }
+    if hit is .None || g.world.get(p).is_air() {
+        if !g.creative { g.miss_pause = MISS_PAUSE }
+        return
+    }
     let miner = g.miner(player)
     g.mining.start(mut g.world, miner, p)
     g.wear(miner)
+    g.struck = g.struck || g.world.get(p).is_air()
 }
 
 fn Play.wear(mut g: Play, miner: minecraft.mining.Miner) {
@@ -73,7 +89,9 @@ fn Play.wear(mut g: Play, miner: minecraft.mining.Miner) {
 }
 
 fn Play.dig(mut g: Play, player: minecraft.player.Player, held: bool) {
-    let hit = g.target(player)
+    if !held { g.miss_pause = 0 }
+    if g.miss_pause > 0 { return }
+    let hit = g.aimed(player)
     if !held || hit is .None {
         g.mining.stop()
         return
@@ -109,7 +127,7 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
     let name = g.world.items.name(stack.item)
     if name == "lily_pad" || name == "frogspawn" { return .Passed }
     if g.world.items.is_tool(stack) {
-        g.world.lack(name)
+        if !name.ends_with("_sword") && name != "mace" && name != "trident" { g.world.lack(name) }
         return .Passed
     }
     if g.world.items.block(stack.item).is_none() { return .Passed }
@@ -121,6 +139,10 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
 fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
     let stack = g.inventory.get(slot)
     let name = g.world.items.name(stack.item)
+    if name == "trident" {
+        g.world.lack(name)
+        return true
+    }
     if stack.is_empty() || (name != "lily_pad" && name != "frogspawn") { return false }
     let hit = g.sight(player, .Sources)
     let above = minecraft.phys.Hit { pos: hit.pos.offset(0, 1, 0), ..hit }
@@ -133,7 +155,7 @@ pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
     if g.mining.busy { return }
     g.use_pause = USE_PAUSE
     for slot in [g.inventory.selected, minecraft.inventory.OFFHAND] {
-        if g.target(player) is .Some(hit) {
+        if g.aimed(player) is .Some(hit) {
             let used = g.use_on(player, hit, slot)
             if used != .Passed { return }
         }
@@ -151,9 +173,12 @@ pub fn Play.pick_block(mut g: Play, player: minecraft.player.Player) {
 }
 
 pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, using: bool) {
-    if g.use_pause > 0 { g.use_pause -= 1 }
     if using && g.use_pause == 0 { g.use_once(player) }
-    g.dig(player, attacking)
+    g.dig(player, attacking && !g.struck)
+    g.struck = false
+    g.aim = .None
+    if g.use_pause > 0 { g.use_pause -= 1 }
+    if g.miss_pause > 0 { g.miss_pause -= 1 }
     g.world.tick()
     let miner = g.miner(player)
     g.mining.serve_tick(mut g.world, miner)
