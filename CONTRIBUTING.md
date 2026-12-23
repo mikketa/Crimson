@@ -63,7 +63,7 @@ Run it after a change to world generation, light or saves. It takes about 20 min
 
 ## Walking in the world
 
-The [`window`](window/main.blood) package opens a window with SDL3. It is apart from `port`, whose tests and comparisons work without SDL3. You need SDL3, a graphics card with Vulkan, and `glslc` to compile the shaders. From the root of the repository, with `assets/minecraft` and `data/minecraft` extracted from your `26.3.jar`:
+The [`window`](window/main.blood) package opens a window with SDL3. It is apart from `port`, whose tests and comparisons work without SDL3. You need SDL3, a graphics card with Vulkan, and `glslc` to compile the shaders. From the root of the repository, with `assets/minecraft` and the whole of `data/minecraft`, loot tables, predicates and tags included, extracted from your `26.3.jar`:
 
 ```sh
 ./window/tools/build.sh build
@@ -72,12 +72,26 @@ The [`window`](window/main.blood) package opens a window with SDL3. It is apart 
 
 Chunks appear with their trees, plants, ores and structures. They are never made twice: going away and coming back shows the same world. `--bare` keeps only the terrain.
 
+The left button breaks blocks, the right one places and uses them, the middle one takes the block in sight in hand. What you change stays when you come back, but nothing is saved to disk yet. `--items stone=64,iron_pickaxe,torch=16` fills the hotbar and `--creative` builds without using anything up. Items that break off go straight to the inventory, since dropped items aren't ported.
+
 The keys are the game's defaults: `W` `A` `S` `D`, `Space`, left `Shift`, left `Ctrl`, `1` to `9` and the wheel for the hotbar, `F3` for details and `F11` for full screen. `Escape` frees the mouse. Run `./build/crimson-window` alone to see every option, such as `--dimension`, `--chunks`, `--time` or `--fly`.
 
 To draw one picture without opening a window:
 
 ```sh
 ./build/crimson-window offline path/to/assets path/to/data build/shaders --seed 42 --chunks 6 --shot view.bmp
+```
+
+`--do` plays before the picture, through the same mouse and keyboard events as the window. The first click only takes the mouse:
+
+```sh
+./build/crimson-window offline path/to/assets path/to/data build/shaders --items stone=5 --do "look 30,60; click left; click right; wait 5; tell" --shot view.bmp
+```
+
+To check that a changed world is drawn whole and comes back the same after a long trip:
+
+```sh
+./window/tools/check_play.sh build path/to/assets path/to/data
 ```
 
 To check that our shaders give the same pixels as the client's own:
@@ -131,19 +145,22 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/reopened`](port/world/reopened.blood) | Finishing the missing and unfinished chunks of a saved world, whatever their status | Flat worlds, worlds with their own biomes or terrain settings, chunks from older versions |
 | [`world/waking`](port/world/waking.blood) | What a saved chunk does when it starts to live, in order, and doing it in [`play/living`](port/world/arrival.blood) | What block entities and entities do then |
 | [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks as a server has them before their first tick: decoration, light, ticks, entities, structures, animals, and a border that the game continues | What the first tick changes |
-| [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
+| [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Resource packs |
 | [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps and animations, PNG reader | Other atlases |
 | [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Other blend radii than the default |
 | [`render/props`](port/render/props.blood) | Closed chests and still bells | Moving lids and bells, other block entities |
+| [`render/marks`](port/render/marks.blood) | Lines around the block in sight, cracks of a block being broken | High contrast lines |
+| [`render/mobs`](port/render/mobs.blood) | Animals and structure mobs as they appear, with their variants, babies, layers, shadows and light | Movement, name tags, glints |
+| [`render/item_models`](port/render/item_models.blood) | Items in hands, frames and the hotbar | Glints, chests, shields, heads and banners as items |
 | [`client/animation`](port/client/animation.blood) | Clocks of the animated textures | |
 | [`client/camera`](port/client/camera.blood) | First-person camera, field of view, projection, view bobbing, mouse, tick timer | Third person, nausea, spyglass, hurt tilt |
 | [`client/environment`](port/client/environment.blood) | Environment attributes of dimensions, biomes and timelines that the picture needs | Weather, other attributes |
 | [`client/fog`](port/client/fog.blood) | Fog color and distances, light colors | Weather, night vision, blindness, darkness |
 | [`client/sky`](port/client/sky.blood) | Sky, sunrise, sun, moon, stars, End sky | End flashes |
 | [`client/clouds`](port/client/clouds.blood) | Fancy clouds: place, color, visible faces | Flat clouds |
-| [`client/hud`](port/client/hud.blood) | Place of the crosshair and the empty hotbar, wheel | Items, hearts, experience, attack indicator, 3D crosshair of `F3` |
+| [`client/hud`](port/client/hud.blood) | Place of the crosshair and the hotbar, wheel, line of worn items | Hearts, experience, attack indicator, 3D crosshair of `F3` |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
-| [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests and bells, crosshair and hotbar, offline mode for developers | Account, menus, sounds, entities, other block entities |
+| [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, crosshair and hotbar, offline mode for developers | Account, menus, sounds, saves, the hand, particles, moving entities, other block entities |
 
 ## Blocks that don't react yet
 
