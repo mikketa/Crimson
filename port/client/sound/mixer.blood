@@ -236,7 +236,10 @@ fn Mixer.open(mut m: Mixer, mut e: minecraft.sound_engine.Engine) needs { std.sy
             continue
         }
         let path = e.library.path(e.channels[i].name) ?? ""
-        try { m.voices.push(m.voice(e.channels[i], path)?) } catch { _ => e.channels[i].state = .Stopped }
+        try { m.voices.push(m.voice(e.channels[i], path)?) } catch {
+            std.sys.IoError { .. } => e.channels[i].state = .Stopped,
+            std.Malformed { .. } => e.channels[i].state = .Stopped,
+        }
     }
 }
 
