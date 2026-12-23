@@ -1,15 +1,21 @@
 // The screens of the game driven by the same mouse, keys and time as tools/PagesOracle.java, in the same order.
 namespace minecraft.pages_parity
 
-const LEADS: [str; 6] = ["options.sounds", "options.video", "options.controls", "options.language", "options.mouse_settings", "controls.keybinds"]
+const LEADS: [str; 9] = [
+    "options.sounds", "options.video", "options.controls", "options.language", "options.mouse_settings", "controls.keybinds", "menu.singleplayer", "menu.options"
+    "selectWorld.create"
+]
+const NAMES: [str; 8] = ["Nouveau monde", "Été à la ferme", "", "New World", "Une très longue partie commencée il y a des années avec toute la famille", "test (2)", "中文世界", "AUX"]
+const VERSIONS: [str; 4] = ["26.3", "", "1.21.4", "27.1 Snapshot 3"]
+const FOLDERS: [str; 9] = ["Nouveau monde", "Nouveau monde (1)", "New World", "test", "test (2)", "_AUX_", "World", "é", "Un dossier au nom bien trop long pour tenir sur la ligne"]
 const KEYS: [(i32, i32); 19] = [
     (43, 9), (40, 13), (44, 32), (79, 1073741903), (80, 1073741904), (81, 1073741905), (82, 1073741906), (42, 8), (76, 127), (74, 1073741898), (77, 1073741901),
     (75, 1073741899), (78, 1073741902), (4, 97), (6, 99), (25, 118), (27, 120), (26, 119), (41, 27)
 ]
 const CHARS: [u32; 13] = [101, 233, 201, 102, 114, 97, 110, 115, 112, 105, 108, 32, 0x4E2D]
-const COUNT: i64 = 300
+const COUNT: i64 = 450
 
-fn start(mut r: minecraft.random.RandomSource, languages: [minecraft.language.Info], code: str) -> minecraft.screens.Gui {
+fn start(mut r: minecraft.random.RandomSource, look: minecraft.canvas.Look, languages: [minecraft.language.Info], code: str, splashes: [str]) -> minecraft.screens.Gui {
     let now = 1000 + r.next_int_bounded(100000)
     let in_world = minecraft.gui_parity.chance(mut r, 40)
     let g = minecraft.screens.Gui.new(400, 300, languages.to_vec(), code)
@@ -20,9 +26,14 @@ fn start(mut r: minecraft.random.RandomSource, languages: [minecraft.language.In
     g.settings.all = g.all
     for s in LEADS { if minecraft.gui_parity.chance(mut r, 70) { g.able.push(s.clone()) } }
     for i in 0..minecraft.settings.COUNT { if minecraft.gui_parity.chance(mut r, 70) { g.settings.able.push(i) } }
+    g.notice = false
+    g.death = minecraft.screens.Death { hardcore: minecraft.gui_parity.chance(mut r, 50), score: r.next_int_bounded(5000) }
+    if minecraft.gui_parity.chance(mut r, 70) { g.death.cause = .Some(minecraft.text.Text.of("Alex a été tué par un Zombie")) }
+    for f in FOLDERS { g.folders.push(f.clone()) }
+    if !splashes.is_empty() { g.splash = .Some(minecraft.text.Text.of(splashes[r.next_int_bounded(splashes.len().to_i32()).to_u64()], minecraft.text.Style { color: 0xFFFF00 })) }
     let w = 400 + r.next_int_bounded(2200)
     let h = 300 + r.next_int_bounded(1400)
-    g.resize(w, h)
+    g.resize(w, h, look)
     g
 }
 
@@ -38,6 +49,76 @@ fn page(kind: i32) -> minecraft.screens.Page {
     }
 }
 
+fn first(mut g: minecraft.screens.Gui, kind: i32, look: minecraft.canvas.Look) {
+    match kind {
+        8 | 9 => g.start(look),
+        10 | 11 => g.open(.Worlds, look),
+        12 | 13 => g.begin(look),
+        14 => { if g.in_world { g.open(.Pause, look) } else { g.open(.Title, look) } },
+        15 => { if g.in_world { g.die(g.death.clone(), look) } else { g.open(.Title, look) } },
+        16 => g.loading(look),
+        17 => g.tell(look.words.text("menu.savingLevel"), look),
+        _ => g.open(page(kind), look),
+    }
+}
+
+fn worlds(mut r: minecraft.random.RandomSource, french: bool) -> Vec<minecraft.screens.World> {
+    let out: Vec<minecraft.screens.World> = []
+    for i in 0..r.next_int_bounded(8) {
+        let id = "${FOLDERS[r.next_int_bounded(9).to_u64()]} $i"
+        let played: Option<str> = .None
+        if minecraft.gui_parity.chance(mut r, 80) { played = .Some(minecraft.screens.date(r.next_int_bounded(2000000000).to_i64() * 1000 + r.next_int_bounded(1000).to_i64(), 120, french)) }
+        let mode = r.next_int_bounded(4).to_u64()
+        let name = NAMES[r.next_int_bounded(8).to_u64()].clone()
+        let hardcore = minecraft.gui_parity.chance(mut r, 20)
+        let commands = minecraft.gui_parity.chance(mut r, 40)
+        let experimental = minecraft.gui_parity.chance(mut r, 20)
+        let version = VERSIONS[r.next_int_bounded(4).to_u64()].clone()
+        let state: minecraft.screens.State = match r.next_int_bounded(14) {
+            1 => .Locked,
+            2 => .Convert,
+            3 => .Foreign,
+            4 => .Newer,
+            5 => .Older,
+            6 => .Broken,
+            _ => .Ready,
+        }
+        if state == .Broken { name = "" }
+        out.push(minecraft.screens.World { id: id, name: name, played: played, mode: mode, hardcore: hardcore, commands: commands, experimental: experimental, version: version, state: state })
+    }
+    out
+}
+
+fn load(mut g: minecraft.screens.Gui, mut r: minecraft.random.RandomSource, look: minecraft.canvas.Look) {
+    let top = g.views[g.views.len() - 1].page
+    if top == .Message {
+        g.left(look)
+        return
+    }
+    if top != .Loading { return }
+    g.load.started = minecraft.gui_parity.chance(mut r, 80)
+    g.load.progress = r.next_int_bounded(101).to_f32() / 100.0
+    g.load.ready = minecraft.gui_parity.chance(mut r, 20)
+    g.load.radius = .None
+    g.load.cells = []
+    if !minecraft.gui_parity.chance(mut r, 80) { return }
+    let radius = r.next_int_bounded(6)
+    g.load.radius = .Some(radius)
+    for _ in 0..(radius * 2 + 1) * (radius * 2 + 1) { g.load.cells.push(r.next_int_bounded(11).to_u8()) }
+}
+
+fn told(q: minecraft.screens.Request) -> str {
+    match q {
+        .Play { world } => "play $world",
+        .Delete { world } => "delete $world",
+        .Create { making } => "create ${minecraft.text.decode(making.name)}|${minecraft.text.decode(making.folder)}|${making.mode}|${making.level()}|${making.allows()}|${minecraft.screens.KINDS[making.kind]}|${minecraft.text.decode(making.seed)}|${making.structures}|${making.gifted()}",
+        .Respawn => "respawn",
+        .Leave => "leave",
+        .Quit => "quit",
+        _ => "",
+    }
+}
+
 fn stuck(g: minecraft.screens.Gui, code: i32) -> bool {
     let v: view minecraft.screens.View = g.views[g.views.len() - 1]
     if code < 1073741903 || code > 1073741906 || v.picked is .Some(_) { return false }
@@ -48,24 +129,40 @@ fn stuck(g: minecraft.screens.Gui, code: i32) -> bool {
 
 fn quarter(mut r: minecraft.random.RandomSource, bound: i32) -> f64 { r.next_int_bounded(bound).to_f64() / 4.0 }
 
-fn walk(mut b: std.bytes.Bytes, seed: i64, look: minecraft.canvas.Look, languages: [minecraft.language.Info], code: str) {
+fn walk(mut b: std.bytes.Bytes, seed: i64, look: minecraft.canvas.Look, languages: [minecraft.language.Info], code: str, splashes: [str]) {
     let r = minecraft.parity.source(false, seed)
-    let g = start(mut r, languages, code)
+    let g = start(mut r, look, languages, code, splashes)
     let x = 0.0
     let y = 0.0
     let held: i32 = -1
     let clicks: i32 = 0
+    let asked = false
+    let said: u64 = 0
     for _ in 0..60u64 {
-        if g.views.is_empty() { g.open(page(r.next_int_bounded(10)), look) }
+        if g.views.is_empty() { first(mut g, if seed % 5 == 0 { 10 } else { r.next_int_bounded(20) }, look) }
+        for i in 0..g.requests.len() {
+            if g.requests[i] is .List {
+                asked = true
+                g.requests[i] = .Save
+            }
+        }
         g.now += r.next_int_bounded(150).to_i64()
-        let kind = r.next_int_bounded(20)
+        let kind: i32 = if seed % 5 != 0 { r.next_int_bounded(25) } else if minecraft.gui_parity.chance(mut r, 20) { 21 } else { r.next_int_bounded(8) }
         let oy = y
         if kind < 8 {
             x = if minecraft.gui_parity.chance(mut r, 70) { (g.width / 2 - 160).to_f64() + quarter(mut r, 1280) } else { quarter(mut r, g.width * 4) }
             y = quarter(mut r, g.height * 4)
+            if minecraft.gui_parity.chance(mut r, 50) {
+                let s: view minecraft.widget.Screen = g.views[g.views.len() - 1].screen
+                if !s.nodes[0].children.is_empty() {
+                    let a = s.rect(s.nodes[0].children[r.next_int_bounded(s.nodes[0].children.len().to_i32()).to_u64()])
+                    x = (a.x + a.w / 2).to_f64()
+                    y = (a.y + a.h / 2).to_f64()
+                }
+            }
         }
         if kind < 6 {
-            let button: i32 = if minecraft.gui_parity.chance(mut r, 90) { 0 } else { 1 + r.next_int_bounded(3) }
+            let button: i32 = if minecraft.gui_parity.chance(mut r, 90) { 1 } else { r.next_int_bounded(4) }
             let e = minecraft.widget.Click { x: x, y: y, button: button, mods: if minecraft.gui_parity.chance(mut r, 15) { 1 } else { 0 } }
             let _ = g.click(e, minecraft.gui_parity.chance(mut r, 20), look)
             held = button
@@ -95,19 +192,32 @@ fn walk(mut b: std.bytes.Bytes, seed: i64, look: minecraft.canvas.Look, language
             if minecraft.gui_parity.chance(mut r, 40) {
                 let w = 400 + r.next_int_bounded(2200)
                 let h = 300 + r.next_int_bounded(1400)
-                g.resize(w, h)
+                g.resize(w, h, look)
             }
-        } else {
+        } else if kind == 19 {
             g.now += 700
+        } else if kind < 22 {
+            if asked {
+                g.set_worlds(worlds(mut r, code == "fr_fr"), g.folders.clone())
+                asked = false
+            }
+        } else if kind == 22 {
+            for _ in 0..20u64 { g.tick(look) }
+        } else { load(mut g, mut r, look) }
+        for q in g.requests {
+            if q is .Click { clicks += 1 }
+            if q is .List { asked = true }
+            let word = told(q)
+            if !word.is_empty() { said = minecraft.gui_parity.mix_str(said, word) }
         }
-        for q in g.requests { if q is .Click { clicks += 1 } }
         g.requests = []
-        let h = minecraft.gui_parity.mix_str(minecraft.gui_parity.mix(0, clicks), g.language)
+        let h = minecraft.gui_parity.mix_str(minecraft.gui_parity.mix(said, clicks), g.language)
         if !g.views.is_empty() { h = minecraft.screens_parity.mix_canvas(h, g.draw(x.to_i32(), y.to_i32(), look)) }
+        if !g.views.is_empty() && g.views[g.views.len() - 1].page == .Create { h = minecraft.gui_parity.mix_str(h, told(.Create { making: g.making.clone() })) }
         minecraft.parity.line(mut b, "page", h)
     }
 }
 
-pub fn dump(mut b: std.bytes.Bytes, seed: i64, look: minecraft.canvas.Look, languages: [minecraft.language.Info], code: str) {
-    for i in 0..COUNT { walk(mut b, seed * 1000 + i, look, languages, code) }
+pub fn dump(mut b: std.bytes.Bytes, seed: i64, look: minecraft.canvas.Look, languages: [minecraft.language.Info], code: str, splashes: [str]) {
+    for i in 0..COUNT { walk(mut b, seed * 1000 + i, look, languages, code, splashes) }
 }

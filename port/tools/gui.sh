@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compares the fonts, the languages, the widgets and the screens with those of the client, without opening a window.
 # Called by parity.sh. Arguments: its working folder, with `crimson` and the compiled oracles, the class path, then the client jar.
+# The oracle changes the format of the dates with the language: the code that reads it must stay interpreted.
 # Other languages and the Unicode font are not in the jar: they come from the `assets` folder of the launcher, next to `versions`.
 set -euo pipefail
 out="$1"
@@ -13,7 +14,8 @@ mkdir -p "$out/gui"
     assets/minecraft/textures/gui assets/minecraft/textures/mob_effect)
 "$out/crimson" parity-gui "$out/gui/assets" "$index" > "$out/gui/blood.txt" &
 blood=$!
-(cd "$out/gui" && "$MC_JAVA/bin/java" -XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=2 -cp "$out:$cp" GuiOracle "$jar" "$index" java.txt > java.log 2>&1) \
+(cd "$out/gui" && "$MC_JAVA/bin/java" -XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=2 -XX:CompileCommand=quiet \
+    '-XX:CompileCommand=exclude,net/minecraft/client/gui/screens/worldselection/WorldSelectionList$WorldListEntry.<init>' -cp "$out:$cp" GuiOracle "$jar" "$index" java.txt > java.log 2>&1) \
     || { grep -v WARN "$out/gui/java.log" | tail -30; exit 1; }
 wait "$blood"
 if ! cmp -s "$out/gui/java.txt" "$out/gui/blood.txt"; then

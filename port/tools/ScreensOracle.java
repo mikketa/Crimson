@@ -130,20 +130,25 @@ public class ScreensOracle {
         Collections.sort(sprites);
     }
 
-    static void cursors() throws Exception {
+    static void replace(Class<?> type, String name, Object value) throws Exception {
         Field unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
         unsafe.setAccessible(true);
         Object u = unsafe.get(null);
+        Field f = type.getDeclaredField(name);
+        f.setAccessible(true);
+        f.get(null);
+        Object base = u.getClass().getMethod("staticFieldBase", Field.class).invoke(u, f);
+        long at = (Long) u.getClass().getMethod("staticFieldOffset", Field.class).invoke(u, f);
+        u.getClass().getMethod("putObject", Object.class, long.class, Object.class).invoke(u, base, at, value);
+    }
+
+    static void cursors() throws Exception {
         Constructor<CursorType> maker = CursorType.class.getDeclaredConstructor(String.class, long.class);
         maker.setAccessible(true);
         for (String name : new String[]{"IBEAM", "POINTING_HAND", "NOT_ALLOWED", "RESIZE_NS", "RESIZE_EW"}) {
             CursorType made = maker.newInstance(name, 1L);
             CURSORS.add(made);
-            Field f = CursorTypes.class.getField(name);
-            f.get(null);
-            Object base = u.getClass().getMethod("staticFieldBase", Field.class).invoke(u, f);
-            long at = (Long) u.getClass().getMethod("staticFieldOffset", Field.class).invoke(u, f);
-            u.getClass().getMethod("putObject", Object.class, long.class, Object.class).invoke(u, base, at, made);
+            replace(CursorTypes.class, name, made);
         }
     }
 
