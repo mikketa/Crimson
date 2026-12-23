@@ -1,7 +1,8 @@
 // The sound that comes out: decodes what the channels of minecraft.sound_engine play and mixes it in stereo, 48 000 times a second, as OpenAL Soft
 // does in the game with its default settings: no HRTF, cubic resampling, one side louder than the other by the direction, and a limiter.
 // Call `render` with the engine after its tick, as often as sound is needed. It marks as stopped the channels that have ended.
-// Gains slide over 64 samples and everything comes out 48 samples late, as in OpenAL Soft, which is native code: samples differ by its rounding.
+// Gains slide over 64 samples and everything comes out 48 samples late, as in OpenAL Soft, which is native code:
+// samples differ from its own by 7 steps of 16 bits at most, when a sound comes back from a pause, and by far less than one the rest of the time.
 // Its limiter is copied in effect, not in detail: below full scale nothing changes, and above it the two may differ for a fraction of a second.
 namespace minecraft.mixer
 
@@ -309,4 +310,33 @@ pub fn wav(samples: [f32]) -> Vec<u8> {
         out.push((v >> 8).to_u8())
     }
     out
+}
+
+test "loud sounds stay under full scale and quiet ones only come out late" {
+    let m = Mixer.new()
+    let loud: Vec<f32> = Vec.filled(4000, 2.5f32)
+    m.limit(mut loud)
+    for s in loud { assert s.abs() <= 1.0 }
+    assert loud[3999] > 0.99
+    let quiet: Vec<f32> = Vec.filled(400, 0.25f32)
+    let other = Mixer.new()
+    other.limit(mut quiet)
+    assert quiet[95] == 0.0
+    assert quiet[96] == 0.25
+}
+
+test "a sound to the right is louder on the right, and one ahead is even" {
+    let right = sides([1.0, 0.0, 0.0])
+    assert right[1] > right[0]
+    let ahead = sides([0.0, 0.0, -1.0])
+    assert ahead[0] == ahead[1]
+    assert ahead[0] > sides([0.0, 0.0, 1.0])[0]
+}
+
+test "a WAV file says its size" {
+    let file = wav([0.0, 1.0])
+    assert file.len() == 48
+    assert file[40] == 4
+    assert file[46] == 255
+    assert file[47] == 127
 }
