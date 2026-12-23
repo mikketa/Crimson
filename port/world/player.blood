@@ -299,19 +299,24 @@ fn heights(shapes: minecraft.shapes.Shapes, near: Vec<minecraft.shapes.Placed>, 
 }
 
 fn Player.stopped<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, wanted: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
-    let box = p.box()
+    climb(level, rules.shapes, p.viewer(), p.box(), p.on_ground, wanted)
+}
+
+pub fn climb<L: minecraft.collision.Level>(
+    level: L, shapes: minecraft.shapes.Shapes, viewer: minecraft.shapes.Viewer, box: minecraft.phys.Aabb, on_ground: bool, wanted: minecraft.phys.Vec3,
+) -> minecraft.phys.Vec3 {
     let moved = wanted
     if wanted.length_squared() != 0.0 {
-        moved = minecraft.collision.restrict(rules.shapes, minecraft.collision.touched(level, rules.shapes, p.viewer(), box.expand(wanted)), box, wanted)
+        moved = minecraft.collision.restrict(shapes, minecraft.collision.touched(level, shapes, viewer, box.expand(wanted)), box, wanted)
     }
     let lands = wanted.y != moved.y && wanted.y < 0.0
-    if !(lands || p.on_ground) || wanted.x == moved.x && wanted.z == moved.z { return moved }
+    if !(lands || on_ground) || wanted.x == moved.x && wanted.z == moved.z { return moved }
     let start = if lands { box.offset(0.0, moved.y, 0.0) } else { box }
     let reach = start.expand(minecraft.phys.Vec3 { x: wanted.x, y: STEP.to_f64(), z: wanted.z })
     if !lands { reach = reach.expand(minecraft.phys.Vec3 { x: 0.0, y: (-1.0e-5f32).to_f64(), z: 0.0 }) }
-    let near = minecraft.collision.touched(level, rules.shapes, p.viewer(), reach)
-    for h in heights(rules.shapes, near, start.y0, moved.y.to_f32()) {
-        let up = minecraft.collision.restrict(rules.shapes, near, start, minecraft.phys.Vec3 { x: wanted.x, y: h.to_f64(), z: wanted.z })
+    let near = minecraft.collision.touched(level, shapes, viewer, reach)
+    for h in heights(shapes, near, start.y0, moved.y.to_f32()) {
+        let up = minecraft.collision.restrict(shapes, near, start, minecraft.phys.Vec3 { x: wanted.x, y: h.to_f64(), z: wanted.z })
         if up.flat_squared() > moved.flat_squared() { return up.minus(minecraft.phys.Vec3 { x: 0.0, y: box.y0 - start.y0, z: 0.0 }) }
     }
     moved

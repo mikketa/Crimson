@@ -8,6 +8,8 @@
 // Each box brings its own edges to the grid: halves, quarters or eighths of a block when all its corners are on them.
 // Scaffolding, powder snow and blocks that are shifted by their position are finished by `Shapes.collision` and `Shapes.outline`.
 // Moving pistons and open shulker boxes take their shape from a block entity: they are empty and full here.
+// A block pushed by a piston has the shape that `slid` gives, and the arm of a piston the one that `arm` gives: both exist from the start,
+// so that every copy of the shapes gives them the same number.
 namespace minecraft.shapes
 
 const RULES: str = """
@@ -379,6 +381,8 @@ pub struct Shapes {
     stable: u16
     unstable: u16
     falling: u16
+    slides: u16
+    arms: u16
 }
 
 fn decimal(text: str) -> f64 {
@@ -647,7 +651,7 @@ fn special(name: str, shifted: Vec<str>) -> Special {
 
 pub fn Shapes.new(states: minecraft.block.States) -> Shapes {
     let s = Shapes {
-        list: [], outlines: [], collisions: [], interactions: [], specials: [], large: [], hanging: [], stable: 0, unstable: 0, falling: 0
+        list: [], outlines: [], collisions: [], interactions: [], specials: [], large: [], hanging: [], stable: 0, unstable: 0, falling: 0, slides: 0, arms: 0
     }
     let unit = minecraft.phys.Aabb { x0: 0.0, y0: 0.0, z0: 0.0, x1: 1.0, y1: 1.0, z1: 1.0 }
     s.list.push(Shape { x: [0.0], y: [0.0], z: [0.0], cells: [], boxes: [] })
@@ -710,8 +714,67 @@ pub fn Shapes.new(states: minecraft.block.States) -> Shapes {
     s.list.push(Shape.drawn([minecraft.phys.Aabb { y1: 0.125, ..unit }], "north"))
     s.falling = s.list.len().to_u16()
     s.list.push(Shape.drawn([minecraft.phys.Aabb { y1: 0.9f32.to_f64(), ..unit }], "north"))
+    s.slides = s.list.len().to_u16()
+    for i in 0..s.slides.to_u64() {
+        let boxes = s.list[i].boxes.clone()
+        for k in 0..13u64 { s.list.push(shifted_by(boxes, k)) }
+    }
+    s.arms = s.list.len().to_u16()
+    let base = states.with(states.intern("piston"), "extended", "true")
+    let head = states.intern("piston_head")
+    for i in 0..6u64 {
+        let turn = ["down", "up", "north", "south", "west", "east"][i]
+        for halves in 0..3u64 {
+            for out in [true, false] {
+                let short = states.with(states.with(head, "facing", turn), "short", if out == (halves > 0) { "true" } else { "false" })
+                let boxes = if out { [] } else { s.list[s.collisions[states.with(base, "facing", turn).id.to_u64()].to_u64()].boxes.clone() }
+                let way = if out { i ^ 1 } else { i }
+                for b in s.list[s.collisions[short.id.to_u64()].to_u64()].boxes { boxes.push(slid_box(b, way, halves)) }
+                s.list.push(Shape.drawn(boxes, "north"))
+            }
+        }
+    }
     s
 }
+
+fn slid_box(b: minecraft.phys.Aabb, way: u64, halves: u64) -> minecraft.phys.Aabb {
+    let by = halves.to_f64() * 0.5 * (if way & 1 == 0 { -1.0 } else { 1.0 })
+    match way / 2 {
+        0 => b.offset(0.0, by, 0.0),
+        1 => b.offset(0.0, 0.0, by),
+        _ => b.offset(by, 0.0, 0.0),
+    }
+}
+
+fn shifted_by(boxes: Vec<minecraft.phys.Aabb>, k: u64) -> Shape {
+    if boxes.is_empty() { return Shape { x: [0.0], y: [0.0], z: [0.0], cells: [], boxes: [] } }
+    let out: Vec<minecraft.phys.Aabb> = []
+    for b in boxes { out.push(if k == 0 { b } else { slid_box(b, (k - 1) / 2, (k - 1) % 2 + 1) }) }
+    Shape.drawn(out, "north")
+}
+
+pub fn number_of(side: minecraft.block.Side) -> u64 {
+    match side {
+        .Down => 0,
+        .Up => 1,
+        .North => 2,
+        .South => 3,
+        .West => 4,
+        .East => 5,
+    }
+}
+
+pub fn Shapes.slid(s: Shapes, shape: u16, way: minecraft.block.Side, halves: u64) -> u16 {
+    if shape == EMPTY || (shape == FULL && halves == 0) { return shape }
+    (s.slides.to_u64() + shape.to_u64() * 13 + (if halves == 0 { 0 } else { number_of(way) * 2 + halves })).to_u16()
+}
+
+pub fn Shapes.arm(s: Shapes, side: minecraft.block.Side, halves: u64, based: bool) -> u16 {
+    let id = s.arms.to_u64() + number_of(side) * 6 + halves * 2 + (if based { 1 } else { 0 })
+    if s.list[id].is_full() { FULL } else { id.to_u16() }
+}
+
+pub fn Shapes.is_mover(s: Shapes, state: minecraft.block.State) -> bool { s.specials[state.id.to_u64()] is .MovingPiston }
 
 fn shift(seed: i64, limit: f64) -> f64 {
     let v = (((seed & 15).to_f32() / 15.0).to_f64() - 0.5) * 0.5

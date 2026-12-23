@@ -116,14 +116,19 @@ pub fn height<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecra
     if same(fluid, rules.states.fluid(level.block(pos.offset(0, 1, 0)))) { 1.0 } else { own_height(fluid) }
 }
 
+fn is_full<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, side: minecraft.block.Side) -> bool {
+    let state = level.block(pos)
+    if rules.shapes.is_mover(state) { level.mover_holds(pos, side) } else { rules.states.sturdy(state, side, .Full) }
+}
+
 pub fn eye_height<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid) -> f32 {
-    if fluid.kind is .Water | .Lava && rules.states.sturdy(level.block(pos.offset(0, 1, 0)), .Down, .Full) { return 1.0 }
+    if fluid.kind is .Water | .Lava && is_full(level, rules, pos.offset(0, 1, 0), .Down) { return 1.0 }
     height(level, rules, pos, fluid)
 }
 
 fn holds<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid, side: minecraft.block.Side) -> bool {
     let state = level.block(pos)
-    !same(rules.states.fluid(state), fluid) && !rules.has(state, ICE) && rules.states.sturdy(state, side, .Full)
+    !same(rules.states.fluid(state), fluid) && !rules.has(state, ICE) && is_full(level, rules, pos, side)
 }
 
 pub fn flow<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid) -> minecraft.phys.Vec3 {

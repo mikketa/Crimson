@@ -2,6 +2,8 @@
 // `Level` is all that movement asks of a world: the block at a position, whether the chunk of a position is loaded,
 // and the lowest y of the world.
 // A fluid is hit at the height of its own level: the game keeps the first height it meets for each state, which depends on play order.
+// A world with moving pistons gives their shapes, which reach three blocks away, and tells which of their sides are full.
+// Every other world has none.
 // Other entities and the world border aren't ported.
 namespace minecraft.collision
 
@@ -9,6 +11,9 @@ pub trait Level {
     fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State from {};
     fn has_chunk(s: Self, x: i32, z: i32) -> bool from {};
     fn min_y(s: Self) -> i32 from {};
+    fn has_movers(s: Self) -> bool from {} { false }
+    fn mover(s: Self, pos: minecraft.phys.Pos) -> u16 from {} { minecraft.shapes.EMPTY }
+    fn mover_holds(s: Self, pos: minecraft.phys.Pos, side: minecraft.block.Side) -> bool from {} { false }
 }
 
 @derive(Copy, Eq)
@@ -20,6 +25,10 @@ pub enum Fluids { Ignored, Sources, Water, All }
 @inline
 fn border(v: i32, lo: i32, hi: i32) -> i32 { if v == lo || v == hi { 1 } else { 0 } }
 
+pub fn solid<L: Level>(level: L, shapes: minecraft.shapes.Shapes, state: minecraft.block.State, pos: minecraft.phys.Pos, viewer: minecraft.shapes.Viewer) -> minecraft.shapes.Placed {
+    if shapes.is_mover(state) { minecraft.shapes.Placed { shape: level.mover(pos), pos: pos } } else { shapes.collision(state, pos, viewer) }
+}
+
 pub fn touched<L: Level>(level: L, shapes: minecraft.shapes.Shapes, viewer: minecraft.shapes.Viewer, box: minecraft.phys.Aabb) -> Vec<minecraft.shapes.Placed> {
     let out: Vec<minecraft.shapes.Placed> = []
     let x0 = minecraft.mth.floor(box.x0 - 1.0e-7) - 1
@@ -28,15 +37,16 @@ pub fn touched<L: Level>(level: L, shapes: minecraft.shapes.Shapes, viewer: mine
     let y1 = minecraft.mth.floor(box.y1 + 1.0e-7) + 1
     let z0 = minecraft.mth.floor(box.z0 - 1.0e-7) - 1
     let z1 = minecraft.mth.floor(box.z1 + 1.0e-7) + 1
+    let most: i32 = if level.has_movers() { 2 } else { 1 }
     for z in z0..=z1 {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let borders = border(x, x0, x1) + border(y, y0, y1) + border(z, z0, z1)
-                if borders > 1 || !level.has_chunk(x, z) { continue }
+                if borders > most || !level.has_chunk(x, z) { continue }
                 let pos = minecraft.phys.Pos { x: x, y: y, z: z }
                 let state = level.block(pos)
-                if borders == 1 && !shapes.is_large(state) { continue }
-                let shape = shapes.collision(state, pos, viewer)
+                if (borders == 1 && !shapes.is_large(state)) || (borders == 2 && !shapes.is_mover(state)) { continue }
+                let shape = solid(level, shapes, state, pos, viewer)
                 let hit = if shape.shape == minecraft.shapes.FULL {
                     let cell = minecraft.phys.Aabb { x0: x.to_f64(), y0: y.to_f64(), z0: z.to_f64(), x1: x.to_f64() + 1.0, y1: y.to_f64() + 1.0, z1: z.to_f64() + 1.0 }
                     box.intersects(cell)
@@ -129,14 +139,14 @@ pub fn hit_fluid(fluid: minecraft.block.Fluid, pos: minecraft.phys.Pos, from: mi
 pub fn clip<L: Level>(level: L, states: minecraft.block.States, shapes: minecraft.shapes.Shapes, viewer: minecraft.shapes.Viewer, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, surface: Surface, fluids: Fluids) -> minecraft.phys.Hit {
     for pos in minecraft.phys.along(from, to) {
         let state = level.block(pos)
-        let shape = if surface is .Outline { shapes.outline(state, pos, viewer) } else { shapes.collision(state, pos, viewer) }
-        let solid = hit_block(shapes, state, shape, from, to)
+        let shape = if surface is .Outline { shapes.outline(state, pos, viewer) } else { solid(level, shapes, state, pos, viewer) }
+        let hard = hit_block(shapes, state, shape, from, to)
         let fluid = states.fluid(state)
         if picks(fluids, fluid) && hit_fluid(fluid, pos, from, to) is .Some(wet) {
-            if solid is .Some(dry) && dry.at.minus(from).length_squared() <= wet.at.minus(from).length_squared() { return dry }
+            if hard is .Some(dry) && dry.at.minus(from).length_squared() <= wet.at.minus(from).length_squared() { return dry }
             return wet
         }
-        if solid is .Some(hit) { return hit }
+        if hard is .Some(hit) { return hit }
     }
     minecraft.phys.Hit { missed: true, side: minecraft.phys.nearest_side(from.minus(to)), at: to, pos: to.block() }
 }

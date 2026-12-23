@@ -649,6 +649,7 @@ fn covers(l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block
         "leaves" | "chorus_flower" => true,
         "hanging_sign" | "wall_hanging_sign" => false,
         "snow" => !is(l, state, "layers", "1"),
+        "moving_piston" => if strips { (s.sturdy[state.id.to_u64()] >> (16 + minecraft.shapes.number_of(strip)).to_u32()) & 1 == 1 } else { s.sturdy(state, .Down, .Center) },
         "piston" => if is(l, state, "extended", "false") { true } else {
             let ahead = facing(l, state)
             ahead == .Up || (ahead != .Down && ahead != strip)

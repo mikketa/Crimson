@@ -59,6 +59,8 @@ pub struct Entity {
     fresh: bool = true
     gone: bool = false
     life: Life = Life {}
+    pushed: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    pushed_at: i64 = 0
     random: minecraft.random.RandomSource
 }
 
@@ -66,7 +68,7 @@ pub struct Entity {
 struct Section { x: i32, y: i32, z: i32 }
 
 @derive(Copy)
-pub struct Someone { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, eyes: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, hands: [u32; 2] = [0, 0], sneaks: bool = false, dead: bool = false }
+pub struct Someone { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, eyes: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, hands: [u32; 2] = [0, 0], sneaks: bool = false, dead: bool = false, on_ground: bool = false }
 
 pub struct Bodies {
     awake: bool = false
@@ -402,7 +404,12 @@ fn Entity.friction_offset(e: Entity) -> f32 { if e.kind is .Item(_) | .Orb(_) { 
 fn World.grip(w: World, e: Entity) -> f32 { w.moves.at(w.footing(e, e.friction_offset())).friction }
 
 fn World.go(mut w: World, mut e: Entity) {
-    let wanted = e.velocity
+    let by = e.velocity
+    w.shift(mut e, by)
+}
+
+fn World.shift(mut w: World, mut e: Entity, by: minecraft.phys.Vec3, pushed: bool = false) {
+    let wanted = by
     if e.ghost {
         e.at = e.at.add(wanted)
         e.against_wall = false
@@ -411,7 +418,7 @@ fn World.go(mut w: World, mut e: Entity) {
         return
     }
     if e.stuck.length_squared() > MARGIN {
-        wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z)
+        if !pushed { wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z) }
         e.stuck = minecraft.phys.ZERO
         e.velocity = minecraft.phys.ZERO
     }
@@ -741,7 +748,7 @@ fn World.touch(mut w: World, mut e: Entity, mut deeds: Deeds, touch: Touch, stat
 fn World.bubble(mut w: World, mut e: Entity, state: minecraft.block.State, p: minecraft.pos.Pos) {
     let above = w.get(p.above())
     let pos = minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }
-    let open = w.shapes.collision(above, pos, minecraft.shapes.Viewer.nobody()).shape == minecraft.shapes.EMPTY && w.fluid(p.above()).kind is .Empty
+    let open = minecraft.collision.solid(w, w.shapes, above, minecraft.phys.Pos { y: p.y + 1, ..pos }, minecraft.shapes.Viewer.nobody()).shape == minecraft.shapes.EMPTY && w.fluid(p.above()).kind is .Empty
     let v = e.velocity.y
     e.velocity.y = if w.on(state, "drag") { (v - 0.03).max(if open { -0.9 } else { -0.3 }) } else if open { (v + 0.1).min(1.8) } else { (v + 0.06).min(0.7) }
     if open { for _ in 0..8u64 { let _ = w.level.random.next_double() } } else { e.fall_distance = 0.0 }
@@ -816,7 +823,7 @@ fn World.squeeze_out(w: World, mut e: Entity) {
     let best: minecraft.block.Side = .Up
     let least = std.f64.MAX
     for side in [minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West, minecraft.block.Side.East, minecraft.block.Side.Up] {
-        if w.shapes.is_full(w.get(minecraft.pos.at(p.x, p.y, p.z).plus(minecraft.survival.step(side)))) { continue }
+        if w.is_cube(minecraft.pos.at(p.x, p.y, p.z).plus(minecraft.survival.step(side))) { continue }
         let way = match side {
             .North => d.z,
             .South => 1.0 - d.z,

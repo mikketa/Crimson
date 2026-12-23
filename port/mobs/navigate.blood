@@ -61,7 +61,7 @@ fn World.land_at(w: World, p: minecraft.pos.Pos) -> minecraft.pos.Pos {
 
 fn World.states_solid(w: World, p: minecraft.pos.Pos) -> bool { w.level.terrain.generator.states.legacy_solid(w.get(p)) }
 
-pub fn World.chart(w: World, mut e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
+pub fn World.chart(mut w: World, mut e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
     if !w.is_loaded(to.with_y(w.level.terrain.generator.world_min_y)) { return .None }
     let goal = w.land_at(to)
     if e.at.y < w.level.terrain.generator.world_min_y.to_f64() || !e.can_replan() { return .None }
@@ -96,7 +96,7 @@ pub fn World.go_along(w: World, mut e: Entity, move way: Way, pace: f64) -> bool
     true
 }
 
-pub fn World.go_to(w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
+pub fn World.go_to(mut w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
     let b = to.block()
     match w.chart(mut e, minecraft.pos.at(b.x, b.y, b.z), 1) {
         .Some(way) => w.go_along(mut e, move way, pace),
@@ -107,7 +107,7 @@ pub fn World.go_to(w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) 
     }
 }
 
-pub fn World.go_toward(w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
+pub fn World.go_toward(mut w: World, mut e: Entity, to: minecraft.phys.Vec3, pace: f64) -> bool {
     let b = to.block()
     let .Some(way) = w.chart(mut e, minecraft.pos.at(b.x, b.y, b.z), 1) else { return false }
     w.go_along(mut e, move way, pace)
@@ -147,7 +147,7 @@ fn Entity.stop_at(e: Entity, s: Step) -> minecraft.phys.Vec3 {
     minecraft.phys.Vec3 { x: s.x.to_f64() + half, y: s.y.to_f64(), z: s.z.to_f64() + half }
 }
 
-fn World.replan(w: World, mut e: Entity) {
+fn World.replan(mut w: World, mut e: Entity) {
     if w.time - e.life.route.redone <= 20 || !e.can_replan() {
         e.life.route.late = true
         return
@@ -173,8 +173,8 @@ fn Entity.minds(e: Entity, p: minecraft.pos.Pos) -> bool {
 
 fn World.is_reshaped(w: World, p: minecraft.pos.Pos, old: minecraft.block.State, new: minecraft.block.State) -> bool {
     let at = minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }
-    let a = w.shapes.collision(old, at, minecraft.shapes.Viewer.nobody())
-    let b = w.shapes.collision(new, at, minecraft.shapes.Viewer.nobody())
+    let a = w.solid_of(old, at)
+    let b = w.solid_of(new, at)
     let first = w.shapes.boxes(a)
     let second = w.shapes.boxes(b)
     if first.len() != second.len() { return true }
@@ -204,7 +204,7 @@ fn World.hear(mut w: World, mut e: Entity) {
     e.life.route = w.bodies.all[i].life.route.clone()
 }
 
-fn World.navigate(w: World, mut e: Entity) {
+fn World.navigate(mut w: World, mut e: Entity) {
     e.life.route.tick += 1
     if e.life.route.late { w.replan(mut e) }
     if !e.is_routed() { return }
@@ -314,7 +314,7 @@ fn World.steer(w: World, mut e: Entity) {
             e.set_pace((e.life.drive.pace * e.agility()).to_f32())
             let p = e.at.block()
             let state = w.get(minecraft.pos.at(p.x, p.y, p.z))
-            let shape = w.shapes.collision(state, p, minecraft.shapes.Viewer.nobody())
+            let shape = w.solid_of(state, p)
             let climbs = y > CREATURE_STEP.to_f64() && x * x + z * z < minecraft.mth.max(1.0, e.size().0).to_f64()
             let inside = shape.shape != minecraft.shapes.EMPTY && e.at.y < w.shapes.top(shape) + p.y.to_f64() && !w.short_name(state).ends_with("_door")
             if climbs || inside && !w.moves.has(state, minecraft.movement.FENCE) {

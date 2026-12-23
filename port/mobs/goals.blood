@@ -227,7 +227,7 @@ fn World.goes_on(mut w: World, mut e: Entity, i: u64) -> bool {
     }
 }
 
-fn World.start_goal(w: World, mut e: Entity, i: u64) {
+fn World.start_goal(mut w: World, mut e: Entity, i: u64) {
     let goal = e.life.goals[i]
     match goal.aim {
         .Panic | .Stroll => { let _ = w.go_to(mut e, goal.spot, goal.pace) },
@@ -307,7 +307,7 @@ fn World.tick_goal(mut w: World, mut e: Entity, i: u64) {
     }
 }
 
-fn World.wants_to_flee(w: World, mut e: Entity, i: u64) -> bool {
+fn World.wants_to_flee(mut w: World, mut e: Entity, i: u64) -> bool {
     if !e.fear(w.time) { return false }
     if e.burns() {
         if w.water_near(e) is .Some(p) {
@@ -321,7 +321,7 @@ fn World.wants_to_flee(w: World, mut e: Entity, i: u64) -> bool {
 
 fn World.water_near(w: World, e: Entity) -> Option<minecraft.pos.Pos> {
     let p = w.spot(e)
-    let shape = w.shapes.collision(w.get(p), e.at.block(), minecraft.shapes.Viewer.nobody())
+    let shape = w.solid_of(w.get(p), e.at.block())
     if shape.shape != minecraft.shapes.EMPTY { return .None }
     for depth in 0..=11i32 {
         let wide = std.num.min(5, depth)
@@ -352,7 +352,7 @@ fn World.guess(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraf
     if !w.level.inside(p.y) || !w.level.terrain.generator.states.solid_render(w.get(p.below())) { .None } else { .Some(p) }
 }
 
-fn World.is_free_of_toll(w: World, e: Entity, p: minecraft.pos.Pos) -> bool {
+fn World.is_free_of_toll(mut w: World, e: Entity, p: minecraft.pos.Pos) -> bool {
     let .Mob(mob) = e.kind else { return false }
     mob.toll(w.ground_of(p.x, p.y, p.z)) == 0.0
 }
@@ -362,7 +362,7 @@ fn center_of(best: Option<minecraft.pos.Pos>) -> Option<minecraft.phys.Vec3> {
     .Some(minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64(), z: p.z.to_f64() + 0.5 })
 }
 
-fn World.any_spot(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
+fn World.any_spot(mut w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
     let best: Option<minecraft.pos.Pos> = .None
     let most = -std.f32.INFINITY
     for _ in 0..10u64 {
@@ -374,7 +374,7 @@ fn World.any_spot(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minec
     center_of(best)
 }
 
-fn World.dry_spot(w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
+fn World.dry_spot(mut w: World, mut e: Entity, wide: i32, tall: i32) -> Option<minecraft.phys.Vec3> {
     let best: Option<minecraft.pos.Pos> = .None
     let most = -std.f32.INFINITY
     for _ in 0..10u64 {

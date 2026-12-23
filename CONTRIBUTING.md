@@ -157,6 +157,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`play/placing`](port/play/placing.blood) | The state that each block takes from the face, the look and its neighbors, and where it can't go | Tripwire hooks, block entities of placed items |
 | [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
 | [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
+| [`play/pistons`](port/play/pistons.blood) | Pistons and sticky pistons: what they push or pull and in which order, moving blocks and their shapes, pushed entities, slime and honey, block events | Saving a block that moves |
 | [`play/loot`](port/play/loot.blood) | Block loot, tools and their wear, experience | Enchantments, explosions, item components |
 | [`mobs/creature`](port/mobs/creature.blood) | The tick of cows, pigs, sheep and chickens: [health, armor, blows, knockback, effects, death](port/mobs/life.blood), [loot](port/mobs/spoils.blood), [walking, swimming, falling, pushing](port/mobs/gait.blood), air, fire, frost, growing up | See [below](#what-creatures-dont-do-yet) |
 | [`mobs/path`](port/mobs/path.blood) | Path finding of walkers, and [following a path](port/mobs/navigate.blood) with the controls that move, look, jump and turn the body | Swimmers, fliers, climbers |
@@ -216,7 +217,7 @@ To check that our shaders give the same pixels as the client's own:
 
 When a player meets one of these, `World.gaps` receives its name and nothing else happens:
 
-- **Machines:** pistons, comparators, dispensers, droppers, crafters, tripwires and their hooks, sculk sensors and shriekers, shelves, command and structure blocks.
+- **Machines:** comparators, dispensers, droppers, crafters, tripwires and their hooks, sculk sensors and shriekers, shelves, command and structure blocks.
 - **Blocks that make creatures:** golems and the wither, creaking hearts, silverfish of infested blocks, bees, turtles and other eggs that hatch, dried ghasts.
 - **Blocks that change alone:** potent sulfur, and the zombified piglins of Nether portals.
 - **Right clicks:** menus, beds, signs, food, records, books, compost, berries, respawn anchors, dragon eggs, bundles of candles on cakes, the potion and dye uses of cauldrons.

@@ -1,0 +1,735 @@
+// Pistons: what they can push, in which order, the blocks on their way and the entities that these push. Port of PistonBaseBlock, PistonHeadBlock,
+// PistonStructureResolver, PistonMath and PistonMovingBlockEntity, and of the block events of ServerLevel that start them.
+// A block on its way is a `Mover`: the game's block entity, ticked after the entities in the order in which they started.
+// Its shape follows its progress, and so do its sides, which hold torches, join fences and turn water: for a rule that looks around, the moving
+// pistons beside a block become for a moment different states of the same block, each with the sides of its own. A piston head sees the real
+// ones: it only looks at the direction of its base. Four more bits than for other blocks tell whether the bottom covers the arm of a wall that
+// goes north, south, west and east.
+// The player isn't an entity of the world: a `Shoved` event tells how far a piston moves `near`, and which way slime throws them.
+namespace minecraft.living
+
+const MOST_PUSHED: u64 = 12
+const PUSH_LIMIT: f64 = 0.51
+const EXTEND: i32 = 0
+const CONTRACT: i32 = 1
+const DROP: i32 = 2
+const FIXED: str = "obsidian nether_portal end_portal *anvil barrier end_gateway grindstone crying_obsidian respawn_anchor lodestone reinforced_deepslate *piston piston_head"
+const POPS: str = """
+    sapling mangrove_propagule liquid brushable leaves bed straw_bed cobweb replaceable seagrass tall_seagrass wall_attached fire redstone_wire
+    crop door ladder button pressure_plate redstone_torch redstone_wall_torch snow cactus sugar_cane cake repeater stem vine glow_lichen
+    multiface small_support small_crop dragon_egg cocoa shelf_mushroom tripwire_hook tripwire skull wall_skull weighted_pressure_plate
+    comparator double_plant tall_grass chorus_plant chorus_flower torchflower_crop pitcher_crop shulker_box kelp kelp_plant turtle_egg coral
+    coral_wall_fan sea_pickle bamboo_sapling bamboo bubble_column scaffolding bell lantern growing_tip candle candle_cake amethyst_cluster
+    copper_golem_statue speleothem cave_vines cave_vines_plant azalea flower_bed leaf_litter big_dripleaf facing_plant small_dripleaf
+    hanging_roots decorated_pot mossy_carpet hanging_moss empty pumpkin melon budding_amethyst moss_block pale_moss_block carved_pumpkin
+    jack_o_lantern moss_carpet
+    """
+
+@derive(Copy, Eq)
+enum Push { Free, Forward, Pops, Fixed }
+
+@derive(Copy)
+struct Deal { at: minecraft.pos.Pos, block: u64, what: i32, value: i32 }
+
+@derive(Copy)
+pub struct Mover {
+    at: minecraft.pos.Pos, moved: minecraft.block.State, side: minecraft.block.Side, extends: bool, source: bool
+    progress: f32 = 0.0, before: f32 = 0.0, ticked: i64 = -1, gone: bool = false
+}
+
+@derive(Copy)
+struct Prop { at: minecraft.pos.Pos, state: minecraft.block.State, other: minecraft.block.State }
+
+struct Pushed { line: Vec<minecraft.pos.Pos>, broken: Vec<minecraft.pos.Pos> }
+
+pub struct Pistons {
+    pushes: Vec<Push>
+    holders: minecraft.block_tags.BlockSet
+    deals: Vec<Deal>
+    movers: Vec<Mover>
+    handling: bool = false
+    passes: Option<minecraft.block.Side> = .None
+    piston: minecraft.block.State
+    sticky: minecraft.block.State
+    head: minecraft.block.State
+    moving: minecraft.block.State
+    first_moving: u64
+    pushed: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    pushed_at: i64 = 0
+}
+
+fn Pistons.new(s: minecraft.block.States) -> Pistons {
+    let pushes: Vec<Push> = []
+    let fixed = FIXED.split(" ")
+    let pops = POPS.replace("\n", " ").split(" ")
+    for block in s.blocks {
+        let name = block.name[10..block.name.len()].clone()
+        let hard = name == "powder_snow" || (name.starts_with("dead_") && name.contains("coral"))
+        let push: Push = if name.ends_with("glazed_terracotta") { .Forward } else if hard { .Free } else if pops.contains(s.kinds[block.kind].family) || pops.contains(name) { .Pops } else { .Free }
+        for word in fixed { if minecraft.hardness.matches(word, name) { push = .Fixed } }
+        pushes.push(push)
+    }
+    Pistons {
+        pushes: move pushes, holders: minecraft.block_entity.holders(s), deals: [], movers: [], piston: s.intern("piston"), sticky: s.intern("sticky_piston")
+        head: s.intern("piston_head"), moving: s.intern("moving_piston"), first_moving: s.blocks[s.block(s.intern("moving_piston"))].first
+    }
+}
+
+fn Mover.way(m: Mover) -> minecraft.block.Side { if m.extends { m.side } else { minecraft.survival.opposite(m.side) } }
+
+fn Mover.offset(m: Mover) -> f64 { (if m.extends { m.progress - 1.0 } else { 1.0f32 - m.progress }).to_f64() }
+
+fn World.is_base(w: World, state: minecraft.block.State) -> bool { w.act(state) is .Piston { .. } }
+
+fn World.is_moving(w: World, state: minecraft.block.State) -> bool { w.act(state) is .Moving }
+
+fn World.mover(w: World, p: minecraft.pos.Pos) -> Option<u64> {
+    for i in 0..w.pistons.movers.len() {
+        if !w.pistons.movers[i].gone && w.pistons.movers[i].at == p { return .Some(i) }
+    }
+    .None
+}
+
+fn World.lay_mover(mut w: World, m: Mover) {
+    if w.mover(m.at) is .Some(i) { w.pistons.movers[i] = m } else { w.pistons.movers.push(m) }
+}
+
+fn World.lose_mover(mut w: World, p: minecraft.pos.Pos) {
+    if w.mover(p) is .Some(i) { w.pistons.movers[i].gone = true }
+}
+
+fn World.mover_shape(w: World, p: minecraft.pos.Pos) -> u16 {
+    let i = w.mover(p) ?? return minecraft.shapes.EMPTY
+    let m = w.pistons.movers[i]
+    let base = m.source && !m.extends && w.is_base(m.moved)
+    if m.progress < 1.0 && w.pistons.passes is .Some(side) && side == m.way() {
+        return if base { w.block_shape(w.switched(m.moved, "extended", true)) } else { minecraft.shapes.EMPTY }
+    }
+    let halves = ((1.0f32 - m.progress) * 2.0).to_i32().to_u64()
+    if m.source { return w.shapes.arm(m.side, halves, base) }
+    w.shapes.slid(w.block_shape(m.moved), minecraft.survival.opposite(m.way()), halves)
+}
+
+fn World.block_shape(w: World, state: minecraft.block.State) -> u16 {
+    w.shapes.collision(state, minecraft.phys.Pos { x: 0, y: 0, z: 0 }, minecraft.shapes.Viewer.nobody()).shape
+}
+
+fn World.mover_sides(w: World, p: minecraft.pos.Pos) -> u32 {
+    if w.pistons.movers.is_empty() || !w.is_moving(w.get(p)) { return 0 }
+    sides_of(w.shapes.boxes(minecraft.shapes.Placed { shape: w.mover_shape(p), pos: minecraft.phys.Pos { x: 0, y: 0, z: 0 } }))
+}
+
+fn World.solid_of(w: World, state: minecraft.block.State, p: minecraft.phys.Pos) -> minecraft.shapes.Placed {
+    minecraft.collision.solid(w, w.shapes, state, p, minecraft.shapes.Viewer.nobody())
+}
+
+fn World.is_cube(w: World, p: minecraft.pos.Pos) -> bool {
+    let state = w.get(p)
+    if w.is_moving(state) { w.mover_shape(p) == minecraft.shapes.FULL } else { w.shapes.is_full(state) }
+}
+
+pub fn World.holds(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side, support: minecraft.block.Support = .Full) -> bool {
+    let state = w.get(p)
+    if !w.is_moving(state) { return w.level.terrain.generator.states.sturdy(state, side, support) }
+    let column: u64 = match support {
+        .Full => 0,
+        .Center => 1,
+        .Rigid => 2,
+    }
+    (w.mover_sides(p) >> (minecraft.shapes.number_of(side) * 3 + column).to_u32()) & 1 == 1
+}
+
+fn sides_of(boxes: Vec<minecraft.phys.Aabb>) -> u32 {
+    let out: u32 = 0
+    let bit: u32 = 0
+    for side in minecraft.survival.SIDES {
+        let edge = if side == .Up || side == .South || side == .East { 0.9999999f64 } else { 1.0e-7 }
+        let level = side == .Up || side == .Down
+        let full = true
+        let center = true
+        let rigid = true
+        for a in 0..16i32 {
+            for b in 0..16i32 {
+                let u = (a.to_f64() + 0.5) / 16.0
+                let v = (b.to_f64() + 0.5) / 16.0
+                let at = if level { minecraft.phys.Vec3 { x: u, y: edge, z: v } } else if side == .North || side == .South {
+                    minecraft.phys.Vec3 { x: u, y: v, z: edge }
+                } else { minecraft.phys.Vec3 { x: edge, y: v, z: u } }
+                let covered = false
+                for box in boxes {
+                    if !box.contains(at) { continue }
+                    covered = true
+                    if !level && box.y1 > 1.0000001 { full = false }
+                }
+                if covered { continue }
+                full = false
+                if (a == 7 || a == 8) && (if level { b == 7 || b == 8 } else { b < 10 }) { center = false }
+                if !level || a < 2 || a > 13 || b < 2 || b > 13 { rigid = false }
+            }
+        }
+        for held in [full, center, rigid] {
+            if held { out |= 1u32 << bit }
+            bit += 1
+        }
+    }
+    for side in 0..4u64 {
+        let tall = true
+        for i in 0..18i32 {
+            let along = (i.to_f64() / 2.0 + 0.25) / 16.0
+            let away = if side & 1 == 0 { along } else { 1.0 - along }
+            for across in [0.46875f64, 0.53125] {
+                let at = if side < 2 { minecraft.phys.Vec3 { x: across, y: 1.0e-7, z: away } } else { minecraft.phys.Vec3 { x: away, y: 1.0e-7, z: across } }
+                let covered = false
+                for box in boxes { covered = covered || box.contains(at) }
+                tall = tall && covered
+            }
+        }
+        if tall { out |= 1u32 << bit }
+        bit += 1
+    }
+    out
+}
+
+fn World.prop_up(mut w: World, held: minecraft.block.State, p: minecraft.pos.Pos) -> Vec<Prop> {
+    let props: Vec<Prop> = []
+    if w.pistons.movers.is_empty() || w.same(held, w.pistons.head) { return props }
+    for side in minecraft.survival.SIDES {
+        let at = p.plus(minecraft.survival.step(side))
+        let state = w.get(at)
+        if !w.is_moving(state) { continue }
+        let sides = w.mover_sides(at)
+        if sides == 0 { continue }
+        let other = w.level.terrain.generator.states.at(w.pistons.first_moving + props.len())
+        props.push(Prop { at: at, state: state, other: other })
+        w.swap(at, other)
+        w.level.terrain.generator.states.sturdy[other.id.to_u64()] = sides
+    }
+    props
+}
+
+fn World.let_down(mut w: World, props: Vec<Prop>) {
+    for prop in props {
+        w.swap(prop.at, prop.state)
+        w.level.terrain.generator.states.sturdy[prop.other.id.to_u64()] = 0
+    }
+}
+
+fn World.swap(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    let i = w.level.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
+    w.level.slots[slot].chunk.blocks[i] = state
+}
+
+fn World.deal(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, what: i32, value: i32) {
+    let block = w.block_of(state)
+    for d in w.pistons.deals {
+        if d.at == p && d.block == block && d.what == what && d.value == value { return }
+    }
+    w.pistons.deals.push(Deal { at: p, block: block, what: what, value: value })
+}
+
+pub fn World.run_deals(mut w: World) {
+    while !w.pistons.deals.is_empty() {
+        let d = w.pistons.deals[0]
+        let _ = try w.pistons.deals.remove(0)
+        let state = w.get(d.at)
+        if w.block_of(state) != d.block { continue }
+        match w.act(state) {
+            .Piston => w.work_piston(state, d.at, d.what, d.value),
+            .Note => if !w.is(state, "instrument", "custom_head") { let _ = w.level.random.next_long() },
+            _ => (),
+        }
+    }
+}
+
+fn World.play_note(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let instrument = w.level.terrain.generator.states.get(state, "instrument") ?? ""
+    if minecraft.hardness.is_head(instrument) || w.get(p.above()).is_air() { w.deal(p, state, 0, 0) }
+}
+
+fn World.powers_piston(mut w: World, p: minecraft.pos.Pos, ahead: minecraft.block.Side) -> bool {
+    for side in minecraft.survival.SIDES {
+        if side != ahead && w.signal(p.plus(minecraft.survival.step(side)), side) > 0 { return true }
+    }
+    if w.signal(p, .Down) > 0 { return true }
+    for side in minecraft.survival.SIDES {
+        if side != .Down && w.signal(p.above().plus(minecraft.survival.step(side)), side) > 0 { return true }
+    }
+    false
+}
+
+fn World.check_piston(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let side = w.facing(state)
+    let powered = w.powers_piston(p, side)
+    let out = w.on(state, "extended")
+    if powered && !out {
+        if w.line_up(p, side, true) is .Some(_) { w.deal(p, state, EXTEND, minecraft.shapes.number_of(side).to_i32()) }
+    } else if !powered && out {
+        let far = p.plus(minecraft.survival.step(side)).plus(minecraft.survival.step(side))
+        let what = CONTRACT
+        if w.is_moving(w.get(far)) && w.facing(w.get(far)) == side && w.mover(far) is .Some(i) {
+            let m = w.pistons.movers[i]
+            if m.extends && (m.before < 0.5 || w.time == m.ticked || w.pistons.handling) { what = DROP }
+        }
+        w.deal(p, state, what, minecraft.shapes.number_of(side).to_i32())
+    }
+}
+
+fn World.work_piston(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, what: i32, value: i32) {
+    let side = w.facing(state)
+    let step = minecraft.survival.step(side)
+    let sticky = w.same(state, w.pistons.sticky)
+    let powered = w.powers_piston(p, side)
+    if powered && what != EXTEND {
+        let _ = w.set(p, w.switched(state, "extended", true), 2)
+        return
+    }
+    if !powered && what == EXTEND { return }
+    if what == EXTEND {
+        if !w.push_blocks(p, side, true, sticky) { return }
+        let _ = w.set(p, w.switched(state, "extended", true), 67)
+        let _ = w.level.random.next_float()
+        return
+    }
+    let ahead = p.plus(step)
+    w.finish_mover(ahead)
+    let kind = if sticky { "sticky" } else { "normal" }
+    let moving = w.with(w.toward(w.pistons.moving, side), "type", kind)
+    let _ = w.set(p, moving, 276)
+    let base = w.toward(w.level.terrain.generator.states.default_of(state), minecraft.survival.SIDES[(value & 7).to_u64()])
+    w.lay_mover(Mover { at: p, moved: base, side: side, extends: false, source: true })
+    w.update_around(p, w.block_of(moving))
+    w.reshape(p, moving, 2, LIMIT)
+    let far = ahead.plus(step)
+    let pulled = w.get(far)
+    let took = false
+    if sticky && w.is_moving(pulled) && w.mover(far) is .Some(i) {
+        let m = w.pistons.movers[i]
+        if m.side == side && m.extends {
+            w.finish_mover(far)
+            took = true
+        }
+    }
+    if !took {
+        let back = minecraft.survival.opposite(side)
+        let pulls = sticky && what == CONTRACT && !pulled.is_air() && w.pushable(pulled, far, back, false, side) && (w.push_of(pulled) == .Free || w.is_base(pulled))
+        if pulls { let _ = w.push_blocks(p, side, false, sticky) } else { let _ = w.remove(ahead) }
+    }
+    let _ = w.level.random.next_float()
+}
+
+fn World.push_of(w: World, state: minecraft.block.State) -> Push { w.pistons.pushes[w.block_of(state)] }
+
+fn World.pushable(
+    w: World, state: minecraft.block.State, p: minecraft.pos.Pos, way: minecraft.block.Side, breaks: bool, from: minecraft.block.Side,
+) -> bool {
+    let low = w.level.terrain.generator.world_min_y
+    let high = low + w.level.terrain.generator.world_height - 1
+    if p.y < low || p.y > high { return false }
+    if state.is_air() { return true }
+    if (way == .Down && p.y == low) || (way == .Up && p.y == high) { return false }
+    if w.is_base(state) {
+        if w.on(state, "extended") { return false }
+    } else {
+        if w.items.hardness.hardness[w.block_of(state)] == -1.0 { return false }
+        match w.push_of(state) {
+            .Fixed => return false,
+            .Pops => return breaks,
+            .Forward => return way == from,
+            .Free => (),
+        }
+    }
+    !w.pistons.holders.contains(state)
+}
+
+fn World.is_glue(w: World, state: minecraft.block.State) -> bool { w.named_like(state, "slime_block") || w.named_like(state, "honey_block") }
+
+fn World.sticks(w: World, a: minecraft.block.State, b: minecraft.block.State) -> bool {
+    let glues = w.is_glue(a)
+    let glued = w.is_glue(b)
+    if glues && glued { w.same(a, b) } else { glues || glued }
+}
+
+fn World.line_up(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side, out: bool) -> Option<Pushed> {
+    let ahead = p.plus(minecraft.survival.step(side))
+    let start = if out { ahead } else { ahead.plus(minecraft.survival.step(side)) }
+    let way = if out { side } else { minecraft.survival.opposite(side) }
+    let found = Pushed { line: [], broken: [] }
+    let first = w.get(start)
+    if !w.pushable(first, start, way, false, side) {
+        if !out || w.push_of(first) != .Pops { return .None }
+        found.broken.push(start)
+        return .Some(found)
+    }
+    if !w.add_line(mut found, p, start, way, way) { return .None }
+    let i: u64 = 0
+    while i < found.line.len() {
+        if w.is_glue(w.get(found.line[i])) && !w.add_branches(mut found, p, found.line[i], way) { return .None }
+        i += 1
+    }
+    .Some(found)
+}
+
+fn place_of(line: Vec<minecraft.pos.Pos>, p: minecraft.pos.Pos) -> Option<u64> {
+    for i in 0..line.len() { if line[i] == p { return .Some(i) } }
+    .None
+}
+
+fn World.add_line(
+    w: World, mut found: Pushed, base: minecraft.pos.Pos, start: minecraft.pos.Pos, way: minecraft.block.Side, from: minecraft.block.Side,
+) -> bool {
+    let next = w.get(start)
+    if next.is_air() || !w.pushable(next, start, way, false, from) || start == base || found.line.contains(start) { return true }
+    let step = minecraft.survival.step(way)
+    let back = minecraft.survival.opposite(way)
+    let behind: Vec<minecraft.pos.Pos> = [start]
+    if found.line.len() + 1 > MOST_PUSHED { return false }
+    while w.is_glue(next) {
+        let at = behind[behind.len() - 1].plus(minecraft.survival.step(back))
+        let last = next
+        next = w.get(at)
+        if next.is_air() || !w.sticks(last, next) || !w.pushable(next, at, way, false, back) || at == base { break }
+        behind.push(at)
+        if behind.len() + found.line.len() > MOST_PUSHED { return false }
+    }
+    let added = behind.len()
+    for i in 0..added { found.line.push(behind[added - 1 - i]) }
+    let at = start
+    while true {
+        at = at.plus(step)
+        if place_of(found.line, at) is .Some(met) {
+            found.weave(added, met)
+            for j in 0..=met + added {
+                if w.is_glue(w.get(found.line[j])) && !w.add_branches(mut found, base, found.line[j], way) { return false }
+            }
+            return true
+        }
+        next = w.get(at)
+        if next.is_air() { return true }
+        if !w.pushable(next, at, way, true, way) || at == base { return false }
+        if w.push_of(next) == .Pops {
+            found.broken.push(at)
+            return true
+        }
+        if found.line.len() >= MOST_PUSHED { return false }
+        found.line.push(at)
+        added += 1
+    }
+    true
+}
+
+fn Pushed.weave(mut found: Pushed, added: u64, met: u64) {
+    let from = found.line.len() - added
+    let line: Vec<minecraft.pos.Pos> = []
+    for i in 0..met { line.push(found.line[i]) }
+    for i in from..found.line.len() { line.push(found.line[i]) }
+    for i in met..from { line.push(found.line[i]) }
+    found.line = move line
+}
+
+fn World.add_branches(w: World, mut found: Pushed, base: minecraft.pos.Pos, from: minecraft.pos.Pos, way: minecraft.block.Side) -> bool {
+    let glue = w.get(from)
+    for side in minecraft.survival.SIDES {
+        if side == way || side == minecraft.survival.opposite(way) { continue }
+        let at = from.plus(minecraft.survival.step(side))
+        if w.sticks(w.get(at), glue) && !w.add_line(mut found, base, at, way, side) { return false }
+    }
+    true
+}
+
+fn World.push_blocks(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side, out: bool, sticky: bool) -> bool {
+    let ahead = p.plus(minecraft.survival.step(side))
+    if !out && w.same(w.get(ahead), w.pistons.head) { let _ = w.set(ahead, minecraft.block.AIR, 276) }
+    let found = w.line_up(p, side, out) ?? return false
+    let step = minecraft.survival.step(if out { side } else { minecraft.survival.opposite(side) })
+    let line = found.line.clone()
+    let broken = found.broken.clone()
+    let states: Vec<minecraft.block.State> = []
+    let filled: Vec<minecraft.pos.Pos> = []
+    for at in line {
+        states.push(w.get(at))
+        filled.push(at.plus(step))
+    }
+    if out { filled.push(ahead) }
+    let smashed: Vec<minecraft.block.State> = []
+    for i in 0..broken.len() {
+        let at = broken[broken.len() - 1 - i]
+        let state = w.get(at)
+        w.drop(state, at, minecraft.items.NONE)
+        let _ = w.set(at, minecraft.block.AIR, 18)
+        smashed.push(state)
+    }
+    let gone: Vec<minecraft.block.State> = []
+    let moving = w.toward(w.pistons.moving, side)
+    for i in 0..line.len() {
+        let k = line.len() - 1 - i
+        let state = w.get(line[k])
+        let _ = w.set(line[k].plus(step), moving, 324)
+        w.lay_mover(Mover { at: line[k].plus(step), moved: states[k], side: side, extends: out, source: false })
+        gone.push(state)
+    }
+    if out {
+        let kind = if sticky { "sticky" } else { "normal" }
+        let _ = w.set(ahead, w.with(moving, "type", kind), 324)
+        w.lay_mover(Mover { at: ahead, moved: w.with(w.toward(w.pistons.head, side), "type", kind), side: side, extends: true, source: true })
+    }
+    let empty: Vec<(minecraft.pos.Pos, minecraft.block.State)> = []
+    for at in minecraft.pos_set.ordered(line) {
+        if !filled.contains(at) { empty.push((at, states[place_of(line, at) ?? 0])) }
+    }
+    for (at, _) in empty { let _ = w.set(at, minecraft.block.AIR, 82) }
+    for (at, state) in empty {
+        w.reshape_corners(state, at, 2, LIMIT)
+        w.reshape(at, minecraft.block.AIR, 2, LIMIT)
+    }
+    for i in 0..broken.len() {
+        let at = broken[broken.len() - 1 - i]
+        w.removed(smashed[i], at, false)
+        w.reshape_corners(smashed[i], at, 2, LIMIT)
+        w.update_around(at, w.block_of(smashed[i]))
+    }
+    for i in 0..line.len() { w.update_around(line[line.len() - 1 - i], w.block_of(gone[i])) }
+    if out { w.update_around(ahead, w.block_of(w.pistons.head)) }
+    true
+}
+
+fn World.fitting_base(w: World, head: minecraft.block.State, p: minecraft.pos.Pos) -> Option<minecraft.pos.Pos> {
+    let at = p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(head))))
+    let base = w.get(at)
+    let fits = w.same(base, if w.is(head, "type", "sticky") { w.pistons.sticky } else { w.pistons.piston })
+    if fits && w.on(base, "extended") && w.facing(base) == w.facing(head) { .Some(at) } else { .None }
+}
+
+fn World.finish_mover(mut w: World, p: minecraft.pos.Pos) {
+    let i = w.mover(p) ?? return
+    let m = w.pistons.movers[i]
+    if m.before >= 1.0 { return }
+    w.pistons.movers[i].gone = true
+    if !w.is_moving(w.get(p)) { return }
+    let next = if m.source { minecraft.block.AIR } else { w.shaped(m.moved, p) }
+    let _ = w.set(p, next)
+    w.update_one(p, w.block_of(next))
+}
+
+pub fn World.tick_movers(mut w: World) {
+    for i in 0..w.pistons.movers.len() {
+        if !w.pistons.movers[i].gone { w.tick_mover(i) }
+    }
+    let left: Vec<Mover> = []
+    for m in w.pistons.movers { if !m.gone { left.push(m) } }
+    w.pistons.movers = move left
+}
+
+fn World.tick_mover(mut w: World, i: u64) {
+    w.pistons.movers[i].ticked = w.time
+    w.pistons.movers[i].before = w.pistons.movers[i].progress
+    let m = w.pistons.movers[i]
+    if m.before < 1.0 {
+        let next = m.progress + 0.5
+        w.carry_along(m, (next - m.progress).to_f64())
+        w.pistons.movers[i].progress = next.min(1.0)
+        return
+    }
+    w.pistons.movers[i].gone = true
+    if !w.is_moving(w.get(m.at)) { return }
+    let next = w.shaped(m.moved, m.at)
+    if next.is_air() {
+        let _ = w.set(m.at, m.moved, 340)
+        w.update_or_destroy(m.moved, next, m.at, 3)
+        return
+    }
+    if w.on(next, "waterlogged") { next = w.switched(next, "waterlogged", false) }
+    let _ = w.set(m.at, next, 67)
+    w.update_one(m.at, w.block_of(next))
+}
+
+fn vector(side: minecraft.block.Side, by: f64) -> minecraft.phys.Vec3 {
+    let d = minecraft.survival.step(side)
+    minecraft.phys.Vec3 { x: by * d.x.to_f64(), y: by * d.y.to_f64(), z: by * d.z.to_f64() }
+}
+
+fn swath(b: minecraft.phys.Aabb, way: minecraft.block.Side, by: f64) -> minecraft.phys.Aabb {
+    match way {
+        .West => minecraft.phys.Aabb { x0: b.x0 - by, x1: b.x0, ..b },
+        .East => minecraft.phys.Aabb { x0: b.x1, x1: b.x1 + by, ..b },
+        .Down => minecraft.phys.Aabb { y0: b.y0 - by, y1: b.y0, ..b },
+        .Up => minecraft.phys.Aabb { y0: b.y1, y1: b.y1 + by, ..b },
+        .North => minecraft.phys.Aabb { z0: b.z0 - by, z1: b.z0, ..b },
+        .South => minecraft.phys.Aabb { z0: b.z1, z1: b.z1 + by, ..b },
+    }
+}
+
+fn way_out(of: minecraft.phys.Aabb, way: minecraft.block.Side, b: minecraft.phys.Aabb) -> f64 {
+    match way {
+        .East => of.x1 - b.x0,
+        .West => b.x1 - of.x0,
+        .Up => of.y1 - b.y0,
+        .Down => b.y1 - of.y0,
+        .South => of.z1 - b.z0,
+        .North => b.z1 - of.z0,
+    }
+}
+
+fn Mover.place(m: Mover, b: minecraft.phys.Aabb) -> minecraft.phys.Aabb {
+    let d = minecraft.survival.step(m.side)
+    b.offset(m.at.x.to_f64() + m.offset() * d.x.to_f64(), m.at.y.to_f64() + m.offset() * d.y.to_f64(), m.at.z.to_f64() + m.offset() * d.z.to_f64())
+}
+
+fn hull(boxes: Vec<minecraft.phys.Aabb>) -> minecraft.phys.Aabb {
+    let all = boxes[0]
+    for b in boxes { all = joined_box(all, b) }
+    all
+}
+
+fn joined_box(a: minecraft.phys.Aabb, b: minecraft.phys.Aabb) -> minecraft.phys.Aabb {
+    minecraft.phys.Aabb { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), z0: a.z0.min(b.z0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1), z1: a.z1.max(b.z1) }
+}
+
+fn World.carry_along(mut w: World, m: Mover, by: f64) {
+    let way = m.way()
+    let solid = m.moved
+    if !m.extends && m.source && w.is_base(m.moved) {
+        let kind = if w.same(m.moved, w.pistons.sticky) { "sticky" } else { "normal" }
+        solid = w.switched(w.with(w.toward(w.pistons.head, w.facing(m.moved)), "type", kind), "short", m.progress > 0.25)
+    }
+    let shape = minecraft.shapes.Placed { shape: w.block_shape(solid), pos: minecraft.phys.Pos { x: 0, y: 0, z: 0 } }
+    let boxes = w.shapes.boxes(shape)
+    if !boxes.is_empty() {
+        let box = m.place(hull(boxes))
+        let area = joined_box(swath(box, way, by), box)
+        let bounces = w.named_like(m.moved, "slime_block")
+        for i in w.bodies_in(area) {
+            let e = w.bodies.all[i].clone()
+            if bounces { e.velocity = thrown(e.velocity, way) }
+            w.push_entity(mut e, m, boxes, way, by)
+            w.keep(e)
+        }
+        if w.bodies.near is .Some(near) && near.box.intersects(area) { w.push_near(near, m, boxes, way, by, bounces) }
+    }
+    if w.named_like(m.moved, "honey_block") && way != .Up && way != .Down {
+        let top = hull(boxes).y1
+        let area = m.place(minecraft.phys.Aabb { x0: 0.0, y0: top, z0: 0.0, x1: 1.0, y1: 1.5000010000000001, z1: 1.0 })
+        for i in w.bodies_in(area) {
+            let e = w.bodies.all[i].clone()
+            if !e.on_ground || !(e.rests_on(m.at) || is_above(area, e.at)) { continue }
+            w.push_body(mut e, way, by, way)
+            w.keep(e)
+        }
+        if w.bodies.near is .Some(near) && near.on_ground && near.box.intersects(area) && is_above(area, near.at) { w.shove(way, by, way, .None) }
+    }
+}
+
+fn is_above(b: minecraft.phys.Aabb, at: minecraft.phys.Vec3) -> bool { at.x >= b.x0 && at.x <= b.x1 && at.z >= b.z0 && at.z <= b.z1 }
+
+fn Entity.rests_on(e: Entity, p: minecraft.pos.Pos) -> bool {
+    let on = e.support ?? return false
+    on.x == p.x && on.y == p.y && on.z == p.z
+}
+
+fn thrown(v: minecraft.phys.Vec3, way: minecraft.block.Side) -> minecraft.phys.Vec3 {
+    let d = vector(way, 1.0)
+    match way {
+        .West | .East => minecraft.phys.Vec3 { x: d.x, ..v },
+        .Down | .Up => minecraft.phys.Vec3 { y: d.y, ..v },
+        .North | .South => minecraft.phys.Vec3 { z: d.z, ..v },
+    }
+}
+
+fn depth_in(m: Mover, boxes: Vec<minecraft.phys.Aabb>, way: minecraft.block.Side, by: f64, box: minecraft.phys.Aabb) -> f64 {
+    let depth = 0.0f64
+    for b in boxes {
+        let path = swath(m.place(b), way, by)
+        if !path.intersects(box) { continue }
+        depth = depth.max(way_out(path, way, box))
+        if depth >= by { break }
+    }
+    depth
+}
+
+fn stuck_by(m: Mover, way: minecraft.block.Side, by: f64, box: minecraft.phys.Aabb) -> Option<f64> {
+    if m.extends || !m.source { return .None }
+    let x = m.at.x.to_f64()
+    let y = m.at.y.to_f64()
+    let z = m.at.z.to_f64()
+    let cell = minecraft.phys.Aabb { x0: 0.0 + x, y0: 0.0 + y, z0: 0.0 + z, x1: 1.0 + x, y1: 1.0 + y, z1: 1.0 + z }
+    if !box.intersects(cell) { return .None }
+    let back = minecraft.survival.opposite(way)
+    let within = minecraft.phys.Aabb {
+        x0: box.x0.max(cell.x0), y0: box.y0.max(cell.y0), z0: box.z0.max(cell.z0), x1: box.x1.min(cell.x1), y1: box.y1.min(cell.y1), z1: box.z1.min(cell.z1)
+    }
+    let depth = way_out(cell, back, box) + 0.01
+    if (depth - (way_out(cell, back, within) + 0.01)).abs() < 0.01 { .Some(depth.min(by) + 0.01) } else { .None }
+}
+
+fn World.push_entity(mut w: World, mut e: Entity, m: Mover, boxes: Vec<minecraft.phys.Aabb>, way: minecraft.block.Side, by: f64) {
+    let depth = depth_in(m, boxes, way, by, e.box())
+    if depth <= 0.0 { return }
+    w.push_body(mut e, way, depth.min(by) + 0.01, way)
+    if stuck_by(m, way, by, e.box()) is .Some(back) { w.push_body(mut e, way, back, minecraft.survival.opposite(way)) }
+}
+
+fn held_back(mut done: minecraft.phys.Vec3, by: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    if by.length_squared() <= 1.0e-7 { return by }
+    let out = minecraft.phys.ZERO
+    if by.x != 0.0 { out.x = rest(mut done.x, by.x) } else if by.y != 0.0 { out.y = rest(mut done.y, by.y) } else { out.z = rest(mut done.z, by.z) }
+    out
+}
+
+fn rest(mut done: f64, by: f64) -> f64 {
+    let sum = (by + done).max(-PUSH_LIMIT).min(PUSH_LIMIT)
+    let left = sum - done
+    done = sum
+    if left.abs() <= 1.0e-5f32.to_f64() { 0.0 } else { left }
+}
+
+fn World.push_body(mut w: World, mut e: Entity, passes: minecraft.block.Side, by: f64, way: minecraft.block.Side) {
+    let from = e.at
+    let push = vector(way, by)
+    w.pistons.passes = .Some(passes)
+    if !e.ghost {
+        if e.pushed_at != w.time { e.pushed = minecraft.phys.ZERO }
+        e.pushed_at = w.time
+        push = held_back(mut e.pushed, push)
+    }
+    if e.ghost || push.length_squared() != 0.0 {
+        if e.kind is .Mob(_) { w.stride(mut e, .Some(push)) } else { w.shift(mut e, push, true) }
+    }
+    let trips = std.mem.replace(mut e.last_trips, [Trip { from: from, to: e.at }])
+    w.brush_again(mut e)
+    e.last_trips = move trips
+    let _ = try e.trips.pop()
+    w.pistons.passes = .None
+}
+
+fn World.push_near(
+    mut w: World, near: Someone, m: Mover, boxes: Vec<minecraft.phys.Aabb>, way: minecraft.block.Side, by: f64, bounces: bool,
+) {
+    let depth = depth_in(m, boxes, way, by, near.box)
+    let flung: Option<minecraft.block.Side> = if bounces { .Some(way) } else { .None }
+    if depth <= 0.0 {
+        if bounces { w.events.push(.Shoved { by: minecraft.phys.ZERO, flung: flung }) }
+        return
+    }
+    w.shove(way, depth.min(by) + 0.01, way, flung)
+    let now = w.bodies.near ?? return
+    if stuck_by(m, way, by, now.box) is .Some(back) { w.shove(way, back, minecraft.survival.opposite(way), .None) }
+}
+
+fn World.shove(mut w: World, passes: minecraft.block.Side, by: f64, way: minecraft.block.Side, flung: Option<minecraft.block.Side>) {
+    let near = w.bodies.near ?? return
+    if w.pistons.pushed_at != w.time { w.pistons.pushed = minecraft.phys.ZERO }
+    w.pistons.pushed_at = w.time
+    let push = held_back(mut w.pistons.pushed, vector(way, by))
+    w.pistons.passes = .Some(passes)
+    let viewer = minecraft.shapes.Viewer { y: near.at.y }
+    let moved = minecraft.player.climb(w, w.shapes, viewer, near.box, near.on_ground, push)
+    w.pistons.passes = .None
+    near.at = near.at.add(moved)
+    let half = ((near.box.x1 - near.box.x0) / 2.0).to_f32().to_f64()
+    let height = (near.box.y1 - near.box.y0).to_f32().to_f64()
+    near.box = minecraft.phys.Aabb {
+        x0: near.at.x - half, y0: near.at.y, z0: near.at.z - half, x1: near.at.x + half, y1: near.at.y + height, z1: near.at.z + half
+    }
+    w.bodies.near = .Some(near)
+    w.events.push(.Shoved { by: moved, flung: flung })
+}

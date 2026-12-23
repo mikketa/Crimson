@@ -45,6 +45,7 @@ pub enum Event {
     Primed { at: minecraft.pos.Pos, turn: f64 }
     Exploded { at: minecraft.phys.Vec3, power: f32 }
     Knocked { push: minecraft.phys.Vec3, harm: f32 }
+    Shoved { by: minecraft.phys.Vec3, flung: Option<minecraft.block.Side> }
 }
 
 @derive(Copy)
@@ -88,6 +89,7 @@ pub struct World {
     resistances: Vec<f32>
     meal: Meal
     crafts: Crafts
+    pistons: Pistons
     changed: Vec<minecraft.pos.Pos>
     before: Vec<minecraft.block.State> = []
     events: Vec<Event>
@@ -119,6 +121,7 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let crafts = Crafts.load(root, mut forest.recipes, mut l, loot)?
     let touches = touches_of(l.terrain.generator.states)
     let resistances = resistances_of(l.terrain.generator.states, items.hardness.hardness)
+    let pistons = Pistons.new(l.terrain.generator.states)
     let moves = minecraft.movement.Rules.new(root, minecraft.block.States.new())?
     let herds = Herds.new(root, l.terrain.generator.states, mut items, seed)?
     l.random = minecraft.random.RandomSource.legacy(seed)
@@ -127,7 +130,7 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
         asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
         forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new(), herds: move herds
-        moves: move moves, touches: move touches, resistances: move resistances, meal: move meal, crafts: move crafts, changed: [], events: [], gaps: []
+        moves: move moves, touches: move touches, resistances: move resistances, meal: move meal, crafts: move crafts, pistons: move pistons, changed: [], events: [], gaps: []
     }
 }
 
@@ -135,6 +138,9 @@ impl minecraft.collision.Level for World {
     fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State { s.get(minecraft.pos.at(pos.x, pos.y, pos.z)) }
     fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.level.slot(x >> 4, z >> 4) != minecraft.level.UNLOADED }
     fn min_y(s: Self) -> i32 { s.level.terrain.generator.world_min_y }
+    fn has_movers(s: Self) -> bool { !s.pistons.movers.is_empty() }
+    fn mover_holds(s: Self, pos: minecraft.phys.Pos, side: minecraft.block.Side) -> bool { s.holds(minecraft.pos.at(pos.x, pos.y, pos.z), side) }
+    fn mover(s: Self, pos: minecraft.phys.Pos) -> u16 { s.mover_shape(minecraft.pos.at(pos.x, pos.y, pos.z)) }
 }
 
 pub fn World.add(mut w: World, move chunk: minecraft.chunk.Chunk, move biomes: Vec<u32>) {
@@ -204,7 +210,10 @@ fn World.focus(mut w: World, p: minecraft.pos.Pos) {
 
 pub fn World.survives(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
     w.see(state, p)
-    minecraft.survival.survives(w.level, state, p)
+    let held = w.prop_up(state, p)
+    let survives = minecraft.survival.survives(w.level, state, p)
+    w.let_down(held)
+    survives
 }
 
 fn World.see(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
@@ -256,7 +265,11 @@ fn World.updated(
         let _ = w.level.slots[slot].ticked.insert(w.level.tick_key(p, state, false))
     }
     let before = w.level.random.clone()
-    let next = minecraft.neighbors.updated(mut w.level, state, p, side, other)
+    let held = w.prop_up(state, p)
+    let beside = p.plus(minecraft.survival.step(side))
+    let seen = if !held.is_empty() && w.is_moving(other) && w.is_moving(w.get(beside)) { w.get(beside) } else { other }
+    let next = minecraft.neighbors.updated(mut w.level, state, p, side, seen)
+    w.let_down(held)
     let ticks = std.mem.replace(mut w.level.slots[slot].ticks, [])
     w.level.slots[slot].ticked = Set.new()
     for t in ticks { w.ask_again(t.at, t.state, t.fluid, before) }
@@ -293,6 +306,7 @@ fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, f
     w.before.push(old)
     w.count(p, old, state)
     let moved = flags & MOVED != 0
+    if w.is_moving(old) && !w.same(old, state) { w.lose_mover(p) }
     if !w.same(old, state) && flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state) }
     if (!w.same(old, state) || w.act(state) is .Rail { .. }) && (flags & NEIGHBORS != 0 || moved) { w.removed(old, p, moved) }
     if !w.same(w.get(p), state) { return .None }
@@ -304,19 +318,22 @@ pub fn World.set(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.Stat
     if !w.level.inside(p.y) { return false }
     let old = w.put(p, state, flags) ?? return false
     if w.get(p) != state { return true }
+    if flags & CLIENTS != 0 { w.herds.seen.forget(p) }
     if w.bodies.awake && flags & CLIENTS != 0 { w.reroute(p, old, state) }
     if flags & NEIGHBORS != 0 { w.update_around(p, w.block_of(old)) }
     if flags & KNOWN_SHAPE == 0 && limit > 0 {
         let rest = flags & 0xFFFF_FFDE
         w.reshape_corners(old, p, rest, limit - 1)
-        for side in SHAPE_ORDER {
-            w.add_update(.Shape {
-                side: minecraft.survival.opposite(side), state: state, at: p.plus(minecraft.survival.step(side)), flags: rest, limit: limit - 1
-            })
-        }
+        w.reshape(p, state, rest, limit - 1)
         w.reshape_corners(state, p, rest, limit - 1)
     }
     true
+}
+
+fn World.reshape(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, flags: u32, limit: i32) {
+    for side in SHAPE_ORDER {
+        w.add_update(.Shape { side: minecraft.survival.opposite(side), state: state, at: p.plus(minecraft.survival.step(side)), flags: flags, limit: limit })
+    }
 }
 
 pub fn World.remove(mut w: World, p: minecraft.pos.Pos, moved: bool = false) -> bool {
@@ -428,6 +445,7 @@ pub fn World.tick(mut w: World) {
     if w.weather.advances { w.weather.clock += 1 }
     w.weather.darken()
     w.time += 1
+    w.pistons.handling = true
     w.blocks.collect(w.time)
     while w.blocks.take() is .Some(due) {
         let state = w.get(due.at)
@@ -439,6 +457,9 @@ pub fn World.tick(mut w: World) {
         if fluid_number(fluid.kind) == due.kind { w.tick_fluid(due.at, fluid) }
     }
     for (x, z) in w.ticking.clone() { w.tick_chunk(x, z) }
+    w.run_deals()
+    w.pistons.handling = false
     if w.bodies.awake { w.tick_bodies() }
+    w.tick_movers()
     w.settle()
 }

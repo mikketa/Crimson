@@ -159,9 +159,7 @@ fn Mob.toll(m: Mob, ground: i32) -> f32 {
     TOLLS[ground.to_u64()]
 }
 
-fn World.ground(w: World, x: i32, y: i32, z: i32) -> i32 { w.herds.grounds[w.get(minecraft.pos.at(x, y, z)).id.to_u64()] }
-
-fn World.ground_around(w: World, x: i32, y: i32, z: i32) -> i32 {
+fn World.ground_around(mut w: World, x: i32, y: i32, z: i32) -> i32 {
     for dx in -1..=1i32 {
         for dy in -1..=1i32 {
             for dz in -1..=1i32 {
@@ -177,7 +175,7 @@ fn World.ground_around(w: World, x: i32, y: i32, z: i32) -> i32 {
     WALKABLE
 }
 
-pub fn World.ground_of(w: World, x: i32, y: i32, z: i32) -> i32 {
+pub fn World.ground_of(mut w: World, x: i32, y: i32, z: i32) -> i32 {
     let own = w.ground(x, y, z)
     if own != OPEN || y < w.level.terrain.generator.world_min_y + 1 { return own }
     let under = w.ground(x, y - 1, z)
@@ -188,14 +186,14 @@ pub fn World.ground_of(w: World, x: i32, y: i32, z: i32) -> i32 {
     w.ground_around(x, y, z)
 }
 
-fn World.ground_for(w: World, mut s: Search, x: i32, y: i32, z: i32) -> i32 {
+fn World.ground_for(mut w: World, mut s: Search, x: i32, y: i32, z: i32) -> i32 {
     if s.grounds.lookup((x, y, z)) is .Some(known) { return known }
     let found = w.widest(s, x, y, z)
     let _ = s.grounds.insert((x, y, z), found)
     found
 }
 
-fn World.widest(w: World, s: Search, x: i32, y: i32, z: i32) -> i32 {
+fn World.widest(mut w: World, s: Search, x: i32, y: i32, z: i32) -> i32 {
     let wide = (s.width + 1.0).to_i32()
     let seen: u32 = 0
     for dx in 0..wide {
@@ -230,7 +228,7 @@ fn World.widest(w: World, s: Search, x: i32, y: i32, z: i32) -> i32 {
 
 pub fn World.floor_level(w: World, x: i32, y: i32, z: i32) -> f64 {
     let p = minecraft.phys.Pos { x: x, y: y - 1, z: z }
-    let shape = w.shapes.collision(w.get(minecraft.pos.at(x, y - 1, z)), p, minecraft.shapes.Viewer.nobody())
+    let shape = w.solid_of(w.get(minecraft.pos.at(x, y - 1, z)), p)
     p.y.to_f64() + if shape.shape == minecraft.shapes.EMPTY { 0.0 } else { w.shapes.top(shape) }
 }
 
@@ -278,7 +276,7 @@ fn World.reaches_straight(w: World, e: Entity, to: Node) -> bool {
     true
 }
 
-fn World.accept(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
+fn World.accept(mut w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
     if w.stand_level(x, y, z) - height > JUMP { return .None }
     let ground = w.ground_for(mut s, x, y, z)
     let toll = s.mob.toll(ground)
@@ -302,7 +300,7 @@ fn World.accept(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump
     best
 }
 
-fn World.jump_on(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
+fn World.jump_on(mut w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jump: i32, height: f64, dir: (i32, i32), current: i32) -> Option<u64> {
     let .Some(above) = w.accept(mut s, e, x, y + 1, z, jump - 1, height, dir, current) else { return .None }
     let node = s.nodes[above]
     if s.width >= 1.0 || (node.ground != OPEN && node.ground != WALKABLE) { return .Some(above) }
@@ -315,7 +313,7 @@ fn World.jump_on(w: World, mut s: Search, e: Entity, x: i32, y: i32, z: i32, jum
     if w.is_hit(e, box) { .None } else { .Some(above) }
 }
 
-fn World.drop_to(w: World, mut s: Search, x: i32, y: i32, z: i32) -> u64 {
+fn World.drop_to(mut w: World, mut s: Search, x: i32, y: i32, z: i32) -> u64 {
     let at = y - 1
     while at >= w.level.terrain.generator.world_min_y {
         if y - at > 3 { return s.wall(x, at, z) }
@@ -340,7 +338,7 @@ fn Search.is_corner_open(s: Search, here: Node, a: Option<u64>, b: Option<u64>) 
     (ns.y < here.y || ns.toll >= 0.0 || slips) && (ew.y < here.y || ew.toll >= 0.0 || slips)
 }
 
-fn World.steps_from(w: World, mut s: Search, e: Entity, i: u64) -> Vec<u64> {
+fn World.steps_from(mut w: World, mut s: Search, e: Entity, i: u64) -> Vec<u64> {
     let here = s.nodes[i]
     let above = w.ground_for(mut s, here.x, here.y + 1, here.z)
     let current = w.ground_for(mut s, here.x, here.y, here.z)
@@ -429,7 +427,7 @@ fn apart(a: Node, x: i32, y: i32, z: i32) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-fn World.can_start(w: World, mut s: Search, x: i32, y: i32, z: i32) -> bool {
+fn World.can_start(mut w: World, mut s: Search, x: i32, y: i32, z: i32) -> bool {
     let ground = w.ground_for(mut s, x, y, z)
     ground != OPEN && s.mob.toll(ground) >= 0.0
 }
@@ -453,7 +451,7 @@ fn World.start_level(w: World, e: Entity) -> i32 {
     y
 }
 
-fn World.first_node(w: World, mut s: Search, e: Entity) -> u64 {
+fn World.first_node(mut w: World, mut s: Search, e: Entity) -> u64 {
     let y = w.start_level(e)
     let p = e.at.block()
     let x = p.x
@@ -476,7 +474,7 @@ fn World.first_node(w: World, mut s: Search, e: Entity) -> u64 {
     n
 }
 
-pub fn World.find_way(w: World, e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
+pub fn World.find_way(mut w: World, e: Entity, to: minecraft.pos.Pos, reach: i32) -> Option<Way> {
     let .Mob(mob) = e.kind else { return .None }
     let (width, height) = e.size()
     let p = e.at.block()

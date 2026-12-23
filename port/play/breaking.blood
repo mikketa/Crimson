@@ -5,6 +5,7 @@ namespace minecraft.living
 pub fn World.hit(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     match w.family(state) {
         "redstone_ore" => w.kindle(state, p),
+        "note_block" => w.play_note(state, p),
         "dragon_egg" => w.missing(state),
         _ => (),
     }
@@ -65,12 +66,17 @@ pub fn World.break_block(
             w.throw_item(w.items.stack(w.short_name(state)), corner)
         },
         "tripwire" => if shears { let _ = w.set(p, w.switched(state, "disarmed", true), 260) },
-        "piston_head" | "creaking_heart" => w.missing(state),
+        "piston_head" => if creative && w.fitting_base(state, p) is .Some(base) { let _ = w.destroy(base, false) },
+        "creaking_heart" => w.missing(state),
         "tnt" => if !creative && w.on(state, "unstable") { let _ = w.prime(p) },
         _ => (),
     }
     if !state.is_air() { w.events.push(.Broken { at: p, state: state, by_hand: true }) }
     let changed = w.remove(p)
+    if changed && family == "moving_piston" {
+        let base = p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(state))))
+        if w.is_base(w.get(base)) && w.on(w.get(base), "extended") { let _ = w.remove(base) }
+    }
     if creative { return held }
     let resisted = if shears { !w.level.traits.has(w.sets.fire, state) } else { w.items.hardness.hardness[w.block_of(state)] != 0.0 }
     let left = w.items.worn(held, resisted)

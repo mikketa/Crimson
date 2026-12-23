@@ -193,7 +193,7 @@ fn gives(source: Source) -> bool {
     }
 }
 
-fn World.holds_rail(w: World, p: minecraft.pos.Pos) -> bool { w.level.terrain.generator.states.sturdy(w.get(p), .Up, .Rigid) }
+fn World.holds_rail(w: World, p: minecraft.pos.Pos) -> bool { w.holds(p, .Up, .Rigid) }
 
 fn World.carried(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, forward: bool, depth: i32) -> bool {
     if depth >= 8 { return false }

@@ -97,9 +97,7 @@ fn World.toward(w: World, state: minecraft.block.State, side: minecraft.block.Si
     w.with(state, "facing", minecraft.survival.side_name(side))
 }
 
-fn World.supports(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
-    w.level.terrain.generator.states.sturdy(w.get(p), side, .Full)
-}
+fn World.supports(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool { w.holds(p, side) }
 
 fn World.attaches(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
     minecraft.survival.attaches(w.level, w.get(p.plus(minecraft.survival.step(side))), minecraft.survival.opposite(side))
@@ -465,10 +463,10 @@ fn World.hinge_is_right(w: World, s: Spot) -> bool {
     let left = s.at.plus(minecraft.survival.step(minecraft.survival.opposite(minecraft.neighbors.clockwise(ahead))))
     let balance: i32 = 0
     for p in [left, left.above()] {
-        if w.shapes.is_full(w.get(p)) { balance -= 1 }
+        if w.is_cube(p) { balance -= 1 }
     }
     for p in [right, right.above()] {
-        if w.shapes.is_full(w.get(p)) { balance += 1 }
+        if w.is_cube(p) { balance += 1 }
     }
     let door_left = w.act(w.get(left)) is .Door { .. } && w.is(w.get(left), "half", "lower")
     let door_right = w.act(w.get(right)) is .Door { .. } && w.is(w.get(right), "half", "lower")
@@ -742,7 +740,8 @@ fn World.finish(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
         },
         "mossy_carpet" => w.drape_above(state, p.above()),
         "repeater" => if w.repeats(state, p) { w.ask(p, state, 1) },
-        "comparator" | "piston" | "tripwire_hook" | "crafter" | "command_block" => w.missing(state),
+        "piston" => w.check_piston(state, p),
+        "comparator" | "tripwire_hook" | "crafter" | "command_block" => w.missing(state),
         _ => if w.short_name(state).starts_with("wither_skeleton_") { w.missing(state) },
     }
 }

@@ -62,6 +62,10 @@ fn World.pop(mut w: World, p: minecraft.pos.Pos, stack: minecraft.items.Stack) {
 }
 
 pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack, breaker: bool = false) {
+    if w.is_moving(state) {
+        if w.mover(p) is .Some(i) { w.drop(w.pistons.movers[i].moved, p, tool, breaker) }
+        return
+    }
     let block = w.block_of(state)
     let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.item, breaker: breaker }
     for stack in w.loot.roll(w.items, block, broken) { w.pop(p, stack) }

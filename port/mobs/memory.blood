@@ -1,0 +1,33 @@
+// What the game remembers of the ground that walkers looked at, 4096 blocks at most, each in the slot that its place gives. Port of PathTypeCache.
+// A block that changes without a word to the clients, like the ones that a piston moves, isn't forgotten: walkers still see what was there.
+namespace minecraft.living
+
+const SLOTS: u64 = 4096
+const UNSEEN: i32 = -1
+
+pub struct Memory { places: Vec<minecraft.pos.Pos>, kinds: Vec<i32> }
+
+fn Memory.new() -> Memory { Memory { places: Vec.filled(SLOTS, minecraft.pos.ZERO), kinds: Vec.filled(SLOTS, UNSEEN) } }
+
+@overflow(wrap)
+fn slot_of(p: minecraft.pos.Pos) -> u64 {
+    let key = ((p.x.to_i64() & 0x3FFFFFF) << 38 | (p.z.to_i64() & 0x3FFFFFF) << 12 | p.y.to_i64() & 0xFFF).to_u64()
+    let mixed = key * 0x9E3779B97F4A7C15
+    mixed = mixed ^ (mixed >> 32)
+    (mixed ^ (mixed >> 16)) % SLOTS
+}
+
+fn Memory.forget(mut m: Memory, p: minecraft.pos.Pos) {
+    let i = slot_of(p)
+    if m.places[i] == p { m.kinds[i] = UNSEEN }
+}
+
+fn World.ground(mut w: World, x: i32, y: i32, z: i32) -> i32 {
+    let p = minecraft.pos.at(x, y, z)
+    let i = slot_of(p)
+    if w.herds.seen.places[i] == p && w.herds.seen.kinds[i] != UNSEEN { return w.herds.seen.kinds[i] }
+    let kind = w.herds.grounds[w.get(p).id.to_u64()]
+    w.herds.seen.places[i] = p
+    w.herds.seen.kinds[i] = kind
+    kind
+}

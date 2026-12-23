@@ -93,7 +93,9 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         .Note => {
             let block = w.items.block(c.held)
             if c.hit.side == .Up && block is .Some(top) && minecraft.hardness.is_head(w.items.hardness.instruments[w.block_of(top)]) { return .Passed }
-            let _ = w.set(p, w.cycled(state, "note"))
+            let next = w.cycled(state, "note")
+            let _ = w.set(p, next)
+            w.play_note(next, p)
             return .Done
         },
         .Wire => return w.toggle_wire(state, p),
@@ -173,7 +175,11 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         _ => (),
     }
     match name {
-        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" | "moving_piston" => w.gap(state),
+        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" => w.gap(state),
+        "moving_piston" => if w.mover(p) is .None {
+            let _ = w.remove(p)
+            .Consumed
+        } else { .Passed },
         "test_instance_block" => if c.gaze.operator { w.gap(state) } else { .Passed },
         "sweet_berry_bush" => if w.number(state, "age") > 1 { w.gap(state) } else { .Passed },
         "cauldron" | "water_cauldron" | "powder_snow_cauldron" | "lava_cauldron" => {

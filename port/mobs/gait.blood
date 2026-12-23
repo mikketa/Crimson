@@ -6,10 +6,10 @@ namespace minecraft.living
 const CREATURE_STEP: f32 = 0.6
 const SWIM: f32 = 0.02
 
-pub fn World.stride(mut w: World, mut e: Entity) {
-    let wanted = e.velocity
+pub fn World.stride(mut w: World, mut e: Entity, push: Option<minecraft.phys.Vec3> = .None) {
+    let wanted = push ?? e.velocity
     if e.stuck.length_squared() > MARGIN {
-        wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z)
+        if push is .None { wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z) }
         e.stuck = minecraft.phys.ZERO
         e.velocity = minecraft.phys.ZERO
     }

@@ -1,6 +1,6 @@
 // What each block does when it is placed or removed, when a block beside it changes, and when its tick comes.
 // `acts_of` gives every block its part. A `Gap` is a block whose reaction isn't ported: it stays as it is and its name goes to `gaps`.
-// Not ported: pistons, comparators, dispensers, droppers, crafters, tripwires, sculk, shelves, golems, creaking hearts and sniffer eggs.
+// Not ported: comparators, dispensers, droppers, crafters, tripwires, sculk, shelves, golems, creaking hearts and sniffer eggs.
 namespace minecraft.living
 
 const HEAVY_TICKS: i32 = 2
@@ -54,6 +54,9 @@ pub enum Act {
     Ghast
     Gap
     Golem
+    Piston
+    PistonHead
+    Moving
 }
 
 @derive(Copy)
@@ -119,7 +122,10 @@ fn acts_of(s: minecraft.block.States) -> Vec<Act> {
             "tnt" => .Tnt,
             "nether_portal" => .Portal,
             "dried_ghast" => .Ghast,
-            "comparator" | "piston" | "piston_head" | "moving_piston" | "dispenser" | "crafter" | "tripwire" | "tripwire_hook" | "shelf"
+            "piston" => .Piston,
+            "piston_head" => .PistonHead,
+            "moving_piston" => .Moving,
+            "comparator" | "dispenser" | "crafter" | "tripwire" | "tripwire_hook" | "shelf"
                 | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" | "creaking_heart" | "command_block"
                 | "structure_block" | "test_block" | "sniffer_egg" | "potent_sulfur" => .Gap,
             _ => match name {
@@ -178,6 +184,7 @@ fn World.placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
             w.ask(p, state, delay)
         },
         .Tnt => if fresh { w.set_off(p) },
+        .Piston => if fresh { w.check_piston(state, p) },
         .Golem => if fresh && w.near_golem(p) { w.missing(state) },
         .Gap => w.missing(state),
         _ => (),
@@ -212,6 +219,7 @@ fn World.removed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Po
         .Repeater => if !moved { w.update_front(state, p) },
         .Rod => if w.on(state, "powered") { w.update_behind(state, p) },
         .Observer => if w.on(state, "powered") && w.blocks.is_waiting(p, block) { w.update_front(state, p) },
+        .PistonHead => if w.fitting_base(state, p) is .Some(base) { let _ = w.destroy(base, true) },
         .Gap => w.missing(state),
         _ => (),
     }
@@ -246,6 +254,7 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
         },
         .Bell | .Note => {
             let signal = w.has_signal(p)
+            if signal && !w.on(state, "powered") && w.act(state) is .Note { w.play_note(state, p) }
             if signal != w.on(state, "powered") { let _ = w.set(p, w.switched(state, "powered", signal)) }
         },
         .Hopper => w.set_hopper(state, p),
@@ -277,6 +286,8 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
         .Sponge => w.soak(p),
         .Thaw => if by == w.block_of(state) && w.ices_around(state, p) < 2 { w.melt(p) },
         .Tnt => w.set_off(p),
+        .Piston => w.check_piston(state, p),
+        .PistonHead => if w.survives(state, p) { w.update_one(p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(state)))), by) },
         .Gap => w.missing(state),
         _ => (),
     }

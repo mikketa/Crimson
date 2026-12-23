@@ -180,8 +180,9 @@ pub fn World.explode(mut w: World, center: minecraft.phys.Vec3, power: f32, by_p
         if !bomb {
             if by_player { w.reward(state, p) }
             if w.short_name(state).starts_with("infested_") || w.short_name(state) == "bee_nest" || w.short_name(state) == "beehive" { w.missing(state) }
-            let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: 0, breaker: true }
-            for stack in w.loot.roll(w.items, w.block_of(state), broken) { if !stack.is_empty() { w.pile_up(mut piles, stack, p) } }
+            let whole = if w.mover(p) is .Some(i) { w.pistons.movers[i].moved } else { state }
+            let broken = minecraft.loot.Broken { state: whole, above: w.get(p.above()), below: w.get(p.below()), tool: 0, breaker: true }
+            for stack in w.loot.roll(w.items, w.block_of(whole), broken) { if !stack.is_empty() { w.pile_up(mut piles, stack, p) } }
         }
         let _ = w.set(p, minecraft.block.AIR)
         if bomb { w.charge(p, w.level.random.next_double() * 6.2831854820251465, true, by_player) }

@@ -29,6 +29,7 @@ pub struct Herds {
     mixes: Map<(u64, u64), u64>
     spoils: Vec<Spoils>
     spoils_of: Map<str, u64>
+    seen: Memory
     turned: bool = false
     out: i32 = -1
 }
@@ -42,7 +43,7 @@ pub fn Herds.new(root: str, states: minecraft.block.States, mut items: minecraft
     let grounds = grounds_of(states, mut tags, passable)?
     let h = Herds {
         passable: move passable, grounds: move grounds, edible: tags.get(states, "edible_for_sheep")?
-        foods: [], mixes: Map.new(), spoils: [], spoils_of: Map.new()
+        foods: [], mixes: Map.new(), spoils: [], spoils_of: Map.new(), seen: Memory.new()
     }
     for name in FARM {
         let text = std.sys.Fs.read_text("$root/minecraft/tags/item/${name}_food.json")?

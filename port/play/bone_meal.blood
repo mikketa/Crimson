@@ -138,7 +138,7 @@ fn World.meadow(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
             let y = w.roll(3) - 1
             y = y * w.roll(3) / 2
             at = at.offset(x, y, w.roll(3) - 1)
-            if !w.same(w.get(at.below()), state) || w.shapes.is_full(w.get(at)) {
+            if !w.same(w.get(at.below()), state) || w.is_cube(at) {
                 lost = true
                 break
             }
@@ -405,7 +405,7 @@ pub fn World.plant_underwater(mut w: World, p: minecraft.pos.Pos, side: Option<m
             let y = w.roll(3) - 1
             y = y * w.roll(3) / 2
             at = at.offset(x, y, w.roll(3) - 1)
-            if w.shapes.is_full(w.get(at)) {
+            if w.is_cube(at) {
                 lost = true
                 break
             }
