@@ -34,7 +34,7 @@ pub fn Generator.load(root: str, settings: str, seed: i64) -> Generator
     let text = l.read("noise_settings", settings)?
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
-    if c.field("legacy_random_source")?.as_bool()? { fail minecraft.density_json.Unsupported { what: "legacy_random_source" } }
+    if c.field("legacy_random_source")?.as_bool()? { l = minecraft.density_json.Loader.new(root, seed, true) }
     let final_density = compiled(mut l, c.field("noise_router")?, "final_density")?
     let aquifers: Option<minecraft.aquifer.Functions> = match c.get_field("aquifers")? {
         .Some(a) => {

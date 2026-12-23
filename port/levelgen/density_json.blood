@@ -1,5 +1,6 @@
 // Reads density functions and noises from the worldgen JSON files of the player's own copy of the game.
-// `root` is the `data` folder of the game. Only dimensions without `legacy_random_source` are seeded like Java.
+// `root` is the `data` folder of the game. `legacy` is `legacy_random_source` of the noise settings.
+// Density functions seed the two noises of Nether biomes in their own way, whatever the settings: `density_noise` does it.
 namespace minecraft.density_json
 
 pub struct Unsupported { what: str }
@@ -8,14 +9,19 @@ pub struct Loader {
     root: str
     graph: minecraft.density.Graph
     random: minecraft.random.Positional
+    seed: i64
+    legacy: bool
     functions: Map<str, u64>
     noises: Map<str, u64>
 }
 
-pub fn Loader.new(root: str, seed: i64) -> Loader {
-    let random = minecraft.random.RandomSource.xoroshiro(seed)
+pub fn Loader.new(root: str, seed: i64, legacy: bool = false) -> Loader {
+    let random = if legacy { minecraft.random.RandomSource.legacy(seed) } else { minecraft.random.RandomSource.xoroshiro(seed) }
     let positional = random.fork_positional()
-    Loader { root: root.clone(), graph: minecraft.density.Graph.new(), random: positional, functions: Map.new(), noises: Map.new() }
+    Loader {
+        root: root.clone(), graph: minecraft.density.Graph.new(), random: positional, seed: seed, legacy: legacy
+        functions: Map.new(), noises: Map.new()
+    }
 }
 
 fn qualified(id: str) -> str { if id.contains(":") { id.clone() } else { "minecraft:$id" } }
@@ -31,11 +37,9 @@ fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std
 
 fn field_number(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { number(c.field(key)?)? }
 
-fn Loader.noise(mut l: Loader, name: str) -> u64
+fn Loader.normal_noise(l: Loader, id: str) -> minecraft.synth.NormalNoise
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
 {
-    let id = qualified(name)
-    if l.noises.lookup(id) is .Some(known) { return known }
     let text = l.read("noise", id)?
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
@@ -45,14 +49,48 @@ fn Loader.noise(mut l: Loader, name: str) -> u64
         let items = list
         while items.next_elem()? is .Some(m) { modifiers.push(m.as_f64()?) }
     }
-    let n = minecraft.synth.NormalNoise.new(
+    minecraft.synth.NormalNoise.new(
         c.field("base_octave")?.as_i64()?.to_i32(), c.u64_or("octave_count", 1)?, c.f64_or("base_amplitude", 1.0)?, modifiers,
     )
-    let random = l.random.from_hash_of(id)
-    l.graph.noises.push(n.create(mut random))
+}
+
+fn Loader.keep_noise(mut l: Loader, key: str, move noise: minecraft.synth.NoiseStack) -> u64 {
+    l.graph.noises.push(move noise)
     let index = l.graph.noises.len() - 1
-    l.noises.insert(id, index)
+    l.noises.insert(key.clone(), index)
     index
+}
+
+fn Loader.noise(mut l: Loader, name: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let id = qualified(name)
+    if l.noises.lookup(id) is .Some(known) { return known }
+    let n = l.normal_noise(id)?
+    let random = l.random.from_hash_of(id)
+    l.keep_noise(id, n.create(mut random))
+}
+
+@overflow(wrap)
+fn Loader.density_noise(mut l: Loader, name: str) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let id = qualified(name)
+    let offset: i64 = match id {
+        "minecraft:nether/temperature" => 0,
+        "minecraft:nether/vegetation" => 1,
+        _ => return l.noise(id)?,
+    }
+    let key = "legacy $id"
+    if l.noises.lookup(key) is .Some(known) { return known }
+    let n = l.normal_noise(id)?
+    if n.last_octave() > 0 { fail Unsupported { what: "positive octaves in $id" } }
+    let random = minecraft.random.RandomSource.legacy(l.seed + offset)
+    l.keep_noise(key, n.create_legacy(mut random))
+}
+
+fn Loader.terrain_random(l: Loader) -> minecraft.random.RandomSource {
+    if l.legacy { minecraft.random.RandomSource.legacy(l.seed) } else { l.random.from_hash_of("minecraft:terrain") }
 }
 
 pub fn Loader.parse(mut l: Loader, text: str) -> u64
@@ -103,10 +141,21 @@ fn Loader.binary(mut l: Loader, c: std.json.Cursor, kind: minecraft.density.Bina
     l.graph.add(minecraft.density.Op.Map2 { kind: kind, left: left, right: right })
 }
 
+fn Loader.rounded(mut l: Loader, c: std.json.Cursor, kind: minecraft.density.Rounding) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
+{
+    let input = l.input(c, "input")?
+    let multiple = match c.get_field("multiple")? {
+        .Some(f) => l.function(f)?,
+        .None => l.graph.constant(1.0),
+    }
+    l.graph.add(minecraft.density.Op.Round { kind: kind, input: input, multiple: multiple })
+}
+
 fn Loader.shifted(mut l: Loader, c: std.json.Cursor, y: f64) -> u64
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, Unsupported }
 {
-    let noise = l.noise(c.field("noise")?.as_str()?)?
+    let noise = l.density_noise(c.field("noise")?.as_str()?)?
     let zero = l.graph.constant(0.0)
     let four = l.graph.constant(4.0)
     let base = l.graph.add(minecraft.density.Op.Noise { noise: noise, xz: 0.25, y: y, shift_x: zero, shift_y: zero, shift_z: zero })
@@ -156,6 +205,16 @@ fn tiling(name: str) -> minecraft.density.Tiling fails { Unsupported } {
     }
 }
 
+fn metric(name: str) -> minecraft.density.Metric fails { Unsupported } {
+    match name {
+        "euclidean" => minecraft.density.Metric.Euclidean,
+        "euclidean_squared" => minecraft.density.Metric.EuclideanSquared,
+        "manhattan" => minecraft.density.Metric.Manhattan,
+        "chebyshev" => minecraft.density.Metric.Chebyshev,
+        other => fail Unsupported { what: "metric $other" },
+    }
+}
+
 fn whole(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad } { c.field(key)?.as_i64()?.to_i32() }
 
 pub fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
@@ -187,7 +246,7 @@ pub fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
         "minecraft:min" => l.binary(c, minecraft.density.Binary.Min)?,
         "minecraft:max" => l.binary(c, minecraft.density.Binary.Max)?,
         "minecraft:noise" => {
-            let noise = l.noise(c.field("noise")?.as_str()?)?
+            let noise = l.density_noise(c.field("noise")?.as_str()?)?
             let sx = l.shift(c, "shift_x")?
             let sy = l.shift(c, "shift_y")?
             let sz = l.shift(c, "shift_z")?
@@ -198,11 +257,11 @@ pub fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
         "minecraft:shift" => l.shifted(c, 0.25)?,
         "minecraft:shift_a" => l.shifted(c, 0.0)?,
         "minecraft:shift_b" => {
-            let noise = l.noise(c.field("noise")?.as_str()?)?
+            let noise = l.density_noise(c.field("noise")?.as_str()?)?
             l.graph.add(minecraft.density.Op.ShiftB { noise: noise })
         },
         "minecraft:old_blended_noise" => {
-            let random = l.random.from_hash_of("minecraft:terrain")
+            let random = l.terrain_random()
             let n = minecraft.synth.BlendedNoise.new(
                 mut random, c.field("xz_scale")?.as_f64()?, c.field("y_scale")?.as_f64()?, c.field("xz_factor")?.as_f64()?,
                 c.field("y_factor")?.as_f64()?, c.field("smear_scale_multiplier")?.as_f64()?,
@@ -210,6 +269,27 @@ pub fn Loader.function(mut l: Loader, c: std.json.Cursor) -> u64
             l.graph.blended.push(move n)
             l.graph.add(minecraft.density.Op.Blended { noise: l.graph.blended.len() - 1 })
         },
+        "minecraft:end_outer_islands" => {
+            if l.graph.islands.is_empty() { l.graph.islands.push(minecraft.synth.EndIslands.new(l.seed)) }
+            l.graph.add(minecraft.density.Op.EndIslands { noise: 0 })
+        },
+        "minecraft:distance_to_point" => {
+            let point: Vec<i32> = []
+            let items = c.field("point")?
+            while items.next_elem()? is .Some(at) { point.push(at.as_i64()?.to_i32()) }
+            if point.len() != 3 { fail Unsupported { what: "point without 3 coordinates" } }
+            let kind = metric(c.field("metric")?.as_str()?)?
+            l.graph.add(minecraft.density.Op.Distance { metric: kind, x: point[0], y: point[1], z: point[2] })
+        },
+        "minecraft:pow" => {
+            let base = l.input(c, "base")?
+            let exponent = l.input(c, "exponent")?
+            l.graph.add(minecraft.density.Op.Pow { base: base, exponent: exponent })
+        },
+        "minecraft:floor" => l.rounded(c, minecraft.density.Rounding.Floor)?,
+        "minecraft:round" => l.rounded(c, minecraft.density.Rounding.Round)?,
+        "minecraft:ceil" => l.rounded(c, minecraft.density.Rounding.Ceil)?,
+        "minecraft:truncate" => l.rounded(c, minecraft.density.Rounding.Truncate)?,
         "minecraft:gradient" => {
             let tiles = tiling(c.str_or("tiling", "clamp_to_edge")?)?
             l.graph.add(minecraft.density.Op.Gradient {

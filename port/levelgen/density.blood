@@ -17,6 +17,12 @@ pub enum Unary { Abs, Square, Cube, Sqrt, HalfNegative, QuarterNegative, Recipro
 pub enum Binary { Add, Sub, Mul, Div, Min, Max }
 
 @derive(Copy, Eq)
+pub enum Rounding { Floor, Round, Ceil, Truncate }
+
+@derive(Copy, Eq)
+pub enum Metric { Euclidean, EuclideanSquared, Manhattan, Chebyshev }
+
+@derive(Copy, Eq)
 pub enum Tiling { Clamp, Repeat, Mirror }
 
 @derive(Copy, Eq)
@@ -39,6 +45,10 @@ pub enum Op {
     Cache { input: u64, unused: u8 = 0 }
     Prepared { input: u64, unused: u8 = 0 }
     Neutral { bits: u32, axes: u8 }
+    EndIslands { noise: u64, unused: u8 = 0 }
+    Distance { metric: Metric, x: i32, y: i32, z: i32 }
+    Pow { base: u64, exponent: u64 }
+    Round { kind: Rounding, input: u64, multiple: u64 }
 }
 
 @derive(Copy)
@@ -55,12 +65,13 @@ pub struct Graph {
     nodes: Vec<Node>
     noises: Vec<minecraft.synth.NoiseStack>
     blended: Vec<minecraft.synth.BlendedNoise>
+    islands: Vec<minecraft.synth.EndIslands>
     selects: Vec<Select>
     splines: Vec<Spline>
     rewritten: Map<u64, u64>
 }
 
-pub fn Graph.new() -> Graph { Graph { nodes: [], noises: [], blended: [], selects: [], splines: [], rewritten: Map.new() } }
+pub fn Graph.new() -> Graph { Graph { nodes: [], noises: [], blended: [], islands: [], selects: [], splines: [], rewritten: Map.new() } }
 
 fn Graph.spline_axes(g: Graph, table: u64) -> u8 {
     let axes = g.nodes[g.splines[table].coordinate].axes
@@ -99,6 +110,10 @@ fn Graph.axes_of(g: Graph, op: Op) -> u8 {
         .Cache { input, .. } => g.nodes[input].axes,
         .Prepared { input, .. } => g.nodes[input].axes,
         .Neutral { axes, .. } => axes,
+        .EndIslands { .. } => AXES_XZ,
+        .Distance { .. } => AXES_ALL,
+        .Pow { base, exponent } => g.nodes[base].axes | g.nodes[exponent].axes,
+        .Round { input, multiple, .. } => g.nodes[input].axes | g.nodes[multiple].axes,
     }
 }
 
@@ -247,6 +262,16 @@ fn Graph.rewrite_children(mut g: Graph, node: u64, rule: u8) -> u64 {
             let u = g.rewrite(upper, rule)
             Op.FindTop { density: d, upper: u, lower: lower, cell: cell }
         },
+        .Pow { base, exponent } => {
+            let b = g.rewrite(base, rule)
+            let e = g.rewrite(exponent, rule)
+            Op.Pow { base: b, exponent: e }
+        },
+        .Round { kind, input, multiple } => {
+            let i = g.rewrite(input, rule)
+            let m = g.rewrite(multiple, rule)
+            Op.Round { kind: kind, input: i, multiple: m }
+        },
         other => other,
     }
     g.add(op)
@@ -318,6 +343,52 @@ fn gradient(tiling: Tiling, from: i32, to: i32, from_value: f32, to_value: f32, 
             from_value + (if (tile & 1) == 0 { local } else { range - local }).to_f32() * factor
         },
     }
+}
+
+@overflow(wrap)
+fn distance(metric: Metric, x: i32, y: i32, z: i32, to_x: i32, to_y: i32, to_z: i32) -> f32 {
+    let dx = (x - to_x).to_f32()
+    let dy = (y - to_y).to_f32()
+    let dz = (z - to_z).to_f32()
+    match metric {
+        .Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
+        .EuclideanSquared => dx * dx + dy * dy + dz * dz,
+        .Manhattan => dx.abs() + dy.abs() + dz.abs(),
+        .Chebyshev => minecraft.mth.max(minecraft.mth.max(dx.abs(), dy.abs()), dz.abs()),
+    }
+}
+
+fn round_to_integer(kind: Rounding, v: f32) -> f32 {
+    match kind {
+        .Floor => v.floor(),
+        .Round => minecraft.mth.round(v).to_f32(),
+        .Ceil => v.ceil(),
+        .Truncate => if v > 0.0 { v.floor() } else { v.ceil() },
+    }
+}
+
+fn round_to(kind: Rounding, v: f32, multiple: f32) -> f32 {
+    if multiple == 0.0 { v } else { round_to_integer(kind, v / multiple) * multiple }
+}
+
+fn Graph.fixed_power(g: Graph, base: u64, exponent: u64) -> Option<f32> {
+    if g.constant_of(base).is_some() { .None } else { g.constant_of(exponent) }
+}
+
+fn power(base: f32, exponent: f32) -> f32 {
+    let size = exponent.abs()
+    let v = if size == 0.5 {
+        base.sqrt()
+    } else if size == 1.0 {
+        base
+    } else if size == 2.0 {
+        base * base
+    } else if size == 3.0 {
+        base * base * base
+    } else {
+        return minecraft.mth.pow(base, exponent)
+    }
+    if exponent >= 0.0 { v } else { 1.0 / v }
 }
 
 fn Graph.constant_of(g: Graph, node: u64) -> Option<f32> {
@@ -440,6 +511,17 @@ pub fn Graph.value(g: Graph, mut c: Context, node: u64, x: i32, y: i32, z: i32) 
                 }
             }
             map2(kind, a, g.value(mut c, right, x, y, z))
+        },
+        .EndIslands { noise, .. } => g.islands[noise].get(x, z),
+        .Distance { metric, x: to_x, y: to_y, z: to_z } => distance(metric, to_x, to_y, to_z, x, y, z),
+        .Pow { base, exponent } => {
+            let b = g.value(mut c, base, x, y, z)
+            if g.fixed_power(base, exponent) is .Some(e) { return power(b, e) }
+            minecraft.mth.pow(b, g.value(mut c, exponent, x, y, z))
+        },
+        .Round { kind, input, multiple } => {
+            let v = g.value(mut c, input, x, y, z)
+            round_to(kind, v, g.value(mut c, multiple, x, y, z))
         },
         .Clamp { input, lo, hi } => minecraft.mth.clamp(g.value(mut c, input, x, y, z), lo, hi),
         .Lerp { alpha, first, second } => {
@@ -686,6 +768,41 @@ pub fn Graph.volume(g: Graph, mut c: Context, node: u64, v: minecraft.volume.Vol
                     _ => map2(kind, out[i], other[i]),
                 }
             }
+            out
+        },
+        .EndIslands { noise, .. } => {
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    let value = g.islands[noise].get(v.block_x(x), v.block_z(z))
+                    for _ in 0..v.size_y { out.push(value) }
+                }
+            }
+            out
+        },
+        .Distance { metric, x: to_x, y: to_y, z: to_z } => {
+            let out: Vec<f32> = Vec.with_capacity(v.size())
+            for z in 0..v.size_z {
+                for x in 0..v.size_x {
+                    for y in 0..v.size_y { out.push(distance(metric, to_x, to_y, to_z, v.block_x(x), v.block_y(y), v.block_z(z))) }
+                }
+            }
+            out
+        },
+        .Pow { base, exponent } => {
+            let out = g.volume(mut c, base, v)
+            if g.fixed_power(base, exponent) is .Some(e) {
+                for i in 0..out.len() { out[i] = power(out[i], e) }
+                return out
+            }
+            let other = g.volume(mut c, exponent, v)
+            for i in 0..out.len() { out[i] = minecraft.mth.pow(out[i], other[i]) }
+            out
+        },
+        .Round { kind, input, multiple } => {
+            let out = g.volume(mut c, input, v)
+            let other = g.volume(mut c, multiple, v)
+            for i in 0..out.len() { out[i] = round_to(kind, out[i], other[i]) }
             out
         },
         .Clamp { input, lo, hi } => {

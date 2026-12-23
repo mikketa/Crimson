@@ -1,6 +1,7 @@
 // Port of net.minecraft.util.Mth.
 // Floating-point operations keep Java's order: reordering them changes the last bit.
 // `log` replaces std.f64.ln, which can be one unit off where Java's Math.log is correctly rounded.
+// `pow` is Java's (float) Math.pow of two floats. It differs from C on 1 to an infinite power, which is NaN.
 namespace minecraft.mth
 
 @inline
@@ -87,10 +88,15 @@ priv fn wide_div(a: f64, b: Wide) -> Wide {
 }
 
 pub fn log(x: f64) -> f64 {
+    let exponent = x.to_bits() >> 52
+    if exponent == 0 || exponent >= 2047 { x.ln() } else { wide_log(x).hi }
+}
+
+const LN2: Wide = Wide { hi: 0.6931471805599453, lo: 0.000000000000000023190468138462996 }
+
+priv fn wide_log(x: f64) -> Wide {
     let bits = x.to_bits()
-    let exponent = bits >> 52
-    if exponent == 0 || exponent >= 2047 { return x.ln() }
-    let k = exponent.to_i64() - 1023
+    let k = (bits >> 52).to_i64() - 1023
     let m = std.f64.from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000)
     if m > 1.4142135623730951 {
         m = m * 0.5
@@ -105,6 +111,36 @@ pub fn log(x: f64) -> f64 {
         n = n - 2.0
     }
     let t = wide_mul(s, p)
-    let ln2 = Wide { hi: 0.6931471805599453, lo: 0.000000000000000023190468138462996 }
-    wide_add(wide_mul(Wide { hi: k.to_f64(), lo: 0.0 }, ln2), Wide { hi: 2.0 * t.hi, lo: 2.0 * t.lo }).hi
+    wide_add(wide_mul(Wide { hi: k.to_f64(), lo: 0.0 }, LN2), Wide { hi: 2.0 * t.hi, lo: 2.0 * t.lo })
 }
+
+priv fn wide_exp(x: Wide) -> f64 {
+    let k = (x.hi / LN2.hi + 0.5).floor()
+    let r = wide_add(x, wide_mul(Wide { hi: -k, lo: 0.0 }, LN2))
+    let p = Wide { hi: 1.0, lo: 0.0 }
+    let n = 28.0f64
+    while n > 0.0 {
+        p = wide_add(Wide { hi: 1.0, lo: 0.0 }, wide_mul(wide_mul(p, r), wide_div(1.0, Wide { hi: n, lo: 0.0 })))
+        n = n - 1.0
+    }
+    p.hi * std.f64.from_bits((k.to_i64() + 1023).to_u64() << 52)
+}
+
+pub fn pow(base: f32, exponent: f32) -> f32 {
+    if exponent == 0.0 { return 1.0 }
+    let size = base.abs()
+    if base != base || exponent != exponent || (size == 1.0 && exponent.abs() == std.f32.INFINITY) { return std.f32.NAN }
+    let whole = exponent == exponent.floor()
+    let odd = whole && exponent.abs() < 16777216.0 && exponent * 0.5 != (exponent * 0.5).floor()
+    let sign: f32 = if odd && (base.to_bits() >> 31) != 0 { -1.0 } else { 1.0 }
+    if size == 0.0 || size == std.f32.INFINITY || exponent.abs() == std.f32.INFINITY {
+        return if (size > 1.0) == (exponent > 0.0) { sign * std.f32.INFINITY } else { sign * 0.0 }
+    }
+    if base < 0.0 && !whole { return std.f32.NAN }
+    let power = wide_mul(Wide { hi: exponent.to_f64(), lo: 0.0 }, wide_log(size.to_f64()))
+    if power.hi > 100.0 { return sign * std.f32.INFINITY }
+    if power.hi < -120.0 { return sign * 0.0 }
+    sign * wide_exp(power).to_f32()
+}
+
+pub fn round(v: f32) -> i32 { (v.to_f64() + 0.5).floor().to_i32() }

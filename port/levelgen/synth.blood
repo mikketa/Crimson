@@ -1,5 +1,6 @@
 // Port of net.minecraft.world.level.levelgen.synth.
 // Corner arrays follow the order of Mth.lerp3: 000, 100, 010, 110, 001, 101, 011, 111.
+// `EndIslands` takes the remainder on integers: its floats are whole numbers, so it is exact.
 // `target_amplitude` reproduces the Kahan compensation of Java's DoubleStream.sum.
 namespace minecraft.synth
 
@@ -362,6 +363,9 @@ pub struct NormalNoise {
     octaves: Vec<Octave>
     factor: f64
     max_value: f32
+    base_octave: i32
+    base_amplitude: f64
+    modifiers: Vec<f64>
 }
 
 fn pow2(e: i32) -> f64 {
@@ -409,7 +413,12 @@ pub fn NormalNoise.new(base_octave: i32, count: u64, base_amplitude: f64, modifi
     let octaves = build_octaves(base_octave, base_amplitude, count, modifiers)
     let target = target_amplitude(octaves)
     let factor = normalization_factor(target, octaves)
-    NormalNoise { octaves: move octaves, factor: factor, max_value: (target * TARGET_DEVIATION * 6.0).to_f32() }
+    let weights: Vec<f64> = []
+    for i in 0..count { weights.push(if modifiers.len() == 0 { 1.0 } else { modifiers[i] }) }
+    NormalNoise {
+        octaves: move octaves, factor: factor, max_value: (target * TARGET_DEVIATION * 6.0).to_f32()
+        base_octave: base_octave, base_amplitude: base_amplitude, modifiers: move weights
+    }
 }
 
 pub fn NormalNoise.parity(first_octave: i32, amplitudes: [f64]) -> NormalNoise {
@@ -445,4 +454,70 @@ pub fn NormalNoise.create(n: NormalNoise, mut random: minecraft.random.RandomSou
         layers.push(Layer { noise: GradientNoise.new(mut r2), frequency: o.frequency * INPUT_FACTOR, amplitude: amplitude })
     }
     NoiseStack { layers: move layers }
+}
+
+fn add_legacy_octaves(
+    mut layers: Vec<Layer>, mut random: minecraft.random.RandomSource, first_octave: i32, amplitudes: [f64], frequency: f64, amplitude: f32,
+) {
+    let count = amplitudes.len().to_i32()
+    let zero = -first_octave
+    let found: Vec<Option<GradientNoise>> = []
+    for down in 0..=zero {
+        let i = zero - down
+        let used = i < count && amplitudes[i.to_u64()] != 0.0
+        if used || down == 0 {
+            let noise = GradientNoise.new(mut random)
+            found.push(if used { .Some(noise) } else { .None })
+        } else {
+            random.consume_count(262)
+            found.push(.None)
+        }
+    }
+    let value = pow2(count - 1) / (pow2(count) - 1.0)
+    for i in 0..count {
+        let slot = std.mem.replace(mut found[(zero - i).to_u64()], .None)
+        if move slot is .Some(noise) {
+            let weight = (value * pow2(-i) * amplitudes[i.to_u64()]).to_f32()
+            layers.push(Layer { noise: noise, frequency: pow2(first_octave + i) * frequency, amplitude: weight * amplitude })
+        }
+    }
+}
+
+pub fn NormalNoise.last_octave(n: NormalNoise) -> i32 { n.base_octave + n.modifiers.len().to_i32() - 1 }
+
+pub fn NormalNoise.create_legacy(n: NormalNoise, mut random: minecraft.random.RandomSource) -> NoiseStack {
+    let amplitude = (n.factor * n.base_amplitude).to_f32()
+    let layers: Vec<Layer> = []
+    add_legacy_octaves(mut layers, mut random, n.base_octave, n.modifiers, 1.0, amplitude)
+    add_legacy_octaves(mut layers, mut random, n.base_octave, n.modifiers, INPUT_FACTOR, amplitude)
+    NoiseStack { layers: move layers }
+}
+
+pub struct EndIslands { noise: GradientNoise }
+
+pub fn EndIslands.new(seed: i64) -> EndIslands {
+    let random = minecraft.random.RandomSource.legacy(seed)
+    random.consume_count(17292)
+    EndIslands { noise: GradientNoise.new(mut random, 0.0) }
+}
+
+pub fn EndIslands.get(n: EndIslands, x: i32, z: i32) -> f32 {
+    let section_x = x / 8
+    let section_z = z / 8
+    let height = -100.0f32
+    for dx in -12..=12i32 {
+        for dz in -12..=12i32 {
+            let cx = (section_x / 2 + dx).to_i64()
+            let cz = (section_z / 2 + dz).to_i64()
+            if cx * cx + cz * cz > 4096 && n.noise.simplex2(cx.to_f64(), cz.to_f64()) < -0.9 {
+                let spread = cx.to_f32().abs() * 3439.0 + cz.to_f32().abs() * 147.0
+                let size = (spread.to_i64() % 13).to_f32() + 9.0
+                let rx = (section_x % 2 - dx * 2).to_f32()
+                let rz = (section_z % 2 - dz * 2).to_f32()
+                let island = minecraft.mth.clamp(100.0 - (rx * rx + rz * rz).sqrt() * size, -100.0, 80.0)
+                height = minecraft.mth.max(height, island)
+            }
+        }
+    }
+    (height - 8.0) / 128.0
 }

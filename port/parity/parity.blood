@@ -206,5 +206,6 @@ pub fn run(args: Vec<str>)
         for seed in DENSITY_SEEDS { dump_terrain(mut b, args[0], settings, seed)? }
     }
     for seed in DENSITY_SEEDS { dump_columns(mut b, args[0], seed)? }
+    minecraft.parity_dimensions.dump(mut b, args[0], functions)?
     std.sys.Stdio.write_out(b)?
 }
