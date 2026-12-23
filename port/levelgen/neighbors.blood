@@ -1,0 +1,676 @@
+// BlockState.updateShape for every block: what a block becomes, and the ticks it asks for, when the block on one side has changed.
+// Most rules follow minecraft.survival, because a block that can't stay turns to air or waits for a tick.
+// Not ported, as nothing places them near trees: note blocks, redstone wire, the lock of repeaters, nether portals, and walls under
+// speleothems or bamboo, whose shape moves with their position.
+namespace minecraft.neighbors
+
+@derive(Copy)
+pub enum Edge { Any, Below, Above, Front, Back, Support, Vertical, NotAbove }
+
+@derive(Copy)
+pub enum Reaction {
+    Inert
+    Dies { edge: Edge, wet: bool }
+    Waits(Edge)
+    Tall
+    Pitcher
+    Seagrass
+    Coral(Edge)
+    CoralBlock
+    Growing
+    Multiface
+    Vine
+    PaleCarpet
+    HangingMoss
+    Leaves
+    Falls
+    Powder(minecraft.block.State)
+    Bamboo
+    BambooShoot
+    Stem { fruit: minecraft.block.State, stem: minecraft.block.State }
+    BigDripleaf
+    BubbleColumn
+    ChorusPlant(u64)
+    Fire { soul: u64 }
+    Speleothem
+    Door
+    Bed
+    Bell
+    Chest { copper: bool }
+    Bars
+    Fence { wooden: bool }
+    FenceGate
+    Wall
+    Stairs
+    TripWire(minecraft.block.State)
+    Mushroom
+    Snowy
+    Campfire(minecraft.block.State)
+    Observer
+    Liquid
+    PotentSulfur
+}
+
+pub struct Neighbors {
+    rules: Vec<Reaction>
+    decay: u64
+    walls: u64
+    fences: u64
+    wooden_fences: u64
+    copper_chests: u64
+    unjoined: u64
+    snow: u64
+    bubbles_up: u64
+    bubbles_down: u64
+    speleothems: u64
+    posts: u64
+    geyser: u64
+    periodic: u64
+    bamboo: minecraft.block.State
+}
+
+pub fn Neighbors.new(mut t: minecraft.traits.Traits, s: minecraft.block.States, v: minecraft.survival.Survival) -> Neighbors
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let supports_chorus = t.tag(s, "supports_chorus_plant")?
+    let soul = t.tag(s, "soul_fire_base_blocks")?
+    let wooden = t.tag(s, "wooden_fences")?
+    let copper = t.tag(s, "copper_chests")?
+    let boxes = t.tag(s, "shulker_boxes")?
+    let rules: Vec<Reaction> = []
+    let unjoined = minecraft.block_tags.BlockSet.new(s)
+    for i in 0..s.blocks.len() {
+        let block: view minecraft.block.Block = s.blocks[i]
+        let name = block.name[10..block.name.len()]
+        let state = s.at(block.first)
+        let family = s.kinds[block.kind].family.clone()
+        if family == "leaves" || t.has(boxes, state) { unjoined.add(s, i) }
+        rules.push(match family {
+            "leaves" => .Leaves,
+            "brushable" | "creaking_heart" | "anvil" | "dragon_egg" | "scaffolding" => .Falls,
+            "bamboo_sapling" => .BambooShoot,
+            "bamboo" => .Bamboo,
+            "big_dripleaf" => .BigDripleaf,
+            "bubble_column" => .BubbleColumn,
+            "chorus_plant" => .ChorusPlant(supports_chorus),
+            "fire" => .Fire { soul: soul },
+            "speleothem" => .Speleothem,
+            "door" => .Door,
+            "bed" | "straw_bed" => .Bed,
+            "bell" => .Bell,
+            "chest" => .Chest { copper: t.has(copper, state) },
+            "fence" => if name.ends_with("_fence") { .Fence { wooden: t.has(wooden, state) } } else { .Bars },
+            "fence_gate" => .FenceGate,
+            "wall" => .Wall,
+            "stairs" => .Stairs,
+            "tripwire" => .TripWire(s.intern("tripwire_hook")),
+            "huge_mushroom" => .Mushroom,
+            "snowy" => .Snowy,
+            "campfire" | "soul_campfire" => .Campfire(s.intern("hay_block")),
+            "observer" => .Observer,
+            "liquid" => .Liquid,
+            "potent_sulfur" => .PotentSulfur,
+            "candle" => .Inert,
+            _ => named(s, v, i, name),
+        })
+    }
+    for name in ["barrier", "carved_pumpkin", "jack_o_lantern", "melon", "pumpkin"] { unjoined.add(s, s.block(s.intern(name))) }
+    t.sets.push(move unjoined)
+    let unjoined_set = t.sets.len() - 1
+    Neighbors {
+        rules: move rules, decay: t.tag(s, "prevents_nearby_leaf_decay")?, walls: t.tag(s, "walls")?, fences: t.tag(s, "fences")?
+        wooden_fences: wooden, copper_chests: copper, unjoined: unjoined_set, snow: t.tag(s, "snow")?
+        bubbles_up: t.tag(s, "enables_bubble_column_push_up")?, bubbles_down: t.tag(s, "enables_bubble_column_drag_down")?
+        speleothems: t.tag(s, "speleothems")?, posts: t.tag(s, "wall_post_override")?
+        geyser: t.tag(s, "causes_continuous_geyser_eruptions")?, periodic: t.tag(s, "causes_periodic_geyser_eruptions")?
+        bamboo: s.intern("bamboo")
+    }
+}
+
+fn named(s: minecraft.block.States, v: minecraft.survival.Survival, block: u64, name: str) -> Reaction {
+    if name.ends_with("_concrete_powder") { return .Powder(s.intern(name[0..name.len() - 7])) }
+    if name.ends_with("coral_block") && !name.starts_with("dead_") { return .CoralBlock }
+    if name.starts_with("attached_") {
+        return .Stem { fruit: s.intern(name[9..name.len() - 5]), stem: s.intern(name[9..name.len()]) }
+    }
+    if name == "sand" || name == "red_sand" || name == "gravel" { return .Falls }
+    let coral = name.contains("coral") && !name.starts_with("dead_")
+    let dry = coral || name == "ladder"
+    match v.rules[block] {
+        .Always | .RedstoneWire | .Fire | .Scaffolding | .BubbleColumn { .. } | .ChorusPlant(_) | .Speleothem(_) | .Door | .Bell(_)
+            | .BigDripleaf(_) => .Inert,
+        .On(_) | .Crop(_) | .Propagule { .. } | .Mushroom(_) | .LilyPad(_) | .CactusFlower(_) | .NotFloating | .Snow => {
+            .Dies { edge: .Any, wet: true }
+        },
+        .SeaPickle => .Dies { edge: .Any, wet: false },
+        .Tall(_) | .TallSeagrass(_) | .SmallDripleaf { .. } => .Tall,
+        .TallCrop(_) => .Pitcher,
+        .Seagrass(_) => .Seagrass,
+        .Cactus(_) | .SugarCane { .. } => .Waits(.Any),
+        .DripleafStem(_) => .Waits(.Vertical),
+        .ChorusFlower(_) => .Waits(.NotAbove),
+        .Farmland(_) | .DirtPath => .Waits(.Above),
+        .FullBelow => if name == "leaf_litter" { .Dies { edge: .Any, wet: true } } else if coral { .Coral(.Below) } else {
+            .Dies { edge: .Below, wet: true }
+        },
+        .RigidBelow => if name.ends_with("rail") { .Inert } else { .Dies { edge: .Below, wet: true } },
+        .CenterBelow | .Plate | .SolidBelow => .Dies { edge: .Below, wet: false },
+        .FullAbove | .CenterAbove | .SporeBlossom(_) => .Dies { edge: .Above, wet: false },
+        .Behind => if coral { .Coral(.Back) } else { .Dies { edge: .Back, wet: !dry } },
+        .SolidBehind | .PistonHead => .Dies { edge: .Back, wet: false },
+        .Cocoa(_) => .Dies { edge: .Front, wet: false },
+        .Attached | .Lantern(_) => .Dies { edge: .Support, wet: true },
+        .Vine => .Vine,
+        .Multiface => .Multiface,
+        .PaleCarpet => .PaleCarpet,
+        .HangingMoss => .HangingMoss,
+        .Growing(_) => .Growing,
+    }
+}
+
+fn is(l: minecraft.level.Level, state: minecraft.block.State, property: str, value: str) -> bool {
+    minecraft.survival.holds(l.terrain.generator.states, state, property, value)
+}
+
+fn put(l: minecraft.level.Level, state: minecraft.block.State, property: str, value: str) -> minecraft.block.State {
+    l.terrain.generator.states.with(state, property, value)
+}
+
+fn flag(set: bool) -> str { if set { "true" } else { "false" } }
+
+fn facing(l: minecraft.level.Level, state: minecraft.block.State) -> minecraft.block.Side {
+    minecraft.survival.side_in(l.terrain.generator.states, state)
+}
+
+fn same(l: minecraft.level.Level, a: minecraft.block.State, b: minecraft.block.State) -> bool { l.terrain.generator.states.same_block(a, b) }
+
+fn beside(l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) -> minecraft.block.State {
+    l.get(p.plus(minecraft.survival.step(side)))
+}
+
+fn level_side(side: minecraft.block.Side) -> bool { side != .Up && side != .Down }
+
+fn on_x(side: minecraft.block.Side) -> bool { side == .West || side == .East }
+
+fn clockwise(side: minecraft.block.Side) -> minecraft.block.Side {
+    match side {
+        .North => .East,
+        .East => .South,
+        .South => .West,
+        .West => .North,
+        _ => side,
+    }
+}
+
+fn support(l: minecraft.level.Level, state: minecraft.block.State) -> minecraft.block.Side {
+    if is(l, state, "hanging", "true") || is(l, state, "face", "ceiling") || is(l, state, "attachment", "ceiling") { return .Up }
+    if is(l, state, "hanging", "false") || is(l, state, "face", "floor") || is(l, state, "attachment", "floor") { return .Down }
+    minecraft.survival.opposite(facing(l, state))
+}
+
+fn touches(l: minecraft.level.Level, edge: Edge, state: minecraft.block.State, side: minecraft.block.Side) -> bool {
+    match edge {
+        .Any => true,
+        .Below => side == .Down,
+        .Above => side == .Up,
+        .Front => side == facing(l, state),
+        .Back => side == minecraft.survival.opposite(facing(l, state)),
+        .Support => side == support(l, state),
+        .Vertical => side == .Up || side == .Down,
+        .NotAbove => side != .Up,
+    }
+}
+
+pub fn distance_at(l: minecraft.level.Level, state: minecraft.block.State) -> Option<i32> {
+    if l.traits.has(l.neighbors.decay, state) { return .Some(0) }
+    match l.neighbors.rules[l.terrain.generator.states.block(state)] {
+        .Leaves => .Some(minecraft.survival.number_in(l.terrain.generator.states, state, "distance")),
+        _ => .None,
+    }
+}
+
+fn wet(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let kind = l.terrain.generator.states.fluid(state).kind
+    kind == .Water || kind == .FlowingWater
+}
+
+fn dies_out(mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if wet(l, state) { return }
+    for d in minecraft.pos.DIRECTIONS {
+        if wet(l, l.get(p.plus(d))) { return }
+    }
+    let _ = l.random.next_int_bounded(40)
+    l.schedule(p, state, false)
+}
+
+pub fn updated(
+    mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    let rule = l.neighbors.rules[l.terrain.generator.states.block(state)]
+    let water = is(l, state, "waterlogged", "true")
+    match rule {
+        .Dies { edge, wet: soaked } => {
+            let dies = touches(l, edge, state, side) && !minecraft.survival.survives(l, state, p)
+            if water && (soaked || !dies) { l.schedule(p, minecraft.block.WATER, true) }
+            return if dies { minecraft.block.AIR } else { state }
+        },
+        .Coral(edge) => {
+            if touches(l, edge, state, side) && !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+            dies_out(mut l, state, p)
+        },
+        _ => (),
+    }
+    if rule is .BigDripleaf && side == .Down && !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+    if water { l.schedule(p, minecraft.block.WATER, true) }
+    match rule {
+        .Inert | .Dies { .. } | .Coral(_) => state,
+        .CoralBlock => {
+            dies_out(mut l, state, p)
+            state
+        },
+        .Waits(edge) => {
+            if touches(l, edge, state, side) && !minecraft.survival.survives(l, state, p) { l.schedule(p, state, false) }
+            state
+        },
+        .Falls => {
+            l.schedule(p, state, false)
+            state
+        },
+        .Tall => tall(l, state, p, side, other),
+        .Pitcher => {
+            if minecraft.survival.number_in(l.terrain.generator.states, state, "age") >= 3 { tall(l, state, p, side, other) } else {
+                if minecraft.survival.survives(l, state, p) { state } else { minecraft.block.AIR }
+            }
+        },
+        .Seagrass => {
+            if !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+            l.schedule(p, minecraft.block.WATER, true)
+            state
+        },
+        .Growing => growing(mut l, state, p, side, other),
+        .Multiface => {
+            if !minecraft.survival.has_faces(l.terrain.generator.states, state) { return minecraft.block.AIR }
+            let name = minecraft.survival.side_name(side)
+            if !is(l, state, name, "true") || minecraft.survival.attaches(l, other, minecraft.survival.opposite(side)) { return state }
+            or_air(l, put(l, state, name, "false"))
+        },
+        .Vine => if side == .Down { state } else { or_air(l, minecraft.survival.vine_faces(l, state, p)) },
+        .PaleCarpet => if minecraft.survival.survives(l, state, p) { pale_carpet(l, state, p) } else { minecraft.block.AIR },
+        .HangingMoss => {
+            if !minecraft.survival.survives(l, state, p) { l.schedule(p, state, false) }
+            put(l, state, "tip", flag(!same(l, l.get(p.below()), state)))
+        },
+        .Leaves => {
+            let distance = (distance_at(l, other) ?? 7) + 1
+            if distance != 1 || minecraft.survival.number_in(l.terrain.generator.states, state, "distance") != distance {
+                l.schedule(p, state, false)
+            }
+            state
+        },
+        .Powder(concrete) => {
+            for d in minecraft.pos.DIRECTIONS {
+                let from = l.get(p.plus(d))
+                if d == minecraft.pos.DOWN && !wet(l, l.get(p)) { continue }
+                if wet(l, from) && !l.terrain.generator.states.sturdy(from, minecraft.survival.opposite(toward(d)), .Full) { return concrete }
+            }
+            l.schedule(p, state, false)
+            state
+        },
+        .Bamboo => {
+            if !minecraft.survival.survives(l, state, p) { l.schedule(p, state, false) }
+            let s: view minecraft.block.States = l.terrain.generator.states
+            let older = side == .Up && same(l, other, state) && is(l, other, "age", "1") && is(l, state, "age", "0")
+            if older { s.with(state, "age", "1") } else { state }
+        },
+        .BambooShoot => {
+            if !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+            if side == .Up && same(l, other, l.neighbors.bamboo) { l.neighbors.bamboo } else { state }
+        },
+        .Stem { fruit, stem } => {
+            if side == facing(l, state) && !same(l, other, fruit) { return put(l, stem, "age", "7") }
+            if minecraft.survival.survives(l, state, p) { state } else { minecraft.block.AIR }
+        },
+        .BigDripleaf => {
+            if side == .Up && same(l, other, state) {
+                minecraft.recipes.copied(l.terrain.generator.states, state, l.survival.dripleaf_stem)
+            } else { state }
+        },
+        .BubbleColumn => {
+            l.schedule(p, minecraft.block.WATER, true)
+            if side == .Down || (side == .Up && other == minecraft.block.WATER) || !minecraft.survival.survives(l, state, p) {
+                l.schedule(p, state, false)
+            }
+            state
+        },
+        .ChorusPlant(ground) => {
+            if !minecraft.survival.survives(l, state, p) {
+                l.schedule(p, state, false)
+                return state
+            }
+            let joined = same(l, other, state) || l.terrain.generator.states.name(other) == "minecraft:chorus_flower"
+                || (side == .Down && l.traits.has(ground, other))
+            put(l, state, minecraft.survival.side_name(side), flag(joined))
+        },
+        .Fire { soul } => {
+            if !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+            if l.traits.has(soul, l.get(p.below())) { return l.terrain.generator.states.intern("soul_fire") }
+            fire(l, state, p)
+        },
+        .Speleothem => speleothem(mut l, state, p, side),
+        .Door => {
+            let half = l.terrain.generator.states.get(state, "half") ?? ""
+            if level_side(side) || (half == "lower") != (side == .Up) {
+                return if side == .Down && half == "lower" && !minecraft.survival.survives(l, state, p) { minecraft.block.AIR } else { state }
+            }
+            if l.neighbors.rules[l.terrain.generator.states.block(other)] is .Door && !is(l, other, "half", half) {
+                put(l, other, "half", half)
+            } else { minecraft.block.AIR }
+        },
+        .Bed => {
+            let part = l.terrain.generator.states.get(state, "part") ?? ""
+            let toward_other = if part == "foot" { facing(l, state) } else { minecraft.survival.opposite(facing(l, state)) }
+            if side != toward_other { return state }
+            if !same(l, other, state) || is(l, other, "part", part) { return minecraft.block.AIR }
+            put(l, state, "occupied", l.terrain.generator.states.get(other, "occupied") ?? "false")
+        },
+        .Bell => bell(l, state, p, side, other),
+        .Chest { copper } => chest(l, state, side, other, copper),
+        .Bars => {
+            if !level_side(side) { return state }
+            let solid = !l.traits.has(l.neighbors.unjoined, other)
+                && l.terrain.generator.states.sturdy(other, minecraft.survival.opposite(side), .Full)
+            let bars = l.neighbors.rules[l.terrain.generator.states.block(other)] is .Bars
+            put(l, state, minecraft.survival.side_name(side), flag(solid || bars || l.traits.has(l.neighbors.walls, other)))
+        },
+        .Fence { wooden } => {
+            if !level_side(side) { return state }
+            let solid = !l.traits.has(l.neighbors.unjoined, other)
+                && l.terrain.generator.states.sturdy(other, minecraft.survival.opposite(side), .Full)
+            let fence = l.traits.has(l.neighbors.fences, other) && l.traits.has(l.neighbors.wooden_fences, other) == wooden
+            put(l, state, minecraft.survival.side_name(side), flag(solid || fence || gate_joins(l, other, side)))
+        },
+        .FenceGate => {
+            if !level_side(side) || on_x(side) == on_x(facing(l, state)) { return state }
+            let inside = l.traits.has(l.neighbors.walls, other) || l.traits.has(l.neighbors.walls, beside(l, p, minecraft.survival.opposite(side)))
+            put(l, state, "in_wall", flag(inside))
+        },
+        .Wall => wall(l, state, p, side, other),
+        .Stairs => if level_side(side) { put(l, state, "shape", stairs_shape(l, state, p)) } else { state },
+        .TripWire(hook) => {
+            if !level_side(side) { return state }
+            let joined = if same(l, other, hook) { facing(l, other) == minecraft.survival.opposite(side) } else { same(l, other, state) }
+            put(l, state, minecraft.survival.side_name(side), flag(joined))
+        },
+        .Mushroom => if same(l, other, state) { put(l, state, minecraft.survival.side_name(side), "false") } else { state },
+        .Snowy => if side == .Up { put(l, state, "snowy", flag(l.traits.has(l.neighbors.snow, other))) } else { state },
+        .Campfire(hay) => if side == .Down { put(l, state, "signal_fire", flag(same(l, other, hay))) } else { state },
+        .Observer => {
+            if side == facing(l, state) && is(l, state, "powered", "false") { l.schedule(p, state, false) }
+            state
+        },
+        .Liquid => {
+            let own = l.terrain.generator.states.fluid(state).kind
+            let next = l.terrain.generator.states.fluid(other).kind
+            if own == .Water || own == .Lava || next == .Water || next == .Lava { l.schedule(p, state, true) }
+            let bubbles = l.traits.has(l.neighbors.bubbles_down, other) || l.traits.has(l.neighbors.bubbles_up, other)
+            if side == .Down && own == .Water && bubbles { l.schedule(p, state, false) }
+            state
+        },
+        .PotentSulfur => {
+            if l.terrain.generator.states.fluid(l.get(p.above())).kind != .Water { return put(l, state, "potent_sulfur_state", "dry") }
+            let below = l.get(p.below())
+            let kind = l.terrain.generator.states.fluid(below).kind
+            let still = kind != .FlowingWater && kind != .FlowingLava
+            if still && l.traits.has(l.neighbors.geyser, below) { return put(l, state, "potent_sulfur_state", "continuous") }
+            if !(still && l.traits.has(l.neighbors.periodic, below)) { return put(l, state, "potent_sulfur_state", "wet") }
+            if is(l, state, "potent_sulfur_state", "erupting") { state } else { put(l, state, "potent_sulfur_state", "dormant") }
+        },
+    }
+}
+
+fn toward(d: minecraft.pos.Pos) -> minecraft.block.Side {
+    for side in minecraft.survival.SIDES {
+        if minecraft.survival.step(side) == d { return side }
+    }
+    .Down
+}
+
+fn or_air(l: minecraft.level.Level, state: minecraft.block.State) -> minecraft.block.State {
+    if minecraft.survival.has_faces(l.terrain.generator.states, state) { state } else { minecraft.block.AIR }
+}
+
+fn tall(
+    l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    let half = l.terrain.generator.states.get(state, "half") ?? ""
+    let toward_other = !level_side(side) && (half == "lower") == (side == .Up)
+    if toward_other && !(same(l, other, state) && !is(l, other, "half", half)) { return minecraft.block.AIR }
+    if minecraft.survival.survives(l, state, p) { state } else { minecraft.block.AIR }
+}
+
+fn growing(
+    mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side,
+    other: minecraft.block.State,
+) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let name = s.name(state)
+    let ahead: minecraft.block.Side = if minecraft.survival.grows_up(s, state) { .Up } else { .Down }
+    let behind = side == minecraft.survival.opposite(ahead)
+    let continued = side == ahead && minecraft.survival.same_growth(s, other, state)
+    if name.ends_with("_plant") {
+        if behind && !minecraft.survival.survives(l, state, p) { l.schedule(p, state, false) }
+        if side == ahead && !continued {
+            let age = l.random.next_int_bounded(25)
+            let head = l.terrain.generator.states.intern(name[0..name.len() - 6])
+            return minecraft.recipes.copied(l.terrain.generator.states, state, put(l, head, "age", "$age"))
+        }
+    } else {
+        let body = minecraft.recipes.copied(s, state, s.intern("${name}_plant"))
+        if continued { return body }
+        if behind {
+            if !minecraft.survival.survives(l, state, p) { l.schedule(p, state, false) } else {
+                if minecraft.survival.same_growth(l.terrain.generator.states, beside(l, p, ahead), state) { return body }
+            }
+        }
+    }
+    if name.starts_with("minecraft:kelp") { l.schedule(p, minecraft.block.WATER, true) }
+    state
+}
+
+fn pale_carpet(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let based = is(l, state, "bottom", "true")
+    let above = l.get(p.above())
+    let below = l.get(p.below())
+    let found = state
+    let any = based
+    for side in minecraft.survival.HORIZONTAL {
+        let name = minecraft.survival.side_name(side)
+        let held = minecraft.survival.attaches(l, beside(l, p, side), minecraft.survival.opposite(side))
+        let height: str = if !held { "none" } else if based { "low" } else { l.terrain.generator.states.get(state, name) ?? "none" }
+        if height == "low" {
+            if same(l, above, state) && !is(l, above, name, "none") && is(l, above, "bottom", "false") { height = "tall" }
+            if !based && same(l, below, state) && is(l, below, name, "none") { height = "none" }
+        }
+        any = any || height != "none"
+        found = put(l, found, name, height)
+    }
+    if any { found } else { minecraft.block.AIR }
+}
+
+fn fire(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let below = l.get(p.below())
+    let found = s.with(s.default_of(state), "age", s.get(state, "age") ?? "0")
+    if l.survival.burns(l, below) || s.sturdy(below, .Up, .Full) { return found }
+    for side in minecraft.survival.SIDES {
+        if side == .Down { continue }
+        found = s.with(found, minecraft.survival.side_name(side), flag(l.survival.burns(l, beside(l, p, side))))
+    }
+    found
+}
+
+fn speleothem(
+    mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side,
+) -> minecraft.block.State {
+    if level_side(side) { return state }
+    let tip = minecraft.survival.side_in(l.terrain.generator.states, state, "vertical_direction")
+    if tip == .Down && l.scheduled(p, state) { return state }
+    let base = minecraft.survival.opposite(tip)
+    if side == base && !minecraft.survival.survives(l, state, p) {
+        l.schedule(p, state, false)
+        return state
+    }
+    let front = beside(l, p, tip)
+    let thickness = if same(l, front, state) && points(l, front, base) {
+        if is(l, state, "thickness", "tip_merge") || is(l, front, "thickness", "tip_merge") { "tip_merge" } else { "tip" }
+    } else if !points(l, front, tip) {
+        "tip"
+    } else if is(l, front, "thickness", "tip") || is(l, front, "thickness", "tip_merge") {
+        "frustum"
+    } else if points(l, beside(l, p, base), tip) {
+        "middle"
+    } else {
+        "base"
+    }
+    put(l, state, "thickness", thickness)
+}
+
+fn points(l: minecraft.level.Level, state: minecraft.block.State, tip: minecraft.block.Side) -> bool {
+    l.traits.has(l.neighbors.speleothems, state)
+        && minecraft.survival.side_in(l.terrain.generator.states, state, "vertical_direction") == tip
+}
+
+fn bell(
+    l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let attachment = s.get(state, "attachment") ?? ""
+    let ahead = facing(l, state)
+    let held = match attachment {
+        "floor" | "ceiling" => support(l, state),
+        _ => ahead,
+    }
+    if side == held && attachment != "double_wall" && !minecraft.survival.survives(l, state, p) { return minecraft.block.AIR }
+    if !level_side(side) || on_x(side) != on_x(ahead) { return state }
+    if attachment == "double_wall" && !s.sturdy(other, side, .Full) {
+        return s.with(s.with(state, "attachment", "single_wall"), "facing", minecraft.survival.side_name(minecraft.survival.opposite(side)))
+    }
+    if attachment == "single_wall" && side == minecraft.survival.opposite(held) && s.sturdy(other, ahead, .Full) {
+        return s.with(state, "attachment", "double_wall")
+    }
+    state
+}
+
+fn chest_side(l: minecraft.level.Level, state: minecraft.block.State) -> minecraft.block.Side {
+    let right = clockwise(facing(l, state))
+    if is(l, state, "type", "left") { right } else { minecraft.survival.opposite(right) }
+}
+
+fn chest(
+    l: minecraft.level.Level, state: minecraft.block.State, side: minecraft.block.Side, other: minecraft.block.State, copper: bool,
+) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let joins = if copper { l.traits.has(l.neighbors.copper_chests, other) } else { same(l, other, state) }
+    let found = state
+    if joins && level_side(side) {
+        let pair = is(l, state, "type", "single") && !is(l, other, "type", "single") && facing(l, state) == facing(l, other)
+        if pair && chest_side(l, other) == minecraft.survival.opposite(side) {
+            found = s.with(state, "type", if is(l, other, "type", "left") { "right" } else { "left" })
+        }
+    } else if chest_side(l, state) == side {
+        found = s.with(state, "type", "single")
+    }
+    if copper && joins && !is(l, found, "type", "single") && chest_side(l, found) == side {
+        return minecraft.recipes.copied(s, found, s.default_of(other))
+    }
+    found
+}
+
+fn gate_joins(l: minecraft.level.Level, state: minecraft.block.State, side: minecraft.block.Side) -> bool {
+    match l.neighbors.rules[l.terrain.generator.states.block(state)] {
+        .FenceGate => on_x(facing(l, state)) != on_x(side),
+        _ => false,
+    }
+}
+
+fn is_stairs(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    l.neighbors.rules[l.terrain.generator.states.block(state)] is .Stairs
+}
+
+fn stairs_shape(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> str {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let ahead = facing(l, state)
+    let left = minecraft.survival.opposite(clockwise(ahead))
+    let half = s.get(state, "half") ?? ""
+    for outer in [true, false] {
+        let next = beside(l, p, if outer { ahead } else { minecraft.survival.opposite(ahead) })
+        if !is_stairs(l, next) || !is(l, next, "half", half) { continue }
+        let turned = facing(l, next)
+        if on_x(turned) == on_x(ahead) { continue }
+        let free = beside(l, p, if outer { minecraft.survival.opposite(turned) } else { turned })
+        if is_stairs(l, free) && facing(l, free) == ahead && is(l, free, "half", half) { continue }
+        return if outer { if turned == left { "outer_left" } else { "outer_right" } } else {
+            if turned == left { "inner_left" } else { "inner_right" }
+        }
+    }
+    "straight"
+}
+
+fn covers(l: minecraft.level.Level, state: minecraft.block.State, strip: minecraft.block.Side) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let family = s.kinds[s.blocks[s.block(state)].kind].family.clone()
+    let strips = level_side(strip)
+    match family {
+        "leaves" | "chorus_flower" => true,
+        "hanging_sign" | "wall_hanging_sign" => false,
+        "snow" => !is(l, state, "layers", "1"),
+        "piston" => if is(l, state, "extended", "false") { true } else {
+            let ahead = facing(l, state)
+            ahead == .Up || (ahead != .Down && ahead != strip)
+        },
+        "fence" | "wall" => {
+            let any = !strips && (family == "fence" || is(l, state, "up", "true"))
+            for side in minecraft.survival.HORIZONTAL {
+                let value = s.get(state, minecraft.survival.side_name(side)) ?? "none"
+                any = any || ((!strips || side == strip) && value != "none" && value != "false")
+            }
+            any
+        },
+        "chest" => !strips || (!is(l, state, "type", "single") && chest_side(l, state) == strip),
+        "fence_gate" => is(l, state, "open", "false") && (!strips || on_x(strip) != on_x(facing(l, state))),
+        "bell" => is(l, state, "attachment", "floor") && (!strips || on_x(strip) != on_x(facing(l, state))),
+        _ => s.sturdy(state, .Down, if strips { .Full } else { .Center }),
+    }
+}
+
+fn wall(
+    l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
+) -> minecraft.block.State {
+    if side == .Down { return state }
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let above = if side == .Up { other } else { l.get(p.above()) }
+    let found = state
+    let heights: Vec<str> = []
+    for strip in minecraft.survival.HORIZONTAL {
+        let name = minecraft.survival.side_name(strip)
+        let joined = !is(l, state, name, "none")
+        if strip == side {
+            let kind = l.neighbors.rules[s.block(other)]
+            let solid = !l.traits.has(l.neighbors.unjoined, other) && s.sturdy(other, minecraft.survival.opposite(side), .Full)
+            joined = l.traits.has(l.neighbors.walls, other) || solid || kind is .Bars || gate_joins(l, other, side)
+        }
+        let height = if !joined { "none" } else if covers(l, above, strip) { "tall" } else { "low" }
+        found = s.with(found, name, height)
+        heights.push(height)
+    }
+    let north = heights[0] == "none"
+    let east = heights[1] == "none"
+    let south = heights[2] == "none"
+    let west = heights[3] == "none"
+    let corner = (north && south && west && east) || north != south || west != east
+    let high = (heights[0] == "tall" && heights[2] == "tall") || (heights[1] == "tall" && heights[3] == "tall")
+    let topped = l.traits.has(l.neighbors.walls, above) && is(l, above, "up", "true")
+    let post = topped || corner || (!high && (l.traits.has(l.neighbors.posts, above) || covers(l, above, .Up)))
+    s.with(found, "up", flag(post))
+}

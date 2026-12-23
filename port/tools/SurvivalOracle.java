@@ -102,6 +102,9 @@ class SurvivalOracle {
 
     static void dump(Path file) throws Exception {
         List<String> providers = Files.readAllLines(file);
-        FeaturesOracle.serve(0, server -> run(server, providers));
+        FeaturesOracle.serve(0, server -> {
+            run(server, providers);
+            NeighborsOracle.run(server);
+        });
     }
 }

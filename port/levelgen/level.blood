@@ -36,7 +36,10 @@ pub struct Level {
     center_z: i32
     world: minecraft.provider.World
     survival: minecraft.survival.Survival
+    neighbors: minecraft.neighbors.Neighbors
     sky: i32
+    regions: minecraft.random.Positional
+    random: minecraft.random.RandomSource
 }
 
 pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
@@ -46,10 +49,12 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
     let t = move terrain
     let traits = minecraft.traits.Traits.new(root, t.generator.states)?
     let survival = minecraft.survival.Survival.new(mut traits, t.generator.states)?
+    let neighbors = minecraft.neighbors.Neighbors.new(mut traits, t.generator.states, survival)?
+    let regions = t.generator.region_random
     let world = minecraft.provider.World { min_y: t.generator.min_y, height: t.generator.height, sea_level: t.generator.sea.level }
     Level {
         terrain: move t, traits: move traits, slots: [], places: Map.new(), near: [UNLOADED; 9], center_x: 0, center_z: 0, world: world
-        survival: move survival, sky: 15
+        survival: move survival, neighbors: move neighbors, sky: 15, regions: regions, random: regions.at(0, 0, 0)
     }
 }
 
@@ -99,6 +104,7 @@ pub fn Level.center(mut l: Level, x: i32, z: i32) {
     for i in 0..9i32 { l.near[i.to_u64()] = l.load(x - 1 + i % 3, z - 1 + i / 3) }
     l.center_x = x
     l.center_z = z
+    l.random = l.regions.at(x * 16, 0, z * 16)
 }
 
 @inline
@@ -175,7 +181,7 @@ fn Level.empty_section(l: Level, slot: u64, y: i32) -> bool {
     true
 }
 
-pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State) -> bool {
+pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, mark: bool = true) -> bool {
     let slot = l.close(p.x >> 4, p.z >> 4)
     if slot == UNLOADED { return false }
     if l.inside(p.y) {
@@ -188,7 +194,7 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
             l.slots[slot].heights[at] = updated
         }
     }
-    if l.traits.fluid_later(state) is .Some(up) { l.mark(p.above(up)) }
+    if mark && l.traits.fluid_later(state) is .Some(up) { l.mark(p.above(up)) }
     true
 }
 
@@ -212,12 +218,28 @@ pub fn Level.mark_above(mut l: Level, p: minecraft.pos.Pos) {
     }
 }
 
+fn Level.tick_key(l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) -> u64 {
+    let place = ((p.x & 15) | ((p.z & 15) << 4) | ((p.y & 0xFFFF) << 8)).to_u64()
+    if !fluid { return (l.terrain.generator.states.block(state) << 33) | (place << 1) }
+    let kind: u64 = match l.terrain.generator.states.fluid(state).kind {
+        .Empty => 0,
+        .Water => 1,
+        .FlowingWater => 2,
+        .Lava => 3,
+        .FlowingLava => 4,
+    }
+    (kind << 33) | (place << 1) | 1
+}
+
+pub fn Level.scheduled(l: Level, p: minecraft.pos.Pos, state: minecraft.block.State) -> bool {
+    let slot = l.close(p.x >> 4, p.z >> 4)
+    slot != UNLOADED && l.slots[slot].ticked.contains(l.tick_key(p, state, false))
+}
+
 pub fn Level.schedule(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) {
     let slot = l.close(p.x >> 4, p.z >> 4)
     if slot == UNLOADED { return }
-    let block = l.terrain.generator.states.block(state)
-    let place = ((p.x & 15) | ((p.z & 15) << 4) | ((p.y & 0xFFFF) << 8)).to_u64()
-    if l.slots[slot].ticked.insert((block << 33) | (place << 1) | (if fluid { 1u64 } else { 0 })) {
+    if l.slots[slot].ticked.insert(l.tick_key(p, state, fluid)) {
         l.slots[slot].ticks.push(Tick { at: p, state: state, fluid: fluid })
     }
 }

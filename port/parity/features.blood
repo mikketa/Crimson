@@ -66,7 +66,11 @@ fn dump_positions(mut b: std.bytes.Bytes, mut d: minecraft.decoration.Decorator,
 fn dump_ticks(l: minecraft.level.Level, slot: u64, fluid: bool) -> u64 {
     let hash: u64 = if fluid { 1 } else { 0 }
     for t in l.slots[slot].ticks {
-        if t.fluid == fluid { hash = mix(minecraft.parity.mix(mix_position(hash, t.at), text_hash(l.terrain.generator.states.name(t.state))), 0) }
+        if t.fluid != fluid { continue }
+        let kind = l.terrain.generator.states.fluid(t.state).kind
+        let flows = fluid && (kind == .FlowingWater || kind == .FlowingLava)
+        let name = if flows { l.terrain.generator.states.name(t.state).replace(":", ":flowing_") } else { l.terrain.generator.states.name(t.state) }
+        hash = mix(minecraft.parity.mix(mix_position(hash, t.at), text_hash(name)), 0)
     }
     hash
 }

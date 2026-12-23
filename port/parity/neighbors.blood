@@ -1,0 +1,79 @@
+// BlockState.updateShape for every block in the scenes of parity/survival.blood, then walls and fences beside or under every state.
+// The same order as tools/NeighborsOracle.java. Blocks that minecraft.neighbors leaves out are skipped on both sides.
+namespace minecraft.neighbors_parity
+
+const SKIPPED: [str; 4] = ["minecraft:note_block", "minecraft:redstone_wire", "minecraft:repeater", "minecraft:nether_portal"]
+const EVERYWHERE: [str; 5] = ["cobblestone_wall", "oak_fence", "nether_brick_fence", "iron_bars", "oak_leaves"]
+
+fn steps_aside(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let family = s.kinds[s.blocks[s.block(state)].kind].family.clone()
+    family == "bamboo" || family == "speleothem"
+}
+
+fn change(mut l: minecraft.level.Level, state: minecraft.block.State, side: minecraft.block.Side, start: u64) -> u64 {
+    let p = minecraft.survival_parity.CENTER
+    let above = l.get(p.above())
+    let is_wall = l.traits.has(l.neighbors.walls, state)
+    if is_wall && steps_aside(l, above) { return start }
+    let near = l.get(p.plus(minecraft.survival.step(side)))
+    let found = minecraft.neighbors.updated(mut l, state, p, side, near)
+    let hash = minecraft.parity.mix(start, found.id.to_u64())
+    for slot in l.near {
+        for t in l.slots[slot].ticks {
+            if !t.fluid { hash = minecraft.parity.mix(hash, t.state.id.to_u64()) }
+        }
+        for t in l.slots[slot].ticks {
+            if t.fluid { hash = minecraft.parity.mix(hash, 1000000 + l.terrain.generator.states.fluid(t.state).kind.code()) }
+        }
+        l.slots[slot].ticks.clear()
+        l.slots[slot].ticked = Set.new()
+    }
+    hash
+}
+
+fn minecraft.block.FluidKind.code(kind: minecraft.block.FluidKind) -> u64 {
+    match kind {
+        .Empty => 0,
+        .Water => 1,
+        .FlowingWater => 2,
+        .Lava => 3,
+        .FlowingLava => 4,
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", 0)?)?
+    l.center(0, 0)
+    l.random = minecraft.random.RandomSource.xoroshiro(7)
+    let random = minecraft.random.RandomSource.xoroshiro(43)
+    for block in 0..l.terrain.generator.states.blocks.len() {
+        let skipped = false
+        for name in SKIPPED { skipped = skipped || name == l.terrain.generator.states.blocks[block].name }
+        if skipped { continue }
+        let hash: u64 = 0
+        for i in 0..60i32 {
+            minecraft.survival_parity.scene(mut l, mut random, block)
+            l.sky = if i % 2 == 0 { 15 } else { 0 }
+            let state = minecraft.survival_parity.random_state(l.terrain.generator.states, mut random, block)
+            l.set_in_section(minecraft.survival_parity.CENTER, state)
+            for side in minecraft.survival.SIDES { hash = change(mut l, state, side, hash) }
+        }
+        minecraft.parity.line(mut b, "reshaped", hash)
+    }
+    for name in EVERYWHERE {
+        let hash: u64 = 0
+        let first = l.terrain.generator.states.intern(name)
+        for id in 0..l.terrain.generator.states.len() {
+            let around = l.terrain.generator.states.at(id)
+            let state = minecraft.survival_parity.random_state(l.terrain.generator.states, mut random, l.terrain.generator.states.block(first))
+            for d in minecraft.pos.DIRECTIONS { l.set_in_section(minecraft.survival_parity.CENTER.plus(d), around) }
+            for side in [minecraft.block.Side.Up, minecraft.block.Side.North, minecraft.block.Side.East] { hash = change(mut l, state, side, hash) }
+            if id % 256 == 255 { minecraft.parity.line(mut b, "reshaped_beside", hash) }
+        }
+    }
+    minecraft.parity.line(mut b, "reshaped_random", l.random.next_long().to_u64())
+}

@@ -8,6 +8,7 @@ pub struct Generator {
     final_density: u64
     aquifers: Option<minecraft.aquifer.Functions>
     aquifer_random: minecraft.random.Positional
+    region_random: minecraft.random.Positional
     default_block: minecraft.block.State
     sea: minecraft.aquifer.Fluid
     min_y: i32
@@ -72,6 +73,8 @@ fn Generator.assemble(mut l: minecraft.density_json.Loader, text: str) -> Genera
     }
     let random = l.random.from_hash_of("minecraft:aquifer")
     let positional = random.fork_positional()
+    let nearby = l.random.from_hash_of("minecraft:worldgen_region_random")
+    let region_random = nearby.fork_positional()
     let noise = c.field("noise")?
     let states = minecraft.block.States.new()
     let sea = minecraft.aquifer.Fluid { level: c.field("sea_level")?.as_i64()?.to_i32(), block: block(mut states, c, "default_fluid")? }
@@ -82,6 +85,7 @@ fn Generator.assemble(mut l: minecraft.density_json.Loader, text: str) -> Genera
     let surface = minecraft.surface.Surface.load(mut l, mut states, c, world)?
     Generator {
         states: move states, graph: minecraft.density.Graph.new(), final_density: final_density, aquifers: aquifers, aquifer_random: positional
+        region_random: region_random
         default_block: default_block, sea: sea, min_y: min_y, height: height
         world_min_y: min_y, world_height: height, surface: move surface
     }
