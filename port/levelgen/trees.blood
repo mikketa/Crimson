@@ -2,7 +2,7 @@
 // Trunks are in trunks.blood, foliage in foliage.blood and decorators in tree_decorators.blood.
 namespace minecraft.recipes
 
-struct Growth {
+struct TreeGrowth {
     roots: minecraft.pos_set.PosSet
     trunks: minecraft.pos_set.PosSet
     foliage: minecraft.pos_set.PosSet
@@ -12,8 +12,8 @@ struct Growth {
 @derive(Copy)
 struct Attachment { at: minecraft.pos.Pos, wider: i32 = 0, double: bool = false }
 
-fn Growth.new() -> Growth {
-    Growth {
+fn TreeGrowth.new() -> TreeGrowth {
+    TreeGrowth {
         roots: minecraft.pos_set.PosSet.new(), trunks: minecraft.pos_set.PosSet.new(), foliage: minecraft.pos_set.PosSet.new()
         decorations: minecraft.pos_set.PosSet.new()
     }
@@ -23,7 +23,7 @@ fn any_side(mut random: minecraft.random.RandomSource) -> minecraft.block.Side {
     minecraft.survival.HORIZONTAL[random.next_int_bounded(4).to_u64()]
 }
 
-fn shuffle<T>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
+fn shuffle_all<T>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
     let i = list.len()
     while i > 1 {
         let other = random.next_int_bounded(i.to_i32()).to_u64()
@@ -69,8 +69,8 @@ fn Recipes.free_height(l: minecraft.level.Level, t: Tree, height: i32, p: minecr
     height
 }
 
-fn Recipes.raise(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos, mut g: Growth,
+fn Recipes.raise_tree(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos, mut g: TreeGrowth,
 ) -> bool {
     let a = random.next_int_bounded(t.height_a + 1)
     let height = t.base_height + a + random.next_int_bounded(t.height_b + 1)
@@ -97,8 +97,8 @@ fn Recipes.raise(
 fn Recipes.grow_tree(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos,
 ) -> bool {
-    let g = Growth.new()
-    if !r.raise(mut l, mut random, t, origin, mut g) || (g.trunks.is_empty() && g.foliage.is_empty()) { return false }
+    let g = TreeGrowth.new()
+    if !r.raise_tree(mut l, mut random, t, origin, mut g) || (g.trunks.is_empty() && g.foliage.is_empty()) { return false }
     r.decorate(mut l, mut random, t.decorations, mut g)
     let low = minecraft.pos.at(std.i32.MAX, std.i32.MAX, std.i32.MAX)
     let high = minecraft.pos.at(std.i32.MIN, std.i32.MIN, std.i32.MIN)
@@ -135,7 +135,7 @@ fn Box.fill(mut b: Box, p: minecraft.pos.Pos) {
     if b.index(p) is .Some(i) { b.full[i] = true }
 }
 
-fn count_distances(mut l: minecraft.level.Level, g: Growth, mut b: Box) {
+fn count_distances(mut l: minecraft.level.Level, g: TreeGrowth, mut b: Box) {
     for p in g.decorations.list() { b.fill(p) }
     for p in g.roots.list() { b.fill(p) }
     let waiting: Vec<minecraft.pos_set.PosSet> = []
@@ -208,8 +208,8 @@ fn reshape_edges(mut l: minecraft.level.Level, b: Box) {
 }
 
 fn Recipes.place_roots(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: Roots, origin: minecraft.pos.Pos,
-    trunk: minecraft.pos.Pos, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: TreeRoots, origin: minecraft.pos.Pos,
+    trunk: minecraft.pos.Pos, mut g: TreeGrowth,
 ) -> bool {
     for y in origin.y..trunk.y {
         if !root_fits(l, roots, origin.with_y(y)) { return false }
@@ -240,7 +240,7 @@ fn Recipes.place_roots(
     true
 }
 
-fn put_root(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_root(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     let kind = l.terrain.generator.states.fluid(l.get(p)).kind
     let wet = kind == .Water || kind == .FlowingWater
     let soaked = l.terrain.generator.states.try_with(state, "waterlogged", if wet { "true" } else { "false" }) ?? state
@@ -248,12 +248,12 @@ fn put_root(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, s
     let _ = l.set(p, soaked, false)
 }
 
-fn root_fits(l: minecraft.level.Level, roots: Roots, p: minecraft.pos.Pos) -> bool {
+fn root_fits(l: minecraft.level.Level, roots: TreeRoots, p: minecraft.pos.Pos) -> bool {
     grows_over(l, p) || l.traits.has(roots.through, l.get(p))
 }
 
 fn spread_roots(
-    l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: Roots, p: minecraft.pos.Pos, side: minecraft.block.Side,
+    l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: TreeRoots, p: minecraft.pos.Pos, side: minecraft.block.Side,
     trunk: minecraft.pos.Pos, mut found: Vec<minecraft.pos.Pos>, layer: u64,
 ) -> bool {
     if layer == roots.max_length || found.len() > roots.max_length { return false }
@@ -276,7 +276,7 @@ fn spread_roots(
 fn Recipes.fall(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: FallenTree, origin: minecraft.pos.Pos,
 ) {
-    let stump = Growth.new()
+    let stump = TreeGrowth.new()
     r.lay_log(mut l, mut random, t.trunk, origin, "", mut stump)
     r.decorate(mut l, mut random, t.stump, mut stump)
     let side = any_side(mut random)
@@ -295,7 +295,7 @@ fn Recipes.fall(
         gap = if held_up(l, p) { 0 } else { gap + 1 }
         if gap > 2 { return }
     }
-    let log = Growth.new()
+    let log = TreeGrowth.new()
     for i in 0..length { r.lay_log(mut l, mut random, t.trunk, start.offset(step.x * i, 0, step.z * i), axis_of(side), mut log) }
     r.decorate(mut l, mut random, t.log, mut log)
 }
@@ -304,7 +304,7 @@ fn held_up(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { l.terrain.g
 
 fn Recipes.lay_log(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: u64, p: minecraft.pos.Pos, axis: str,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) {
     let state = turned(l, r.provided_state(l, mut random, provider, p), axis)
     let _ = l.set(p, state)

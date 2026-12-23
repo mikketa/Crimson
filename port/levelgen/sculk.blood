@@ -1,0 +1,280 @@
+// Port of net.minecraft.world.level.levelgen.feature.SculkPatchFeature, and of SculkSpreader, SculkBlock and SculkVeinBlock as they work
+// while the world generates: charges never merge and every one is updated.
+namespace minecraft.recipes
+
+const MAX_CURSORS: u64 = 32
+const MAX_CHARGE: i32 = 1000
+const GROWTH_COST: i32 = 50
+const DECAY_RATE: i32 = 5
+const EXTRA_DECAY_RATE: i32 = 10
+
+@derive(Copy)
+pub struct Patch {
+    charges: i32
+    amount: i32
+    attempts: i32
+    growth_rounds: i32
+    spread_rounds: i32
+    vein: Vein
+    sensor: minecraft.block.State
+    shrieker: minecraft.block.State
+    replaceable: u64
+    substrate: u64
+    inhibitors: u64
+}
+
+@derive(Copy, Eq)
+enum Behavior { Other, Sculk, Vein }
+
+@derive(Copy)
+struct Charge { at: minecraft.pos.Pos, amount: i32, wait: i32, decay: i32, faces: Option<u32> }
+
+fn read_patch(mut l: minecraft.level.Level, c: std.json.Cursor) -> Patch
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let vein = read_vein(mut l)?
+    let replaceable = l.traits.tag(l.terrain.generator.states, "sculk_replaceable_world_gen")?
+    let substrate = l.traits.tag(l.terrain.generator.states, "sculk_replaceable")?
+    let inhibitors = l.traits.tag(l.terrain.generator.states, "sculk_growth_inhibitors")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    Patch {
+        charges: whole(c, "charge_count")?, amount: whole(c, "amount_per_charge")?, attempts: whole(c, "spread_attempts")?
+        growth_rounds: whole(c, "growth_rounds")?, spread_rounds: whole(c, "spread_rounds")?, vein: vein, sensor: s.intern("sculk_sensor")
+        shrieker: s.with(s.intern("sculk_shrieker"), "can_summon", "true"), replaceable: replaceable, substrate: substrate, inhibitors: inhibitors
+    }
+}
+
+fn Patch.behavior(k: Patch, l: minecraft.level.Level, state: minecraft.block.State) -> Behavior {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if s.same_block(state, k.vein.sculk) { .Sculk } else if s.same_block(state, k.vein.vein) { .Vein } else { .Other }
+}
+
+fn Patch.spreader(k: Patch, same_position: bool) -> Spreader {
+    Spreader { block: k.vein.vein, vein: .Some(k.vein), same_position: same_position }
+}
+
+fn Patch.starts(k: Patch, l: minecraft.level.Level, origin: minecraft.pos.Pos) -> bool {
+    let state = l.get(origin)
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if k.behavior(l, state) != .Other { return true }
+    if !state.is_air() && !(minecraft.traits.is_water(state) && s.fluid(state).kind == .Water) { return false }
+    for d in minecraft.pos.DIRECTIONS {
+        if s.full_collision(l.get(origin.plus(d))) { return true }
+    }
+    false
+}
+
+fn Patch.regrow(k: Patch, mut l: minecraft.level.Level, p: minecraft.pos.Pos, old: minecraft.block.State, faces: u32) -> bool {
+    let state = k.vein.vein
+    let any = false
+    for side in 0..6u64 {
+        if (faces >> side.to_u32()) & 1 == 0 || !attaches(l, p, side) { continue }
+        state = l.terrain.generator.states.with(state, SIDE_NAMES[side], "true")
+        any = true
+    }
+    if !any { return false }
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if s.fluid(old).kind != .Empty { state = s.with(state, "waterlogged", "true") }
+    let _ = l.set(p, state)
+    true
+}
+
+fn Patch.spread_veins(k: Patch, mut l: minecraft.level.Level, c: Charge, state: minecraft.block.State, kind: Behavior) -> bool {
+    if kind != .Other { return k.spreader(false).spread_all(mut l, state, c.at, true) }
+    let .Some(faces) = c.faces else { return k.spreader(true).spread_all(mut l, l.get(c.at), c.at, true) }
+    if faces == 0 { return k.spreader(false).spread_all(mut l, state, c.at, true) }
+    if !state.is_air() && l.terrain.generator.states.fluid(state).kind != .Water { return false }
+    k.regrow(mut l, c.at, state, faces)
+}
+
+fn Patch.discharge(k: Patch, mut l: minecraft.level.Level, kind: Behavior, found: minecraft.block.State, p: minecraft.pos.Pos) {
+    if kind != .Vein || k.behavior(l, found) != .Vein { return }
+    let state = found
+    let any = false
+    for side in 0..6u64 {
+        if !has_face(l, state, side) { continue }
+        if k.behavior(l, l.get(p.plus(minecraft.pos.DIRECTIONS[side]))) == .Sculk {
+            state = l.terrain.generator.states.with(state, SIDE_NAMES[side], "false")
+        } else {
+            any = true
+        }
+    }
+    if !any { state = if l.terrain.generator.states.fluid(l.get(p)).kind == .Empty { minecraft.block.AIR } else { minecraft.block.WATER } }
+    let _ = l.set(p, state)
+}
+
+fn Patch.place_sculk(k: Patch, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    for side in shuffled_sides(mut random) {
+        if !has_face(l, state, side) { continue }
+        let at = p.plus(minecraft.pos.DIRECTIONS[side])
+        if !l.traits.has(k.replaceable, l.get(at)) { continue }
+        let _ = l.set(at, k.vein.sculk)
+        let _ = k.spreader(false).spread_all(mut l, k.vein.sculk, at, true)
+        for other in 0..6u64 {
+            if other == side ^ 1 { continue }
+            let beside = at.plus(minecraft.pos.DIRECTIONS[other])
+            k.discharge(mut l, .Vein, l.get(beside), beside)
+        }
+        return true
+    }
+    false
+}
+
+fn Patch.can_grow(k: Patch, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let above = l.get(p.above())
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if !above.is_air() && !(minecraft.traits.is_water(above) && s.fluid(above).kind == .Water) { return false }
+    let near: i32 = 0
+    for dx in -4..=4i32 {
+        for dy in 0..=2i32 {
+            for dz in -4..=4i32 {
+                if l.traits.has(k.inhibitors, l.get(p.offset(dx, dy, dz))) { near += 1 }
+            }
+        }
+    }
+    near <= 2
+}
+
+fn Patch.use_sculk(k: Patch, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, c: Charge, origin: minecraft.pos.Pos) -> i32 {
+    if c.amount == 0 || random.next_int_bounded(DECAY_RATE) != 0 { return c.amount }
+    let close = c.at == origin
+    if !close && k.can_grow(l, c.at) {
+        if random.next_int_bounded(GROWTH_COST) < c.amount {
+            let p = c.at.above()
+            let grown = if random.next_int_bounded(11) == 0 { k.shrieker } else { k.sensor }
+            let s: view minecraft.block.States = l.terrain.generator.states
+            if s.fluid(l.get(p)).kind != .Empty { grown = s.with(grown, "waterlogged", "true") }
+            let _ = l.set(p, grown)
+        }
+        return std.num.max(0, c.amount - GROWTH_COST)
+    }
+    if random.next_int_bounded(EXTRA_DECAY_RATE) != 0 { return c.amount }
+    c.amount - (if close { 1 } else { decay_of(c.at, origin, c.amount) })
+}
+
+pub fn decay_of(p: minecraft.pos.Pos, origin: minecraft.pos.Pos, amount: i32) -> i32 {
+    let beyond = squared_distance(p, origin).sqrt().to_f32() - 1.0
+    let factor = minecraft.mth.min(1.0, beyond * beyond / 529.0)
+    std.num.max(1, (amount.to_f32() * factor * 0.5).to_i32())
+}
+
+fn unblocked(l: minecraft.level.Level, p: minecraft.pos.Pos, side: u64) -> bool {
+    !l.terrain.generator.states.sturdy(l.get(p.plus(minecraft.pos.DIRECTIONS[side])), minecraft.survival.SIDES[side ^ 1], .Full)
+}
+
+fn passes(l: minecraft.level.Level, p: minecraft.pos.Pos, d: minecraft.pos.Pos) -> bool {
+    if d.x.abs() + d.y.abs() + d.z.abs() == 1 { return true }
+    let x: u64 = if d.x < 0 { 4 } else { 5 }
+    let y: u64 = if d.y < 0 { 0 } else { 1 }
+    let z: u64 = if d.z < 0 { 2 } else { 3 }
+    if d.x == 0 { return unblocked(l, p, y) || unblocked(l, p, z) }
+    unblocked(l, p, x) || unblocked(l, p, if d.y == 0 { z } else { y })
+}
+
+fn Patch.next_place(
+    k: Patch, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, origin: minecraft.pos.Pos,
+) -> Option<minecraft.pos.Pos> {
+    let steps: Vec<minecraft.pos.Pos> = []
+    for dz in -1..=1i32 {
+        for dy in -1..=1i32 {
+            for dx in -1..=1i32 {
+                let crossed = dx.abs() + dy.abs() + dz.abs()
+                if crossed == 1 || crossed == 2 { steps.push(minecraft.pos.at(dx, dy, dz)) }
+            }
+        }
+    }
+    shuffle(mut steps, mut random)
+    let best: Option<minecraft.pos.Pos> = .None
+    for d in steps {
+        let at = p.plus(d)
+        let dx = origin.x - at.x
+        let dz = origin.z - at.z
+        if dx * dx + dz * dz > 144 { continue }
+        let state = l.get(at)
+        let kind = k.behavior(l, state)
+        if kind == .Other || !passes(l, p, d) { continue }
+        best = .Some(at)
+        if kind != .Vein { continue }
+        for side in 0..6u64 {
+            if has_face(l, state, side) && l.traits.has(k.substrate, l.get(at.plus(minecraft.pos.DIRECTIONS[side]))) { return best }
+        }
+    }
+    best
+}
+
+fn Patch.update(
+    k: Patch, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut c: Charge, origin: minecraft.pos.Pos, veins: bool,
+) {
+    if c.amount <= 0 { return }
+    if c.wait > 0 {
+        c.wait -= 1
+        return
+    }
+    let state = l.get(c.at)
+    let kind = k.behavior(l, state)
+    if veins && k.spread_veins(mut l, c, state, kind) && kind != .Sculk {
+        state = l.get(c.at)
+        kind = k.behavior(l, state)
+    }
+    c.amount = match kind {
+        .Other => if c.decay > 0 { c.amount } else { 0 },
+        .Sculk => k.use_sculk(mut l, mut random, c, origin),
+        .Vein => {
+            if veins && k.place_sculk(mut l, mut random, c.at) { c.amount - 1 } else if random.next_int_bounded(DECAY_RATE) == 0 {
+                minecraft.mth.floor((c.amount.to_f32() * 0.5).to_f64())
+            } else {
+                c.amount
+            }
+        },
+    }
+    if c.amount <= 0 {
+        k.discharge(mut l, kind, state, c.at)
+        return
+    }
+    let next = k.next_place(l, mut random, c.at, origin)
+    k.discharge(mut l, kind, state, c.at)
+    let .Some(at) = next else {
+        c.amount = 0
+        return
+    }
+    c.at = at
+    state = l.get(at)
+    let reached = k.behavior(l, state)
+    if reached != .Other {
+        let faces: u32 = 0
+        for side in 0..6u64 {
+            if reached == .Vein && has_face(l, state, side) { faces |= 1u32 << side.to_u32() }
+        }
+        c.faces = .Some(faces)
+    }
+    c.decay = if kind == .Other { std.num.max(c.decay - 1, 0) } else { 1 }
+    c.wait = 1
+}
+
+fn Patch.place(k: Patch, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    if !k.starts(l, origin) { return false }
+    for round in 0..k.spread_rounds + k.growth_rounds {
+        let charges: Vec<Charge> = []
+        for _ in 0..k.charges {
+            let left = k.amount
+            while left > 0 {
+                if charges.len() < MAX_CURSORS {
+                    charges.push(Charge { at: origin, amount: std.num.min(left, MAX_CHARGE), wait: 0, decay: 1, faces: .None })
+                }
+                left -= MAX_CHARGE
+            }
+        }
+        for _ in 0..k.attempts {
+            let kept: Vec<Charge> = []
+            for i in 0..charges.len() {
+                let c = charges[i]
+                k.update(mut l, mut random, mut c, origin, round < k.spread_rounds)
+                if c.amount > 0 { kept.push(c) }
+            }
+            charges = move kept
+        }
+    }
+    true
+}

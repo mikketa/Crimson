@@ -1,0 +1,70 @@
+// The features that need more than a few numbers: their settings, how they are read and which function places each one.
+namespace minecraft.recipes
+
+pub enum Extra {
+    Geode(Geode)
+    Room(Room)
+    Speleothem(Speleothem)
+    Cluster(Cluster)
+    Growth(Growth)
+    Sculk(Patch)
+    Simple(Simple)
+    Column(Column)
+    Bamboo(Bamboo)
+    Vines(minecraft.block.State)
+    CoralTree(u64)
+    CoralClaw(u64)
+    Greenery(Greenery)
+    Roots(Roots)
+    Spread(Spread)
+}
+
+fn Recipes.extra(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found: Extra = match kind {
+        "minecraft:geode" => .Geode(r.read_geode(mut l, c)?),
+        "minecraft:monster_room" => .Room(read_room(mut l)?),
+        "minecraft:speleothem" => .Speleothem(read_speleothem(mut l, c)?),
+        "minecraft:speleothem_cluster" => .Cluster(r.read_cluster(mut l, c)?),
+        "minecraft:multiface_growth" => .Growth(read_growth(mut l, c)?),
+        "minecraft:sculk_patch" => .Sculk(read_patch(mut l, c)?),
+        "minecraft:simple_block" => .Simple(Simple {
+            state: r.provider_field(mut l, c, "to_place")?, ticks: c.bool_or("schedule_tick", false)?
+        }),
+        "minecraft:block_column" => .Column(r.read_column(mut l, c)?),
+        "minecraft:bamboo" => .Bamboo(read_bamboo(mut l, c)?),
+        "minecraft:vines" => .Vines(l.terrain.generator.states.intern("vine")),
+        "minecraft:coral_tree" => .CoralTree(r.nested(mut l, c.field("feature")?)?),
+        "minecraft:coral_claw" => .CoralClaw(r.nested(mut l, c.field("feature")?)?),
+        "minecraft:vegetation_patch" => .Greenery(r.read_greenery(mut l, c, false)?),
+        "minecraft:waterlogged_vegetation_patch" => .Greenery(r.read_greenery(mut l, c, true)?),
+        "minecraft:root_system" => .Roots(r.read_roots(mut l, c)?),
+        "minecraft:random_neighbor_spread" => .Spread(r.read_spread(mut l, c)?),
+        _ => fail unsupported("feature $kind"),
+    }
+    r.extras.push(move found)
+    r.extras.len() - 1
+}
+
+fn Recipes.grow_extra(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, extra: u64, origin: minecraft.pos.Pos) -> bool {
+    match r.extras[extra] {
+        .Geode(g) => return r.geode(mut l, mut random, g, origin),
+        .Room(room) => return monster_room(mut l, mut random, room, origin),
+        .Speleothem(k) => return k.place(mut l, mut random, origin),
+        .Cluster(k) => return r.cluster(mut l, mut random, k, origin),
+        .Growth(g) => return g.place(mut l, mut random, origin),
+        .Sculk(k) => return k.place(mut l, mut random, origin),
+        .Simple(k) => return r.simple_block(mut l, mut random, k, origin),
+        .Column(_) => return r.column(mut l, mut random, extra, origin),
+        .Bamboo(k) => return k.place(mut l, mut random, origin),
+        .Vines(vine) => return hang_vine(mut l, origin, vine),
+        .CoralTree(coral) => r.coral_tree(mut l, mut random, coral, origin),
+        .CoralClaw(coral) => return r.coral_claw(mut l, mut random, coral, origin),
+        .Greenery(g) => return r.greenery(mut l, mut random, g, origin),
+        .Roots(k) => return r.root_system(mut l, mut random, k, origin),
+        .Spread(k) => r.neighbor_spread(mut l, mut random, k, origin),
+    }
+    true
+}

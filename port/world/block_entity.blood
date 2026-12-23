@@ -1,0 +1,126 @@
+// Block entities, and end crystals, as the game keeps them while a chunk generates. Until a feature fills one, the chunk only holds a placeholder
+// named DUMMY, which the game later turns into an empty block entity. A filled one is written like BlockEntity.saveWithFullMetadata.
+// An entity is written like Entity.save, without its UUID: the game draws that one from a source that no seed controls.
+namespace minecraft.block_entity
+
+const PLACEHOLDER: str = "DUMMY"
+const SHARED: [(str, str); 11] = [
+    ("_hanging_sign", "hanging_sign"), ("_sign", "sign"), ("_banner", "banner"), ("shulker_box", "shulker_box"), ("_shelf", "shelf")
+    ("_skull", "skull"), ("_head", "skull"), ("copper_chest", "chest"), ("copper_golem_statue", "copper_golem_statue")
+    ("command_block", "command_block"), ("campfire", "campfire"),
+]
+const SINGLE: str = """
+    furnace chest trapped_chest ender_chest jukebox dispenser dropper creaking_heart brewing_stand enchanting_table end_portal beacon
+    daylight_detector hopper comparator structure_block end_gateway conduit barrel smoker blast_furnace lectern bell jigsaw beehive
+    sculk_sensor calibrated_sculk_sensor sculk_catalyst sculk_shrieker chiseled_bookshelf decorated_pot crafter trial_spawner vault
+    test_block test_instance_block potent_sulfur
+    """
+
+pub fn kind_of(block: str) -> Option<str> {
+    let name = block[10..block.len()]
+    if name == "piston_head" { return .None }
+    match name {
+        "spawner" => return .Some("minecraft:mob_spawner"),
+        "bee_nest" => return .Some("minecraft:beehive"),
+        "suspicious_sand" | "suspicious_gravel" => return .Some("minecraft:brushable_block"),
+        _ => {},
+    }
+    for rule in SHARED {
+        if name.ends_with(rule.0) { return .Some("minecraft:${rule.1}") }
+    }
+    for line in SINGLE.lines() {
+        for word in line.split(" ") {
+            if word == name { return .Some(block.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn holders(s: minecraft.block.States) -> minecraft.block_tags.BlockSet {
+    let set = minecraft.block_tags.BlockSet.new(s)
+    for i in 0..s.blocks.len() {
+        if kind_of(s.blocks[i].name).is_some() { set.add(s, i) }
+    }
+    set.add(s, s.block(s.intern("moving_piston")))
+    set
+}
+
+fn located(id: str, p: minecraft.pos.Pos) -> minecraft.nbt.Compound {
+    let c = minecraft.nbt.Compound.new()
+    c.put("id", minecraft.nbt.Tag.text(id))
+    c.put("x", .Int(p.x))
+    c.put("y", .Int(p.y))
+    c.put("z", .Int(p.z))
+    c
+}
+
+pub fn placeholder(p: minecraft.pos.Pos) -> minecraft.nbt.Compound { located(PLACEHOLDER, p) }
+
+pub fn id_of(c: minecraft.nbt.Compound) -> str {
+    for e in c.entries {
+        if e.name == "id" {
+            if e.value is .String(id) { return id.clone() }
+        }
+    }
+    PLACEHOLDER.clone()
+}
+
+pub fn is_placeholder(c: minecraft.nbt.Compound) -> bool { id_of(c) == PLACEHOLDER }
+
+fn filled(id: str, p: minecraft.pos.Pos) -> minecraft.nbt.Compound {
+    let c = located(id, p)
+    c.put("components", .Compound(minecraft.nbt.Compound.new()))
+    c
+}
+
+pub fn looted(id: str, p: minecraft.pos.Pos, table: str, seed: i64) -> minecraft.nbt.Compound {
+    let c = filled(id, p)
+    c.put("LootTable", minecraft.nbt.Tag.text(table))
+    if seed != 0 { c.put("LootTableSeed", .Long(seed)) }
+    c
+}
+
+pub fn spawner(p: minecraft.pos.Pos, mob: str) -> minecraft.nbt.Compound {
+    let entity = minecraft.nbt.Compound.new()
+    entity.put("id", minecraft.nbt.Tag.text(mob))
+    let data = minecraft.nbt.Compound.new()
+    data.put("entity", .Compound(move entity))
+    let c = filled("minecraft:mob_spawner", p)
+    c.put("Delay", .Short(20))
+    c.put("MinSpawnDelay", .Short(200))
+    c.put("MaxSpawnDelay", .Short(800))
+    c.put("SpawnCount", .Short(4))
+    c.put("MaxNearbyEntities", .Short(6))
+    c.put("RequiredPlayerRange", .Short(16))
+    c.put("SpawnRange", .Short(4))
+    c.put("SpawnData", .Compound(move data))
+    c.put("SpawnPotentials", .List([]))
+    c
+}
+
+fn position(p: minecraft.pos.Pos) -> minecraft.nbt.Tag { .IntArray([p.x, p.y, p.z]) }
+
+pub fn gateway(p: minecraft.pos.Pos, exit: minecraft.pos.Pos, exact: bool) -> minecraft.nbt.Compound {
+    let c = filled("minecraft:end_gateway", p)
+    c.put("Age", .Long(0))
+    c.put("exit_portal", position(exit))
+    if exact { c.put("ExactTeleport", minecraft.nbt.Tag.bool(true)) }
+    c
+}
+
+pub fn crystal(p: minecraft.pos.Pos, yaw: f32, invulnerable: bool, target: Option<minecraft.pos.Pos>) -> minecraft.nbt.Compound {
+    let c = minecraft.nbt.Compound.new()
+    c.put("id", minecraft.nbt.Tag.text("minecraft:end_crystal"))
+    c.put("Pos", .List([.Double(p.x.to_f64() + 0.5), .Double(p.y.to_f64()), .Double(p.z.to_f64() + 0.5)]))
+    c.put("Motion", .List([.Double(0.0), .Double(0.0), .Double(0.0)]))
+    c.put("Rotation", .List([.Float(yaw), .Float(0.0)]))
+    c.put("fall_distance", .Double(0.0))
+    c.put("Fire", .Short(0))
+    c.put("Air", .Short(300))
+    c.put("OnGround", minecraft.nbt.Tag.bool(false))
+    c.put("Invulnerable", minecraft.nbt.Tag.bool(invulnerable))
+    c.put("PortalCooldown", .Int(0))
+    if target is .Some(at) { c.put("beam_target", position(at)) }
+    c.put("ShowBottom", minecraft.nbt.Tag.bool(true))
+    c
+}

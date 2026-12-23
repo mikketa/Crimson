@@ -229,5 +229,6 @@ pub fn run(args: Vec<str>)
     minecraft.trees_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "trees.txt"))?)?
     minecraft.structure_blocks_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "structure_blocks.txt"))?)?
     minecraft.libm_parity.dump(mut b)
+    minecraft.more_features_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "more_features.txt"))?)?
     std.sys.Stdio.write_out(b)?
 }

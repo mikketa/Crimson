@@ -52,7 +52,7 @@ pub fn sin(x: f64) -> f64 {
     assert x.abs() < LIMIT
     let size = (x.to_bits() >> 48) & 0x7FFF
     if size >= TINY { return wave(x, 0) }
-    if size < 16 { x * f(0x3FEFFFFFFFFFFFFF) } else { (x * f(0x4360000000000000) - x) * f(0x3C80000000000000) }
+    if size < 16 { x } else { (x * f(0x4360000000000000) - x) * f(0x3C80000000000000) }
 }
 
 pub fn cos(x: f64) -> f64 {

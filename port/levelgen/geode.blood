@@ -1,0 +1,178 @@
+// Port of net.minecraft.world.level.levelgen.feature.GeodeFeature.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub struct Geode {
+    filling: u64
+    inner: u64
+    alternate: u64
+    middle: u64
+    outer: u64
+    crystals: u64
+    kept: u64
+    invalid: u64
+    layers: [f64; 4]
+    crack_chance: f64
+    crack_size: f64
+    crack_offset: i32
+    crystal_chance: f64
+    alternate_chance: f64
+    only_alternate: bool
+    wall_distance: u64
+    points: u64
+    point_offset: u64
+    min_offset: i32
+    max_offset: i32
+    noise: f64
+    max_invalid: i32
+}
+
+fn Recipes.int_or(mut r: Recipes, c: std.json.Cursor, key: str, min: i32, max: i32) -> u64
+    fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported }
+{
+    if c.get_field(key)? is .Some(given) { return r.int(given)? }
+    r.ints.push(.Plain(.Uniform { min: min, max: max }))
+    r.ints.len() - 1
+}
+
+fn Recipes.read_geode(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Geode
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let blocks = c.field("blocks")?
+    let layers = c.field("layers")?
+    let crack = c.field("crack")?
+    let filling = r.provider_field(mut l, blocks, "filling_provider")?
+    let inner = r.provider_field(mut l, blocks, "inner_layer_provider")?
+    let alternate = r.provider_field(mut l, blocks, "alternate_inner_layer_provider")?
+    let middle = r.provider_field(mut l, blocks, "middle_layer_provider")?
+    let outer = r.provider_field(mut l, blocks, "outer_layer_provider")?
+    let crystals: Vec<u64> = []
+    let entries = blocks.field("inner_placements")?
+    while entries.next_elem()? is .Some(entry) { crystals.push(l.terrain.generator.states.read(entry)?.id.to_u64()) }
+    r.lists.push(move crystals)
+    let list = r.lists.len() - 1
+    let wall_distance = r.int_or(c, "outer_wall_distance", 4, 5)?
+    let points = r.int_or(c, "distribution_points", 3, 4)?
+    let point_offset = r.int_or(c, "point_offset", 1, 2)?
+    Geode {
+        filling: filling, inner: inner, alternate: alternate, middle: middle, outer: outer, crystals: list
+        kept: l.traits.set_of(l.terrain.generator.states, blocks.field("cannot_replace")?)?
+        invalid: l.traits.set_of(l.terrain.generator.states, blocks.field("invalid_blocks")?)?
+        layers: [layers.f64_or("filling", 1.7)?, layers.f64_or("inner_layer", 2.2)?, layers.f64_or("middle_layer", 3.2)?, layers.f64_or("outer_layer", 4.2)?]
+        crack_chance: crack.f64_or("generate_crack_chance", 1.0)?, crack_size: crack.f64_or("base_crack_size", 2.0)?
+        crack_offset: crack.i64_or("crack_point_offset", 2)?.to_i32()
+        crystal_chance: c.f64_or("use_potential_placements_chance", 0.35)?, alternate_chance: c.f64_or("use_alternate_layer0_chance", 0.0)?
+        only_alternate: c.bool_or("placements_require_layer0_alternate", true)?, wall_distance: wall_distance, points: points
+        point_offset: point_offset, min_offset: c.i64_or("min_gen_offset", -16)?.to_i32(), max_offset: c.i64_or("max_gen_offset", 16)?.to_i32()
+        noise: c.f64_or("noise_multiplier", 0.05)?, max_invalid: whole(c, "invalid_blocks_threshold")?
+    }
+}
+
+fn safe_set(mut l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State, kept: u64) {
+    if !l.traits.has(kept, l.get(p)) { let _ = l.set(p, state) }
+}
+
+fn squared_distance(a: minecraft.pos.Pos, b: minecraft.pos.Pos) -> f64 {
+    let dx = a.x.to_f64() - b.x.to_f64()
+    let dy = a.y.to_f64() - b.y.to_f64()
+    let dz = a.z.to_f64() - b.z.to_f64()
+    dx * dx + dy * dy + dz * dz
+}
+
+fn Recipes.put_layer(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: u64, p: minecraft.pos.Pos, kept: u64,
+) {
+    let state = r.provided_state(l, mut random, provider, p)
+    safe_set(mut l, p, state, kept)
+}
+
+fn crack_points(mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos, count: i32) -> Vec<minecraft.pos.Pos> {
+    let side = random.next_int_bounded(4)
+    let far = count * 2 + 1
+    let dx = if side == 0 || side == 2 { far } else { 0 }
+    let dz = if side == 1 || side == 2 { far } else { 0 }
+    [origin.offset(dx, 7, dz), origin.offset(dx, 5, dz), origin.offset(dx, 1, dz)]
+}
+
+fn Recipes.geode(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, g: Geode, origin: minecraft.pos.Pos,
+) -> bool {
+    let count = r.sample(mut random, g.points)
+    let own = minecraft.random.RandomSource.legacy(l.seed)
+    let noise = minecraft.synth.NormalNoise.parity(-4, [1.0]).create(mut own)
+    let thicker = count.to_f64() / r.bounds(g.wall_distance).1.to_f64()
+    let air = 1.0 / g.layers[0].sqrt()
+    let innermost = 1.0 / (g.layers[1] + thicker).sqrt()
+    let inner_crust = 1.0 / (g.layers[2] + thicker).sqrt()
+    let outer_crust = 1.0 / (g.layers[3] + thicker).sqrt()
+    let crack = 1.0 / (g.crack_size + random.next_double() / 2.0 + (if count > 3 { thicker } else { 0.0 })).sqrt()
+    let cracked = random.next_float().to_f64() < g.crack_chance
+    let points: Vec<minecraft.pos.Pos> = []
+    let offsets: Vec<f64> = []
+    let invalid: i32 = 0
+    for _ in 0..count {
+        let x = r.sample(mut random, g.wall_distance)
+        let y = r.sample(mut random, g.wall_distance)
+        let z = r.sample(mut random, g.wall_distance)
+        let p = origin.offset(x, y, z)
+        let state = l.get(p)
+        if state.is_air() || l.traits.has(g.invalid, state) {
+            invalid += 1
+            if invalid > g.max_invalid { return false }
+        }
+        points.push(p)
+        offsets.push(r.sample(mut random, g.point_offset).to_f64())
+    }
+    let cracks: Vec<minecraft.pos.Pos> = if cracked { crack_points(mut random, origin, count) } else { [] }
+    let buds: Vec<minecraft.pos.Pos> = []
+    for dz in g.min_offset..=g.max_offset {
+        for dy in g.min_offset..=g.max_offset {
+            for dx in g.min_offset..=g.max_offset {
+                let p = origin.offset(dx, dy, dz)
+                let shift = noise.get(p.x.to_f64(), p.y.to_f64(), p.z.to_f64()).to_f64() * g.noise
+                let shell = 0.0f64
+                for i in 0..points.len() { shell += 1.0 / (squared_distance(p, points[i]) + offsets[i]).sqrt() + shift }
+                if shell < outer_crust { continue }
+                if shell >= air {
+                    r.put_layer(mut l, mut random, g.filling, p, g.kept)
+                    continue
+                }
+                let split = 0.0f64
+                for at in cracks { split += 1.0 / (squared_distance(p, at) + g.crack_offset.to_f64()).sqrt() + shift }
+                if cracked && split >= crack {
+                    safe_set(mut l, p, minecraft.block.AIR, g.kept)
+                    for d in minecraft.pos.DIRECTIONS { l.schedule_fluid(p.plus(d)) }
+                } else if shell >= innermost {
+                    let alternate = random.next_float().to_f64() < g.alternate_chance
+                    r.put_layer(mut l, mut random, if alternate { g.alternate } else { g.inner }, p, g.kept)
+                    if (!g.only_alternate || alternate) && random.next_float().to_f64() < g.crystal_chance { buds.push(p) }
+                } else {
+                    r.put_layer(mut l, mut random, if shell >= inner_crust { g.middle } else { g.outer }, p, g.kept)
+                }
+            }
+        }
+    }
+    for p in buds { r.grow_crystal(mut l, mut random, g, p) }
+    true
+}
+
+fn Recipes.grow_crystal(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, g: Geode, p: minecraft.pos.Pos,
+) {
+    let list: view Vec<u64> = r.lists[g.crystals]
+    let state = l.terrain.generator.states.at(list[random.next_int_bounded(list.len().to_i32()).to_u64()])
+    for i in 0..6u64 {
+        let s: view minecraft.block.States = l.terrain.generator.states
+        state = with_property(s, state, "facing", 6, SIDE_NAMES[i])
+        let at = p.plus(minecraft.pos.DIRECTIONS[i])
+        let found = l.get(at)
+        let fluid = s.fluid(found)
+        let source = fluid.kind == .Water || fluid.kind == .Lava
+        state = s.try_with(state, "waterlogged", if source { "true" } else { "false" }) ?? state
+        if found.is_air() || (minecraft.traits.is_water(found) && fluid.amount == 8) {
+            safe_set(mut l, at, state, g.kept)
+            return
+        }
+    }
+}

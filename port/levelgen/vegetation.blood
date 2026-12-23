@@ -1,0 +1,398 @@
+// Ports of the plant features of net.minecraft.world.level.levelgen.feature: SimpleBlockFeature, BlockColumnFeature, BambooFeature,
+// VinesFeature, CoralTreeFeature, CoralClawFeature, RootSystemFeature and RandomNeighborSpreadFeature.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub struct Simple { state: u64, ticks: bool }
+
+pub struct Column { heights: Vec<u64>, states: Vec<u64>, up: bool, allowed: u64, keep_tip: bool }
+
+@derive(Copy)
+pub struct Bamboo {
+    probability: f32
+    ground: u64
+    podzol: minecraft.block.State
+    stalk: minecraft.block.State
+    small: minecraft.block.State
+    large: minecraft.block.State
+    last: minecraft.block.State
+}
+
+@derive(Copy)
+pub struct Roots {
+    tree: u64
+    space: i32
+    level_distance: i32
+    deviation: i32
+    radius: i32
+    replaceable: u64
+    state: u64
+    attempts: i32
+    column: i32
+    hanging_radius: i32
+    hanging_span: i32
+    hanging_state: u64
+    hanging_attempts: i32
+    water: i32
+    allowed: u64
+}
+
+@derive(Copy)
+pub struct Spread { state: u64, neighbors: u64, replaceable: u64, attempts: u64, across: u64, up: u64 }
+
+fn Recipes.read_column(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Column
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let column = Column {
+        heights: [], states: [], up: vertical(c.field("direction")?)?, allowed: r.predicate_field(mut l, c, "allowed_placement")?
+        keep_tip: c.field("prioritize_tip")?.as_bool()?
+    }
+    let layers = c.field("layers")?
+    while layers.next_elem()? is .Some(layer) {
+        column.heights.push(r.int_field(layer, "height")?)
+        column.states.push(r.provider_field(mut l, layer, "provider")?)
+    }
+    column
+}
+
+fn vertical(c: std.json.Cursor) -> bool fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    match c.as_str()? {
+        "up" => true,
+        "down" => false,
+        _ => fail unsupported("sideways column"),
+    }
+}
+
+fn read_bamboo(mut l: minecraft.level.Level, c: std.json.Cursor) -> Bamboo
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let ground = l.traits.tag(l.terrain.generator.states, "beneath_bamboo_podzol_replaceable")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let stalk = s.with(s.intern("bamboo"), "age", "1")
+    let large = s.with(stalk, "leaves", "large")
+    Bamboo {
+        probability: number(c, "probability")?, ground: ground, podzol: s.intern("podzol"), stalk: stalk
+        small: s.with(stalk, "leaves", "small"), large: large, last: s.with(large, "stage", "1")
+    }
+}
+
+fn Recipes.read_roots(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Roots
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let tree = r.nested(mut l, c.field("feature")?)?
+    let state = r.provider_field(mut l, c, "root_state_provider")?
+    let hanging = r.provider_field(mut l, c, "hanging_root_state_provider")?
+    let allowed = r.predicate_field(mut l, c, "allowed_tree_position")?
+    Roots {
+        tree: tree, space: whole(c, "required_vertical_space_for_tree")?, level_distance: whole(c, "level_test_distance")?
+        deviation: whole(c, "max_level_deviation")?, radius: whole(c, "root_radius")?
+        replaceable: l.traits.set_of(l.terrain.generator.states, c.field("root_replaceable")?)?, state: state
+        attempts: whole(c, "root_placement_attempts")?, column: whole(c, "root_column_max_height")?
+        hanging_radius: whole(c, "hanging_root_radius")?, hanging_span: whole(c, "hanging_roots_vertical_span")?, hanging_state: hanging
+        hanging_attempts: whole(c, "hanging_root_placement_attempts")?, water: whole(c, "allowed_vertical_water_for_tree")?, allowed: allowed
+    }
+}
+
+fn Recipes.read_spread(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Spread
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let state = r.provider_field(mut l, c, "block")?
+    let replaceable = r.predicate_field(mut l, c, "can_replace")?
+    let attempts = r.int_field(c, "attempts")?
+    let across = r.int_field(c, "xz_offset")?
+    let up = r.int_field(c, "y_offset")?
+    Spread {
+        state: state, neighbors: l.traits.set_of(l.terrain.generator.states, c.field("accepted_neighbors")?)?, replaceable: replaceable
+        attempts: attempts, across: across, up: up
+    }
+}
+
+pub fn is_double_plant(s: minecraft.block.States, state: minecraft.block.State) -> bool {
+    match s.kinds[s.blocks[s.block(state)].kind].family {
+        "double_plant" | "tall_grass" | "tall_seagrass" | "small_dripleaf" | "pitcher_crop" => true,
+        _ => false,
+    }
+}
+
+fn soaked(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    l.terrain.generator.states.try_with(state, "waterlogged", if wet(l, p) { "true" } else { "false" }) ?? state
+}
+
+fn Recipes.simple_block(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Simple, p: minecraft.pos.Pos) -> bool {
+    let .Some(state) = r.optional_state(l, mut random, k.state, p) else { return false }
+    if !minecraft.survival.survives(l, state, p) { return false }
+    if is_double_plant(l.terrain.generator.states, state) {
+        let above = l.get(p.above())
+        let s: view minecraft.block.States = l.terrain.generator.states
+        if !above.is_air() && (s.fluid(state) != s.fluid(above) || !s.replaceable(above)) { return false }
+        let lower = soaked(l, l.terrain.generator.states.with(state, "half", "lower"), p)
+        let _ = l.set(p, lower)
+        let upper = soaked(l, l.terrain.generator.states.with(state, "half", "upper"), p.above())
+        let _ = l.set(p.above(), upper)
+    } else if l.terrain.generator.states.same_block(state, l.carpet) {
+        lay_carpet(mut l, p)
+    } else {
+        let _ = l.set(p, state)
+    }
+    if k.ticks { l.schedule(p, l.get(p), false) }
+    true
+}
+
+fn carpet_sides(l: minecraft.level.Level, carpet: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let state = carpet
+    let above = l.get(p.above())
+    let below = l.get(p.below())
+    let base = minecraft.survival.holds(s, carpet, "bottom", "true")
+    for side in ACROSS {
+        let name = SIDE_NAMES[side]
+        let height = "none"
+        if attaches(l, p, side) {
+            height = "low"
+            let climbs = s.same_block(above, l.carpet) && !minecraft.survival.holds(s, above, name, "none") && minecraft.survival.holds(s, above, "bottom", "false")
+            if climbs { height = "tall" }
+            if !base && s.same_block(below, l.carpet) && minecraft.survival.holds(s, below, name, "none") { height = "none" }
+        }
+        state = s.with(state, name, height)
+    }
+    state
+}
+
+fn carpet_top(mut l: minecraft.level.Level, p: minecraft.pos.Pos) -> Option<minecraft.block.State> {
+    let old = l.get(p)
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let carpet = s.same_block(old, l.carpet)
+    if if carpet { minecraft.survival.holds(s, old, "bottom", "true") } else { !s.replaceable(old) } { return .None }
+    let state = carpet_sides(l, s.with(l.carpet, "bottom", "false"), p)
+    let any = false
+    for side in ACROSS {
+        let name = SIDE_NAMES[side]
+        if minecraft.survival.holds(l.terrain.generator.states, state, name, "none") { continue }
+        if l.random.next_boolean() { any = true } else { state = l.terrain.generator.states.with(state, name, "none") }
+    }
+    if any && state != old { .Some(state) } else { .None }
+}
+
+fn lay_carpet(mut l: minecraft.level.Level, p: minecraft.pos.Pos) {
+    let bottom = carpet_sides(l, l.carpet, p)
+    let _ = l.set(p, bottom)
+    if carpet_top(mut l, p.above()) is .Some(top) {
+        let _ = l.set(p.above(), top)
+        let joined = carpet_sides(l, bottom, p)
+        let _ = l.set(p, joined)
+    }
+}
+
+fn Recipes.column(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, extra: u64, origin: minecraft.pos.Pos) -> bool {
+    let .Column(k) = r.extras[extra] else { return false }
+    let heights: Vec<i32> = []
+    let total: i32 = 0
+    for height in k.heights {
+        let sampled = r.sample(mut random, height)
+        heights.push(sampled)
+        total += sampled
+    }
+    if total == 0 { return false }
+    let step: i32 = if k.up { 1 } else { -1 }
+    for i in 0..total {
+        if r.allows(l, k.allowed, origin.above(step * (i + 1))) { continue }
+        let extra_blocks = total - i
+        for n in 0..heights.len() {
+            let layer = if k.keep_tip { n } else { heights.len() - 1 - n }
+            let cut = std.num.min(heights[layer], extra_blocks)
+            extra_blocks -= cut
+            heights[layer] = heights[layer] - cut
+        }
+        break
+    }
+    let p = origin
+    for layer in 0..heights.len() {
+        for _ in 0..heights[layer] {
+            let state = r.provided_state(l, mut random, k.states[layer], p)
+            let _ = l.set(p, state)
+            p = p.above(step)
+        }
+    }
+    true
+}
+
+fn Bamboo.place(k: Bamboo, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    if !l.is_air(origin) { return false }
+    if !minecraft.survival.survives(l, k.stalk, origin) { return true }
+    let height = random.next_int_bounded(12) + 5
+    if random.next_float() < k.probability {
+        let radius = random.next_int_bounded(4) + 1
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx * dx + dz * dz > radius * radius { continue }
+                let x = origin.x + dx
+                let z = origin.z + dz
+                let p = minecraft.pos.at(x, l.height(.WorldSurface, x, z) - 1, z)
+                if l.traits.has(k.ground, l.get(p)) { let _ = l.set(p, k.podzol) }
+            }
+        }
+    }
+    let p = origin
+    for _ in 0..height {
+        if !l.is_air(p) { break }
+        let _ = l.set(p, k.stalk)
+        p = p.above()
+    }
+    if p.y - origin.y >= 3 {
+        let _ = l.set(p, k.last)
+        let _ = l.set(p.below(), k.large)
+        let _ = l.set(p.below(2), k.small)
+    }
+    true
+}
+
+fn hang_vine(mut l: minecraft.level.Level, p: minecraft.pos.Pos, vine: minecraft.block.State) -> bool {
+    if !l.is_air(p) { return false }
+    for side in 1..6u64 {
+        if !minecraft.survival.attaches(l, l.get(p.plus(minecraft.pos.DIRECTIONS[side])), minecraft.survival.SIDES[side ^ 1]) { continue }
+        let state = l.terrain.generator.states.with(vine, SIDE_NAMES[side], "true")
+        let _ = l.set(p, state)
+        return true
+    }
+    false
+}
+
+fn Recipes.coral_tree(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, coral: u64, origin: minecraft.pos.Pos) {
+    let top = origin
+    for _ in 0..random.next_int_bounded(3) + 1 {
+        if !r.place(mut l, mut random, coral, top) { return }
+        top = top.above()
+    }
+    let branches = random.next_int_bounded(3) + 2
+    let sides: Vec<u64> = [2, 5, 3, 4]
+    shuffle(mut sides, mut random)
+    for i in 0..branches.to_u64() {
+        let step = minecraft.pos.DIRECTIONS[sides[i]]
+        let p = top.plus(step)
+        let height = random.next_int_bounded(5) + 2
+        let straight: i32 = 0
+        for j in 0..height {
+            if !r.place(mut l, mut random, coral, p) { break }
+            straight += 1
+            p = p.above()
+            if j == 0 || (straight >= 2 && random.next_float() < 0.25) {
+                p = p.plus(step)
+                straight = 0
+            }
+        }
+    }
+}
+
+fn Recipes.coral_claw(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, coral: u64, origin: minecraft.pos.Pos) -> bool {
+    if !r.place(mut l, mut random, coral, origin) { return false }
+    let turn = random.next_int_bounded(4).to_u64()
+    let claw = minecraft.pos.DIRECTIONS[ACROSS[turn]]
+    let branches = random.next_int_bounded(2) + 2
+    let turns: Vec<u64> = [turn, (turn + 1) % 4, (turn + 3) % 4]
+    shuffle(mut turns, mut random)
+    for i in 0..branches.to_u64() {
+        let branch = minecraft.pos.DIRECTIONS[ACROSS[turns[i]]]
+        let aside = random.next_int_bounded(2) + 1
+        let p = origin.plus(branch)
+        let segment = claw
+        let inward: i32 = 0
+        if turns[i] == turn { inward = random.next_int_bounded(3) + 2 } else {
+            p = p.above()
+            segment = if random.next_int_bounded(2) == 0 { branch } else { minecraft.pos.UP }
+            inward = random.next_int_bounded(3) + 3
+        }
+        for _ in 0..aside {
+            if !r.place(mut l, mut random, coral, p) { break }
+            p = p.plus(segment)
+        }
+        p = p.offset(-segment.x, 1 - segment.y, -segment.z)
+        for _ in 0..inward {
+            p = p.plus(claw)
+            if !r.place(mut l, mut random, coral, p) { break }
+            if random.next_float() < 0.25 { p = p.above() }
+        }
+    }
+    true
+}
+
+fn Roots.has_space(k: Roots, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    for i in 1..=k.space {
+        let state = l.get(p.above(i))
+        if !state.is_air() && (i + 1 > k.water || !fluid_is_water(l, state)) { return false }
+    }
+    if k.level_distance == 0 { return true }
+    for side in [3u64, 4, 2, 5] {
+        let step = minecraft.pos.DIRECTIONS[side]
+        let corner = p.offset(step.x * k.level_distance, 0, step.z * k.level_distance)
+        if l.is_air(corner.below(k.deviation)) || !l.is_air(corner.above(k.deviation)) { return false }
+    }
+    true
+}
+
+fn around(mut random: minecraft.random.RandomSource, radius: i32) -> i32 {
+    let ahead = random.next_int_bounded(radius)
+    ahead - random.next_int_bounded(radius)
+}
+
+fn Recipes.root_tree(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Roots, origin: minecraft.pos.Pos) -> bool {
+    for y in 0..k.column {
+        let p = origin.above(y + 1)
+        if l.height(.WorldSurface, p.x, p.z) < p.y { return false }
+        if !r.allows(l, k.allowed, p) || !k.has_space(l, p) { continue }
+        let below = l.get(p.below())
+        if fluid_is_lava(l, below) || !l.terrain.generator.states.legacy_solid(below) { return false }
+        if !r.place(mut l, mut random, k.tree, p) { continue }
+        for up in 0..y {
+            for _ in 0..k.attempts {
+                let dx = around(mut random, k.radius)
+                let at = origin.offset(dx, up, around(mut random, k.radius))
+                if !l.traits.has(k.replaceable, l.get(at)) { continue }
+                let state = r.provided_state(l, mut random, k.state, at)
+                let _ = l.set(at, state)
+            }
+        }
+        return true
+    }
+    false
+}
+
+fn fluid_is_lava(l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    let kind = l.terrain.generator.states.fluid(state).kind
+    kind == .Lava || kind == .FlowingLava
+}
+
+fn Recipes.root_system(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Roots, origin: minecraft.pos.Pos) -> bool {
+    if !l.is_air(origin) { return false }
+    if !r.root_tree(mut l, mut random, k, origin) { return true }
+    for _ in 0..k.hanging_attempts {
+        let dx = around(mut random, k.hanging_radius)
+        let dy = around(mut random, k.hanging_span)
+        let p = origin.offset(dx, dy, around(mut random, k.hanging_radius))
+        if !l.is_air(p) { continue }
+        let state = r.provided_state(l, mut random, k.hanging_state, p)
+        if minecraft.survival.survives(l, state, p) && l.terrain.generator.states.sturdy(l.get(p.above()), .Down, .Full) { let _ = l.set(p, state) }
+    }
+    true
+}
+
+fn Recipes.neighbor_spread(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Spread, origin: minecraft.pos.Pos) {
+    let first = r.provided_state(l, mut random, k.state, origin)
+    let _ = l.set(origin, first)
+    for _ in 0..r.sample(mut random, k.attempts) {
+        let dx = r.sample(mut random, k.across)
+        let dy = r.sample(mut random, k.up)
+        let p = origin.offset(dx, dy, r.sample(mut random, k.across))
+        if !r.allows(l, k.replaceable, p) { continue }
+        let near: i32 = 0
+        for d in minecraft.pos.DIRECTIONS {
+            if l.traits.has(k.neighbors, l.get(p.plus(d))) { near += 1 }
+        }
+        if near != 1 { continue }
+        let state = r.provided_state(l, mut random, k.state, p)
+        let _ = l.set(p, state)
+    }
+}

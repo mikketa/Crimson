@@ -1,0 +1,105 @@
+// Port of net.minecraft.world.level.levelgen.feature.VegetationPatchFeature and WaterloggedVegetationPatchFeature.
+// The patch is a java.util.HashSet of positions: plants take their random numbers in the order in which it lists them.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub struct Greenery {
+    replaceable: u64
+    ground: u64
+    plants: u64
+    floor: bool
+    depth: u64
+    deeper: f32
+    range: i32
+    chance: f32
+    radius: u64
+    edge: f32
+    flooded: bool
+}
+
+fn Recipes.read_greenery(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor, flooded: bool) -> Greenery
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let ground = r.provider_field(mut l, c, "ground_state")?
+    let plants = r.nested(mut l, c.field("vegetation_feature")?)?
+    let depth = r.int_field(c, "depth")?
+    let radius = r.int_field(c, "xz_radius")?
+    Greenery {
+        replaceable: l.traits.set_of(l.terrain.generator.states, c.field("replaceable")?)?, ground: ground, plants: plants
+        floor: c.field("surface")?.as_str()? == "floor", depth: depth, deeper: number(c, "extra_bottom_block_chance")?
+        range: whole(c, "vertical_range")?, chance: number(c, "vegetation_chance")?, radius: radius
+        edge: number(c, "extra_edge_column_chance")?, flooded: flooded
+    }
+}
+
+fn Recipes.lay_ground(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, g: Greenery, start: minecraft.pos.Pos, depth: i32) -> bool {
+    let p = start
+    for i in 0..depth {
+        let state = r.provided_state(l, mut random, g.ground, p)
+        let old = l.get(p)
+        if l.terrain.generator.states.same_block(state, old) { continue }
+        if !l.traits.has(g.replaceable, old) { return i != 0 }
+        let _ = l.set(p, state)
+        p = p.above(if g.floor { -1 } else { 1 })
+    }
+    true
+}
+
+fn Recipes.patch_ground(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, g: Greenery, origin: minecraft.pos.Pos, rx: i32, rz: i32) -> Vec<minecraft.pos.Pos> {
+    let inward: i32 = if g.floor { -1 } else { 1 }
+    let patch: Vec<minecraft.pos.Pos> = []
+    for dx in -rx..=rx {
+        for dz in -rz..=rz {
+            let edge_x = dx.abs() == rx
+            let edge_z = dz.abs() == rz
+            if edge_x && edge_z { continue }
+            if (edge_x || edge_z) && (g.edge == 0.0 || random.next_float() > g.edge) { continue }
+            let p = origin.offset(dx, 0, dz)
+            for _ in 0..g.range {
+                if !l.is_air(p) { break }
+                p = p.above(inward)
+            }
+            for _ in 0..g.range {
+                if l.is_air(p) { break }
+                p = p.above(-inward)
+            }
+            let ground = p.above(inward)
+            if !l.is_air(p) || !l.terrain.generator.states.sturdy(l.get(ground), if g.floor { .Up } else { .Down }, .Full) { continue }
+            let depth = r.sample(mut random, g.depth) + (if g.deeper > 0.0 && random.next_float() < g.deeper { 1 } else { 0 })
+            if r.lay_ground(mut l, mut random, g, ground, depth) { patch.push(ground) }
+        }
+    }
+    minecraft.hash_order.ordered(patch)
+}
+
+fn exposed(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    for side in [2u64, 5, 3, 4, 0] {
+        if !l.terrain.generator.states.sturdy(l.get(p.plus(minecraft.pos.DIRECTIONS[side])), minecraft.survival.SIDES[side ^ 1], .Full) { return true }
+    }
+    false
+}
+
+fn Recipes.greenery(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, g: Greenery, origin: minecraft.pos.Pos) -> bool {
+    let rx = r.sample(mut random, g.radius) + 1
+    let rz = r.sample(mut random, g.radius) + 1
+    let patch = r.patch_ground(mut l, mut random, g, origin, rx, rz)
+    if g.flooded {
+        let pool: Vec<minecraft.pos.Pos> = []
+        for p in patch {
+            if !exposed(l, p) { pool.push(p) }
+        }
+        patch = minecraft.hash_order.ordered(pool)
+        for p in patch { let _ = l.set(p, minecraft.block.WATER) }
+    }
+    for p in patch {
+        if g.chance <= 0.0 || random.next_float() >= g.chance { continue }
+        let at = if g.flooded { p.below() } else { p }
+        if !r.place(mut l, mut random, g.plants, at.above(if g.floor { 1 } else { -1 })) || !g.flooded { continue }
+        let state = l.get(p)
+        if minecraft.survival.holds(l.terrain.generator.states, state, "waterlogged", "false") {
+            let _ = l.set(p, l.terrain.generator.states.with(state, "waterlogged", "true"))
+        }
+    }
+    !patch.is_empty()
+}

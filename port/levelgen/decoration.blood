@@ -1,6 +1,6 @@
 // Port of ChunkGenerator.applyBiomeDecoration: the "features" step of a chunk.
 // Each feature has its own seed, made of the chunk, its rank in the step and the step, so a skipped one never shifts the others.
-// Only a pending Gaussian value survives between features, as in the game. No ported feature asks for one.
+// Only a pending Gaussian value survives between features, as in the game.
 // The result depends on which neighbours are already decorated, and the game doesn't fix that order: a finished chunk makes the
 // eight chunks around it generate too, each with its own task, and terrain threads decide which one gets there first.
 // full() takes them x first then z, the order of a task that no other overtakes.
@@ -25,6 +25,7 @@ pub fn Decorator.load(root: str, settings: str, seed: i64) -> Decorator
     let terrain = minecraft.terrain.Terrain.load(root, settings, seed)?
     let level = minecraft.level.Level.new(root, move terrain)?
     if settings == "minecraft:nether" { level.sky = 0 }
+    level.seed = seed
     let recipes = minecraft.recipes.Recipes.new(root)
     let biomes: Vec<Vec<Vec<u64>>> = []
     for i in 0..level.terrain.biomes.list.len() {

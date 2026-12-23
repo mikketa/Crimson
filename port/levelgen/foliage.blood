@@ -22,13 +22,13 @@ fn Recipes.foliage_radius(r: Recipes, mut random: minecraft.random.RandomSource,
     }
 }
 
-fn put_leaves(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_leaves(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     g.foliage.insert(p)
     let _ = l.set(p, state, false)
 }
 
 fn Recipes.put_leaf(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: TreeGrowth,
 ) -> bool {
     if !grows_over(l, p) || minecraft.survival.holds(l.terrain.generator.states, l.get(p), "persistent", "true") { return false }
     let state = r.provided_state(l, mut random, t.foliage, p)
@@ -67,7 +67,7 @@ fn skips(mut random: minecraft.random.RandomSource, shape: Foliage, x: i32, y: i
 
 fn Recipes.leaf_row(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, radius: i32, y: i32,
-    double: bool, mut g: Growth,
+    double: bool, mut g: TreeGrowth,
 ) {
     let most = if double { radius + 1 } else { radius }
     for x in -radius..=most {
@@ -80,7 +80,7 @@ fn Recipes.leaf_row(
 
 fn Recipes.place_foliage(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, on: Attachment, height: i32, radius: i32,
-    offset: i32, mut g: Growth,
+    offset: i32, mut g: TreeGrowth,
 ) {
     let wide = radius + on.wider
     let double = on.double
@@ -198,7 +198,7 @@ fn Recipes.place_foliage(
 
 fn Recipes.hanging_row(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, radius: i32, y: i32,
-    double: bool, hanging: f32, longer: f32, mut g: Growth,
+    double: bool, hanging: f32, longer: f32, mut g: TreeGrowth,
 ) {
     r.leaf_row(mut l, mut random, t, p, radius, y, double, mut g)
     let more: i32 = if double { 1 } else { 0 }
@@ -216,7 +216,7 @@ fn Recipes.hanging_row(
 
 fn Recipes.hang_leaf(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, log: minecraft.pos.Pos, p: minecraft.pos.Pos,
-    chance: f32, mut g: Growth,
+    chance: f32, mut g: TreeGrowth,
 ) -> bool {
     distance(p, log) < 7 && random.next_float() <= chance && r.put_leaf(mut l, mut random, t, p, mut g)
 }
@@ -232,7 +232,7 @@ fn Rows.reach(w: Rows, x: i32, y: i32, z: i32, radius: i32) -> i32 {
 }
 
 fn Recipes.poplar_row(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: TreeGrowth,
 ) {
     let most = if w.double { radius + 1 } else { radius }
     for x in -radius..=most {
@@ -246,7 +246,7 @@ fn Recipes.poplar_row(
 }
 
 fn Recipes.poplar_logs(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: TreeGrowth,
 ) {
     let most = if w.double { radius + 1 } else { radius }
     for x in -radius..=most {

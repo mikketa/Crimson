@@ -24,6 +24,8 @@ pub struct Slot {
     decorated: bool
     ticks: Vec<Tick>
     ticked: Set<u64>
+    block_entities: Map<u64, minecraft.nbt.Compound>
+    entities: Vec<minecraft.nbt.Compound>
 }
 
 pub struct Level {
@@ -39,6 +41,9 @@ pub struct Level {
     neighbors: minecraft.neighbors.Neighbors
     sky: i32
     regions: minecraft.random.Positional
+    seed: i64
+    entity_blocks: minecraft.block_tags.BlockSet
+    carpet: minecraft.block.State
     random: minecraft.random.RandomSource
 }
 
@@ -48,13 +53,16 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
 {
     let t = move terrain
     let traits = minecraft.traits.Traits.new(root, t.generator.states)?
+    let entity_blocks = minecraft.block_entity.holders(t.generator.states)
+    let carpet = t.generator.states.intern("pale_moss_carpet")
     let survival = minecraft.survival.Survival.new(mut traits, t.generator.states)?
     let neighbors = minecraft.neighbors.Neighbors.new(mut traits, t.generator.states, survival)?
     let regions = t.generator.region_random
     let world = minecraft.provider.World { min_y: t.generator.min_y, height: t.generator.height, sea_level: t.generator.sea.level }
     Level {
         terrain: move t, traits: move traits, slots: [], places: Map.new(), near: [UNLOADED; 9], center_x: 0, center_z: 0, world: world
-        survival: move survival, neighbors: move neighbors, sky: 15, regions: regions, random: regions.at(0, 0, 0)
+        survival: move survival, neighbors: move neighbors, sky: 15, seed: 0, entity_blocks: move entity_blocks, carpet: carpet
+        regions: regions, random: regions.at(0, 0, 0)
     }
 }
 
@@ -94,6 +102,7 @@ pub fn Level.keep(mut l: Level, move chunk: minecraft.chunk.Chunk, move biomes: 
     }
     l.slots.push(Slot {
         chunk: move chunk, biomes: move biomes, heights: move heights, decorated: false, ticks: [], ticked: Set.new()
+        block_entities: Map.new(), entities: []
     })
     let slot = l.slots.len() - 1
     l.places.insert(place_key(x, z), slot)
@@ -193,6 +202,7 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
     if l.inside(p.y) {
         if state == minecraft.block.AIR && l.empty_section(slot, p.y) { return true }
         let i = l.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
+        l.follow_entity(slot, p, l.slots[slot].chunk.blocks[i], state)
         l.slots[slot].chunk.blocks[i] = state
         for map in 0..4u64 {
             let at = map * 256 + ((p.x & 15) + (p.z & 15) * 16).to_u64()
@@ -202,6 +212,36 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
     }
     if mark && l.traits.fluid_later(state) is .Some(up) { l.mark(p.above(up)) }
     true
+}
+
+fn place_in(p: minecraft.pos.Pos) -> u64 { ((p.x & 15) | ((p.z & 15) << 4) | ((p.y & 0xFFFF) << 8)).to_u64() }
+
+fn Level.follow_entity(mut l: Level, slot: u64, p: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State) {
+    if l.entity_blocks.contains(state) {
+        let known = l.slots[slot].block_entities.lookup(place_in(p))
+        if known is .Some(c) && !minecraft.block_entity.is_placeholder(c) { return }
+        l.slots[slot].block_entities.insert(place_in(p), minecraft.block_entity.placeholder(p))
+    } else if l.entity_blocks.contains(old) {
+        let _ = l.slots[slot].block_entities.remove(place_in(p))
+    }
+}
+
+pub fn Level.block_entity(l: Level, p: minecraft.pos.Pos) -> Option<str> {
+    let slot = l.slot(p.x >> 4, p.z >> 4)
+    if slot == UNLOADED { return .None }
+    let c = l.slots[slot].block_entities.lookup(place_in(p))?
+    if !minecraft.block_entity.is_placeholder(c) { return .Some(minecraft.block_entity.id_of(c)) }
+    minecraft.block_entity.kind_of(l.terrain.generator.states.name(l.get(p)))
+}
+
+pub fn Level.fill_entity(mut l: Level, p: minecraft.pos.Pos, move c: minecraft.nbt.Compound) {
+    let slot = l.close(p.x >> 4, p.z >> 4)
+    if slot != UNLOADED { l.slots[slot].block_entities.insert(place_in(p), move c) }
+}
+
+pub fn Level.add_entity(mut l: Level, p: minecraft.pos.Pos, move c: minecraft.nbt.Compound) {
+    let slot = l.close(p.x >> 4, p.z >> 4)
+    if slot != UNLOADED { l.slots[slot].entities.push(move c) }
 }
 
 pub fn Level.can_write(l: Level, p: minecraft.pos.Pos) -> bool { l.close(p.x >> 4, p.z >> 4) != UNLOADED }
@@ -225,7 +265,7 @@ pub fn Level.mark_above(mut l: Level, p: minecraft.pos.Pos) {
 }
 
 fn Level.tick_key(l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) -> u64 {
-    let place = ((p.x & 15) | ((p.z & 15) << 4) | ((p.y & 0xFFFF) << 8)).to_u64()
+    let place = place_in(p)
     if !fluid { return (l.terrain.generator.states.block(state) << 33) | (place << 1) }
     let kind: u64 = match l.terrain.generator.states.fluid(state).kind {
         .Empty => 0,
@@ -240,6 +280,16 @@ fn Level.tick_key(l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, 
 pub fn Level.scheduled(l: Level, p: minecraft.pos.Pos, state: minecraft.block.State) -> bool {
     let slot = l.close(p.x >> 4, p.z >> 4)
     slot != UNLOADED && l.slots[slot].ticked.contains(l.tick_key(p, state, false))
+}
+
+pub fn Level.schedule_fluid(mut l: Level, p: minecraft.pos.Pos) {
+    let state = l.get(p)
+    match l.terrain.generator.states.fluid(state).kind {
+        .Empty => {},
+        .Water => l.schedule(p, minecraft.block.WATER, true),
+        .Lava => l.schedule(p, minecraft.block.LAVA, true),
+        .FlowingWater | .FlowingLava => l.schedule(p, state, true),
+    }
 }
 
 pub fn Level.schedule(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) {

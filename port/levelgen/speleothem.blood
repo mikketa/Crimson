@@ -1,0 +1,236 @@
+// Port of net.minecraft.world.level.levelgen.feature.SpeleothemFeature, SpeleothemClusterFeature and of the columns in SpeleothemUtils:
+// small dripstones, sulfur spikes and their clusters.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub struct Spikes {
+    base: minecraft.block.State
+    pointed: minecraft.block.State
+    replaceable: u64
+    base_stone: u64
+}
+
+@derive(Copy)
+pub struct Speleothem { spikes: Spikes, taller: f32, spread: f32, spread_2: f32, spread_3: f32 }
+
+@derive(Copy)
+pub struct Cluster {
+    spikes: Spikes
+    range: i32
+    height: u64
+    radius: u64
+    max_difference: i32
+    deviation: i32
+    thickness: u64
+    density: minecraft.provider.FloatProvider
+    wetness: minecraft.provider.FloatProvider
+    edge_chance: f32
+    edge_distance: i32
+    center_distance: i32
+}
+
+fn read_spikes(mut l: minecraft.level.Level, c: std.json.Cursor) -> Spikes
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let base = Recipes.state(mut l, c, "base_block")?
+    let pointed = Recipes.state(mut l, c, "pointed_block")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    Spikes {
+        base: s.default_of(base), pointed: s.default_of(pointed), replaceable: l.traits.set_of(s, c.field("replaceable_blocks")?)?
+        base_stone: l.traits.tag(s, "base_stone_overworld")?
+    }
+}
+
+fn chance_or(c: std.json.Cursor, key: str, fallback: f32) -> f32 fails { std.json.Bad, std.Malformed } {
+    if c.get_field(key)?.is_some() { number(c, key)? } else { fallback }
+}
+
+fn read_speleothem(mut l: minecraft.level.Level, c: std.json.Cursor) -> Speleothem
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Speleothem {
+        spikes: read_spikes(mut l, c)?, taller: chance_or(c, "chance_of_taller_generation", 0.2)?
+        spread: chance_or(c, "chance_of_directional_spread", 0.7)?, spread_2: chance_or(c, "chance_of_spread_radius2", 0.5)?
+        spread_3: chance_or(c, "chance_of_spread_radius3", 0.5)?
+    }
+}
+
+fn Recipes.read_cluster(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Cluster
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let height = r.int_field(c, "height")?
+    let radius = r.int_field(c, "radius")?
+    let thickness = r.int_field(c, "speleothem_block_layer_thickness")?
+    Cluster {
+        spikes: read_spikes(mut l, c)?, range: whole(c, "floor_to_ceiling_search_range")?, height: height, radius: radius
+        max_difference: whole(c, "max_stalagmite_stalactite_height_diff")?, deviation: whole(c, "height_deviation")?, thickness: thickness
+        density: minecraft.provider.FloatProvider.read(c.field("density")?)?, wetness: minecraft.provider.FloatProvider.read(c.field("wetness")?)?
+        edge_chance: number(c, "chance_of_speleothem_at_max_distance_from_center")?
+        edge_distance: whole(c, "max_distance_from_edge_affecting_chance_of_speleothem")?
+        center_distance: whole(c, "max_distance_from_center_affecting_height_bias")?
+    }
+}
+
+fn Spikes.is_base(k: Spikes, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    l.terrain.generator.states.same_block(state, k.base) || l.traits.has(k.replaceable, state)
+}
+
+fn Spikes.harden(k: Spikes, mut l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    if !l.traits.has(k.replaceable, l.get(p)) { return false }
+    let _ = l.set(p, k.base)
+    true
+}
+
+fn wet(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { fluid_is_water(l, l.get(p)) }
+
+fn Spikes.grow(k: Spikes, mut l: minecraft.level.Level, start: minecraft.pos.Pos, up: bool, height: i32, merged: bool) {
+    let step: i32 = if up { 1 } else { -1 }
+    if !k.is_base(l, start.above(-step)) { return }
+    let p = start
+    for left in 0..height {
+        let rest = height - left
+        let part = if rest == 1 { if merged { "tip_merge" } else { "tip" } } else if rest == 2 { "frustum" } else if left == 0 { "base" } else { "middle" }
+        let flooded = wet(l, p)
+        let s: view minecraft.block.States = l.terrain.generator.states
+        let state = s.with(s.with(k.pointed, "vertical_direction", if up { "up" } else { "down" }), "thickness", part)
+        let _ = l.set(p, s.with(state, "waterlogged", if flooded { "true" } else { "false" }))
+        p = p.above(step)
+    }
+}
+
+fn Speleothem.place(k: Speleothem, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    let above = k.spikes.is_base(l, origin.above())
+    let below = k.spikes.is_base(l, origin.below())
+    if !above && !below { return false }
+    let up = if above && below { !random.next_boolean() } else { below }
+    let step: i32 = if up { 1 } else { -1 }
+    let root = origin.above(-step)
+    let _ = k.spikes.harden(mut l, root)
+    for side in ACROSS {
+        if random.next_float() > k.spread { continue }
+        let p = root.plus(minecraft.pos.DIRECTIONS[side])
+        let _ = k.spikes.harden(mut l, p)
+        if random.next_float() > k.spread_2 { continue }
+        p = p.plus(minecraft.pos.DIRECTIONS[random.next_int_bounded(6).to_u64()])
+        let _ = k.spikes.harden(mut l, p)
+        if random.next_float() > k.spread_3 { continue }
+        p = p.plus(minecraft.pos.DIRECTIONS[random.next_int_bounded(6).to_u64()])
+        let _ = k.spikes.harden(mut l, p)
+    }
+    let taller = random.next_float() < k.taller && is_open(l, l.get(origin.above(step)), false)
+    k.spikes.grow(mut l, origin, up, if taller { 2 } else { 1 }, false)
+    true
+}
+
+fn column_end(l: minecraft.level.Level, origin: minecraft.pos.Pos, range: i32, step: i32) -> Option<i32> {
+    let p = origin
+    for _ in 1..range {
+        if !is_open(l, l.get(p), false) { break }
+        p = p.above(step)
+    }
+    if is_open(l, l.get(p), false) { .None } else { .Some(p.y) }
+}
+
+fn Cluster.beside_water(k: Cluster, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    l.traits.has(k.spikes.base_stone, l.get(p)) || wet(l, p)
+}
+
+fn Cluster.holds_pool(k: Cluster, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let state = l.get(p)
+    if minecraft.traits.is_water(state) || s.same_block(state, k.spikes.base) || s.same_block(state, k.spikes.pointed) { return false }
+    if wet(l, p.above()) { return false }
+    for side in ACROSS {
+        if !k.beside_water(l, p.plus(minecraft.pos.DIRECTIONS[side])) { return false }
+    }
+    k.beside_water(l, p.below())
+}
+
+fn Cluster.coat(k: Cluster, mut l: minecraft.level.Level, start: minecraft.pos.Pos, count: i32, step: i32) {
+    let p = start
+    for _ in 0..count {
+        if !k.spikes.harden(mut l, p) { return }
+        p = p.above(step)
+    }
+}
+
+fn Cluster.spike_height(k: Cluster, mut random: minecraft.random.RandomSource, distance: i32, density: f32, max: i32) -> i32 {
+    if random.next_float() > density { return 0 }
+    let factor = distance.to_f64() / k.center_distance.to_f64()
+    let highest = max.to_f64() / 2.0
+    let mean = if factor > 1.0 { 0.0 } else { highest + factor * (0.0 - highest) }
+    let shape: minecraft.provider.FloatProvider = .ClampedNormal { mean: mean.to_f32(), deviation: k.deviation.to_f32(), min: 0.0, max: max.to_f32() }
+    shape.sample(mut random).to_i32()
+}
+
+fn Recipes.cluster(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Cluster, origin: minecraft.pos.Pos,
+) -> bool {
+    if !is_open(l, l.get(origin), false) { return false }
+    let height = r.sample(mut random, k.height)
+    let wetness = k.wetness.sample(mut random)
+    let density = k.density.sample(mut random)
+    let rx = r.sample(mut random, k.radius)
+    let rz = r.sample(mut random, k.radius)
+    for dx in -rx..=rx {
+        for dz in -rz..=rz {
+            let edge = std.num.min(rx - dx.abs(), rz - dz.abs()).to_f32() / k.edge_distance.to_f32()
+            let chance = if edge > 1.0 { 1.0 } else { k.edge_chance + edge * (1.0 - k.edge_chance) }
+            let distance = dx.abs() + dz.abs()
+            r.cluster_column(mut l, mut random, k, origin.offset(dx, 0, dz), distance, wetness, chance.to_f64(), height, density)
+        }
+    }
+    true
+}
+
+fn Recipes.cluster_column(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Cluster, p: minecraft.pos.Pos, distance: i32,
+    wetness: f32, chance: f64, height: i32, density: f32,
+) {
+    if !is_open(l, l.get(p), false) { return }
+    let ceiling = column_end(l, p, k.range, 1)
+    let floor = column_end(l, p, k.range, -1)
+    if ceiling.is_none() && floor.is_none() { return }
+    let pool = random.next_float() < wetness
+    if floor is .Some(y) && pool && k.holds_pool(l, p.with_y(y)) {
+        floor = .Some(y - 1)
+        let _ = l.set(p.with_y(y), minecraft.block.WATER)
+    }
+    let hangs = random.next_double() < chance
+    let hanging: i32 = 0
+    if ceiling is .Some(y) && hangs && !minecraft.traits.is_lava(l.get(p.with_y(y))) {
+        let thickness = r.sample(mut random, k.thickness)
+        k.coat(mut l, p.with_y(y), thickness, 1)
+        let max = if floor is .Some(low) { std.num.min(height, y - low) } else { height }
+        hanging = k.spike_height(mut random, distance, density, max)
+    }
+    let stands = random.next_double() < chance
+    let standing: i32 = 0
+    if floor is .Some(y) && stands && !minecraft.traits.is_lava(l.get(p.with_y(y))) {
+        let thickness = r.sample(mut random, k.thickness)
+        k.coat(mut l, p.with_y(y), thickness, -1)
+        standing = if ceiling.is_some() {
+            std.num.max(0, hanging + random.next_int_between_inclusive(-k.max_difference, k.max_difference))
+        } else {
+            k.spike_height(mut random, distance, density, height)
+        }
+    }
+    let space: i32 = -1
+    if ceiling is .Some(high) && floor is .Some(low) {
+        space = high - low - 1
+        if high - hanging <= low + standing {
+            let lowest = std.num.max(high - hanging, low + 1)
+            let highest = std.num.min(low + standing, high - 1)
+            let meeting = random.next_int_between_inclusive(lowest, highest + 1)
+            hanging = high - meeting
+            standing = meeting - 1 - low
+        }
+    }
+    let merged = random.next_boolean() && hanging > 0 && standing > 0 && hanging + standing == space
+    if ceiling is .Some(y) { k.spikes.grow(mut l, p.with_y(y - 1), false, hanging, merged) }
+    if floor is .Some(y) { k.spikes.grow(mut l, p.with_y(y + 1), true, standing, merged) }
+}

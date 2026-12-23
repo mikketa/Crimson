@@ -86,6 +86,7 @@ pub fn Recipes.grow(
         },
         .HugeMushroom(index) => r.mushroom(mut l, mut random, r.woods.mushrooms[index], origin),
         .HugeFungus(index) => r.fungus(mut l, mut random, r.woods.fungi[index], origin),
+        .Extra(extra) => r.grow_extra(mut l, mut random, extra, origin),
     }
 }
 

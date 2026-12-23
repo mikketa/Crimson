@@ -1,0 +1,201 @@
+// The order in which a java.util.HashSet of block positions lists them, for sets that only grow.
+// Follows java.util.HashMap: crowded buckets turn into red-black trees, and each tree puts its root first and new nodes behind their parent.
+// Positions with the same hash code would be ordered by memory address in a tree: positions less than 31 blocks apart never share one.
+namespace minecraft.hash_order
+
+const NONE: u64 = std.u64.MAX
+
+@derive(Copy)
+struct Node { hash: i32, next: u64, prev: u64, left: u64, right: u64, parent: u64, red: bool }
+
+struct Table { nodes: Vec<Node>, heads: Vec<u64>, trees: Vec<bool> }
+
+@overflow(wrap)
+fn spread(p: minecraft.pos.Pos) -> i32 {
+    let hash = ((p.y + p.z * 31) * 31 + p.x).to_u32()
+    (hash ^ (hash >> 16)).to_i32()
+}
+
+fn Table.bucket(t: Table, hash: i32) -> u64 { hash.to_u32().to_u64() & (t.heads.len() - 1) }
+
+fn Table.rotate(mut t: Table, root: u64, p: u64, left: bool) -> u64 {
+    let r = if left { t.nodes[p].right } else { t.nodes[p].left }
+    if r == NONE { return root }
+    let moved = if left { t.nodes[r].left } else { t.nodes[r].right }
+    if left { t.nodes[p].right = moved } else { t.nodes[p].left = moved }
+    if moved != NONE { t.nodes[moved].parent = p }
+    let above = t.nodes[p].parent
+    t.nodes[r].parent = above
+    let top = root
+    if above == NONE {
+        top = r
+        t.nodes[r].red = false
+    } else if t.nodes[above].left == p { t.nodes[above].left = r } else { t.nodes[above].right = r }
+    if left { t.nodes[r].left = p } else { t.nodes[r].right = p }
+    t.nodes[p].parent = r
+    top
+}
+
+fn Table.balance(mut t: Table, start: u64, added: u64) -> u64 {
+    let root = start
+    let x = added
+    t.nodes[x].red = true
+    while true {
+        let parent = t.nodes[x].parent
+        if parent == NONE {
+            t.nodes[x].red = false
+            return x
+        }
+        let above = t.nodes[parent].parent
+        if !t.nodes[parent].red || above == NONE { return root }
+        let left = parent == t.nodes[above].left
+        let uncle = if left { t.nodes[above].right } else { t.nodes[above].left }
+        if uncle != NONE && t.nodes[uncle].red {
+            t.nodes[uncle].red = false
+            t.nodes[parent].red = false
+            t.nodes[above].red = true
+            x = above
+            continue
+        }
+        if x == (if left { t.nodes[parent].right } else { t.nodes[parent].left }) {
+            x = parent
+            root = t.rotate(root, x, left)
+            parent = t.nodes[x].parent
+            above = t.nodes[parent].parent
+        }
+        t.nodes[parent].red = false
+        if above != NONE {
+            t.nodes[above].red = true
+            root = t.rotate(root, above, !left)
+        }
+    }
+    root
+}
+
+fn Table.root_first(mut t: Table, root: u64) {
+    let bucket = t.bucket(t.nodes[root].hash)
+    let first = t.heads[bucket]
+    if first == root { return }
+    t.heads[bucket] = root
+    let before = t.nodes[root].prev
+    let after = t.nodes[root].next
+    if after != NONE { t.nodes[after].prev = before }
+    if before != NONE { t.nodes[before].next = after }
+    if first != NONE { t.nodes[first].prev = root }
+    t.nodes[root].next = first
+    t.nodes[root].prev = NONE
+}
+
+fn Table.descend(mut t: Table, root: u64, x: u64) -> u64 {
+    let parent = root
+    while true {
+        let left = t.nodes[parent].hash > t.nodes[x].hash
+        let child = if left { t.nodes[parent].left } else { t.nodes[parent].right }
+        if child != NONE {
+            parent = child
+            continue
+        }
+        t.nodes[x].parent = parent
+        if left { t.nodes[parent].left = x } else { t.nodes[parent].right = x }
+        break
+    }
+    parent
+}
+
+fn Table.grow_tree(mut t: Table, bucket: u64) {
+    t.trees[bucket] = true
+    let root = NONE
+    let x = t.heads[bucket]
+    while x != NONE {
+        let after = t.nodes[x].next
+        t.nodes[x].left = NONE
+        t.nodes[x].right = NONE
+        t.nodes[x].parent = NONE
+        if root == NONE {
+            t.nodes[x].red = false
+            root = x
+        } else {
+            let _ = t.descend(root, x)
+            root = t.balance(root, x)
+        }
+        x = after
+    }
+    t.root_first(root)
+}
+
+fn Table.link(mut t: Table, bucket: u64, list: Vec<u64>) {
+    for i in 0..list.len() {
+        t.nodes[list[i]].prev = if i == 0 { NONE } else { list[i - 1] }
+        t.nodes[list[i]].next = if i + 1 == list.len() { NONE } else { list[i + 1] }
+    }
+    t.heads[bucket] = if list.is_empty() { NONE } else { list[0] }
+}
+
+fn Table.listed(t: Table, bucket: u64) -> Vec<u64> {
+    let list: Vec<u64> = []
+    let x = t.heads[bucket]
+    while x != NONE {
+        list.push(x)
+        x = t.nodes[x].next
+    }
+    list
+}
+
+fn Table.double(mut t: Table) {
+    let old = t.heads.len()
+    for _ in 0..old {
+        t.heads.push(NONE)
+        t.trees.push(false)
+    }
+    for bucket in 0..old {
+        let halves: [Vec<u64>; 2] = [[], []]
+        for x in t.listed(bucket) {
+            if t.bucket(t.nodes[x].hash) == bucket { halves[0].push(x) } else { halves[1].push(x) }
+        }
+        let tree = t.trees[bucket]
+        let whole = halves[0].is_empty() || halves[1].is_empty()
+        for half in 0..2u64 {
+            let place = bucket + half * old
+            t.link(place, halves[half])
+            t.trees[place] = tree && halves[half].len() > 6
+            if t.trees[place] && !whole { t.grow_tree(place) }
+        }
+    }
+}
+
+fn Table.add(mut t: Table, p: minecraft.pos.Pos) {
+    let hash = spread(p)
+    t.nodes.push(Node { hash: hash, next: NONE, prev: NONE, left: NONE, right: NONE, parent: NONE, red: false })
+    let x = t.nodes.len() - 1
+    let bucket = t.bucket(hash)
+    if t.heads[bucket] == NONE { t.heads[bucket] = x } else if t.trees[bucket] {
+        let root = t.heads[bucket]
+        while t.nodes[root].parent != NONE { root = t.nodes[root].parent }
+        let parent = t.descend(root, x)
+        let after = t.nodes[parent].next
+        t.nodes[x].next = after
+        t.nodes[x].prev = parent
+        t.nodes[parent].next = x
+        if after != NONE { t.nodes[after].prev = x }
+        let top = t.balance(root, x)
+        t.root_first(top)
+    } else {
+        let list = t.listed(bucket)
+        list.push(x)
+        t.link(bucket, list)
+        if list.len() > 8 {
+            if t.heads.len() < 64 { t.double() } else { t.grow_tree(bucket) }
+        }
+    }
+    if t.nodes.len() * 4 > t.heads.len() * 3 { t.double() }
+}
+
+pub fn ordered(added: Vec<minecraft.pos.Pos>) -> Vec<minecraft.pos.Pos> {
+    let t = Table { nodes: [], heads: Vec.filled(16, NONE), trees: Vec.filled(16, false) }
+    for p in added { t.add(p) }
+    let list: Vec<minecraft.pos.Pos> = []
+    for bucket in 0..t.heads.len() {
+        for x in t.listed(bucket) { list.push(added[x]) }
+    }
+    list
+}

@@ -1,0 +1,178 @@
+// Port of net.minecraft.world.level.levelgen.feature.MultifaceGrowthFeature, of MultifaceBlock and of MultifaceSpreader: glow lichen, sculk veins.
+// The feature means to walk away from its origin but looks at the same neighbor each time: the game does so too.
+namespace minecraft.recipes
+
+const SIDE_NAMES: [str; 6] = ["down", "up", "north", "south", "west", "east"]
+
+@derive(Copy)
+pub struct Growth { block: minecraft.block.State, range: i32, floor: bool, ceiling: bool, wall: bool, spreading: f32, ground: u64, vein: Vein }
+
+@derive(Copy)
+pub struct Vein {
+    sculk: minecraft.block.State
+    catalyst: minecraft.block.State
+    vein: minecraft.block.State
+    piston: minecraft.block.State
+    fire: u64
+}
+
+@derive(Copy)
+struct Spreader { block: minecraft.block.State, vein: Option<Vein>, same_position: bool }
+
+fn read_vein(mut l: minecraft.level.Level) -> Vein needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let fire = l.traits.tag(l.terrain.generator.states, "fire")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    Vein { sculk: s.intern("sculk"), catalyst: s.intern("sculk_catalyst"), vein: s.intern("sculk_vein"), piston: s.intern("moving_piston"), fire: fire }
+}
+
+fn read_growth(mut l: minecraft.level.Level, c: std.json.Cursor) -> Growth
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Growth {
+        block: l.terrain.generator.states.find(c.field("block")?.as_str()?) ?? fail std.NotFound {}, range: c.i64_or("search_range", 10)?.to_i32()
+        floor: c.bool_or("can_place_on_floor", false)?, ceiling: c.bool_or("can_place_on_ceiling", false)?
+        wall: c.bool_or("can_place_on_wall", false)?, spreading: chance_or(c, "chance_of_spreading", 0.5)?
+        ground: l.traits.set_of(l.terrain.generator.states, c.field("can_be_placed_on")?)?, vein: read_vein(mut l)?
+    }
+}
+
+fn shuffle<T: std.Copy>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
+    for done in 0..list.len() {
+        let size = list.len() - done
+        if size < 2 { return }
+        let other = random.next_int_bounded(size.to_i32()).to_u64()
+        list.swap(size - 1, other)
+    }
+}
+
+fn shuffled_sides(mut random: minecraft.random.RandomSource) -> Vec<u64> {
+    let sides: Vec<u64> = [0, 1, 2, 3, 4, 5]
+    shuffle(mut sides, mut random)
+    sides
+}
+
+fn has_face(l: minecraft.level.Level, state: minecraft.block.State, side: u64) -> bool {
+    minecraft.survival.holds(l.terrain.generator.states, state, SIDE_NAMES[side], "true")
+}
+
+fn attaches(l: minecraft.level.Level, p: minecraft.pos.Pos, side: u64) -> bool {
+    minecraft.survival.attaches(l, l.get(p.plus(minecraft.pos.DIRECTIONS[side])), minecraft.survival.SIDES[side ^ 1])
+}
+
+fn face_fits(l: minecraft.level.Level, block: minecraft.block.State, old: minecraft.block.State, p: minecraft.pos.Pos, side: u64) -> bool {
+    if l.terrain.generator.states.same_block(old, block) && has_face(l, old, side) { return false }
+    attaches(l, p, side)
+}
+
+fn with_face(
+    l: minecraft.level.Level, block: minecraft.block.State, old: minecraft.block.State, p: minecraft.pos.Pos, side: u64,
+) -> Option<minecraft.block.State> {
+    if !face_fits(l, block, old, p, side) { return .None }
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let state = if s.same_block(old, block) { old } else if s.fluid(old).kind == .Water { s.with(block, "waterlogged", "true") } else { block }
+    .Some(s.with(state, SIDE_NAMES[side], "true"))
+}
+
+fn Vein.replaces(
+    v: Vein, l: minecraft.level.Level, source: minecraft.pos.Pos, p: minecraft.pos.Pos, side: u64, old: minecraft.block.State,
+) -> Option<bool> {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let against = l.get(p.plus(minecraft.pos.DIRECTIONS[side]))
+    if s.same_block(against, v.sculk) || s.same_block(against, v.catalyst) || s.same_block(against, v.piston) { return .Some(false) }
+    if (p.x - source.x).abs() + (p.y - source.y).abs() + (p.z - source.z).abs() == 2 {
+        if s.sturdy(l.get(source.plus(minecraft.pos.DIRECTIONS[side ^ 1])), minecraft.survival.SIDES[side], .Full) { return .Some(false) }
+    }
+    let kind = s.fluid(old).kind
+    if (kind != .Empty && kind != .Water) || l.traits.has(v.fire, old) { return .Some(false) }
+    if s.replaceable(old) { .Some(true) } else { .None }
+}
+
+fn Spreader.enters(k: Spreader, l: minecraft.level.Level, source: minecraft.pos.Pos, p: minecraft.pos.Pos, side: u64) -> bool {
+    let old = l.get(p)
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let replaced: Option<bool> = if k.vein is .Some(v) { v.replaces(l, source, p, side, old) } else { .None }
+    let open = replaced ?? (old.is_air() || s.same_block(old, k.block) || (minecraft.traits.is_water(old) && s.fluid(old).kind == .Water))
+    open && face_fits(l, k.block, old, p, side)
+}
+
+fn Spreader.foreign(k: Spreader, l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    k.vein.is_some() && !l.terrain.generator.states.same_block(state, k.block)
+}
+
+fn Spreader.spread(
+    k: Spreader, mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, from: u64, toward: u64, later: bool,
+) -> bool {
+    if from / 2 == toward / 2 { return false }
+    if !k.foreign(l, state) && (!has_face(l, state, from) || has_face(l, state, toward)) { return false }
+    let beside = p.plus(minecraft.pos.DIRECTIONS[toward])
+    let targets = [(p, toward), (beside, from), (beside.plus(minecraft.pos.DIRECTIONS[from]), toward ^ 1)]
+    for i in 0..(if k.same_position { 1u64 } else { 3 }) {
+        let at = targets[i].0
+        let side = targets[i].1
+        if !k.enters(l, p, at, side) { continue }
+        let .Some(grown) = with_face(l, k.block, l.get(at), at, side) else { return false }
+        if later { l.mark(at) }
+        return l.set(at, grown)
+    }
+    false
+}
+
+fn Spreader.spread_all(k: Spreader, mut l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos, later: bool) -> bool {
+    let any = false
+    for from in 0..6u64 {
+        if !k.foreign(l, state) && !has_face(l, state, from) { continue }
+        for toward in 0..6u64 {
+            if k.spread(mut l, state, p, from, toward, later) { any = true }
+        }
+    }
+    any
+}
+
+fn Growth.sides(g: Growth, mut random: minecraft.random.RandomSource, except: u64) -> Vec<u64> {
+    let sides: Vec<u64> = []
+    if g.ceiling && except != 1 { sides.push(1) }
+    if g.floor && except != 0 { sides.push(0) }
+    if g.wall {
+        for side in ACROSS {
+            if side != except { sides.push(side) }
+        }
+    }
+    shuffle(mut sides, mut random)
+    sides
+}
+
+fn Growth.start(g: Growth, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, sides: Vec<u64>) -> bool {
+    let old = l.get(p)
+    for side in sides {
+        if !l.traits.has(g.ground, l.get(p.plus(minecraft.pos.DIRECTIONS[side]))) { continue }
+        let .Some(state) = with_face(l, g.block, old, p, side) else { return false }
+        let _ = l.set(p, state)
+        l.mark(p)
+        if random.next_float() < g.spreading {
+            let vein = l.terrain.generator.states.same_block(g.block, g.vein.vein)
+            let spreader = Spreader { block: g.block, vein: if vein { .Some(g.vein) } else { .None }, same_position: false }
+            for toward in shuffled_sides(mut random) {
+                if spreader.spread(mut l, state, p, side, toward, true) { break }
+            }
+        }
+        return true
+    }
+    false
+}
+
+fn Growth.place(g: Growth, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    if !is_open(l, l.get(origin), false) { return false }
+    let sides = g.sides(mut random, 6)
+    if g.start(mut l, mut random, origin, sides) { return true }
+    for side in sides {
+        let own = g.sides(mut random, side ^ 1)
+        let p = origin.plus(minecraft.pos.DIRECTIONS[side])
+        for _ in 0..g.range {
+            let state = l.get(p)
+            if !is_open(l, state, false) && !l.terrain.generator.states.same_block(state, g.block) { break }
+            if g.start(mut l, mut random, p, own) { return true }
+        }
+    }
+    false
+}

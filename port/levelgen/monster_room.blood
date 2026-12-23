@@ -1,0 +1,118 @@
+// Port of net.minecraft.world.level.levelgen.feature.MonsterRoomFeature: the dungeon with its chests and its spawner.
+namespace minecraft.recipes
+
+const MOBS: [str; 4] = ["minecraft:skeleton", "minecraft:zombie", "minecraft:zombie", "minecraft:spider"]
+const ACROSS: [u64; 4] = [2, 5, 3, 4]
+
+@derive(Copy)
+pub struct Room {
+    kept: u64
+    chest: minecraft.block.State
+    spawner: minecraft.block.State
+    cobblestone: minecraft.block.State
+    mossy: minecraft.block.State
+}
+
+fn read_room(mut l: minecraft.level.Level) -> Room needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let kept = l.traits.tag(l.terrain.generator.states, "features_cannot_replace")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    Room {
+        kept: kept, chest: s.intern("chest"), spawner: s.intern("spawner"), cobblestone: s.intern("cobblestone")
+        mossy: s.intern("mossy_cobblestone")
+    }
+}
+
+fn solid(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { l.terrain.generator.states.legacy_solid(l.get(p)) }
+
+fn room_fits(l: minecraft.level.Level, origin: minecraft.pos.Pos, rx: i32, rz: i32) -> bool {
+    let holes: i32 = 0
+    for dx in -rx..=rx {
+        for dy in -1..=4i32 {
+            for dz in -rz..=rz {
+                let p = origin.offset(dx, dy, dz)
+                if (dy == -1 || dy == 4) && !solid(l, p) { return false }
+                if (dx.abs() == rx || dz.abs() == rz) && dy == 0 && l.is_air(p) && l.is_air(p.above()) { holes += 1 }
+            }
+        }
+    }
+    holes >= 1 && holes <= 5
+}
+
+pub fn facing_chest(l: minecraft.level.Level, p: minecraft.pos.Pos, chest: minecraft.block.State) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let wall: Option<u64> = .None
+    for side in ACROSS {
+        let state = l.get(p.plus(minecraft.pos.DIRECTIONS[side]))
+        if s.same_block(state, chest) { return chest }
+        if !s.solid_render(state) { continue }
+        if wall.is_some() {
+            wall = .None
+            break
+        }
+        wall = .Some(side)
+    }
+    if wall is .Some(side) { return s.with(chest, "facing", SIDE_NAMES[side ^ 1]) }
+    let facing: u64 = 2
+    for turn in [1u64, 7, 1] {
+        if !s.solid_render(l.get(p.plus(minecraft.pos.DIRECTIONS[facing]))) { break }
+        facing = facing ^ turn
+    }
+    s.with(chest, "facing", SIDE_NAMES[facing])
+}
+
+fn monster_room(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, room: Room, origin: minecraft.pos.Pos) -> bool {
+    let xr = random.next_int_bounded(2) + 2
+    let zr = random.next_int_bounded(2) + 2
+    let rx = xr + 1
+    let rz = zr + 1
+    if !room_fits(l, origin, rx, rz) { return false }
+    let cave_air = l.traits.cave_air
+    for dx in -rx..=rx {
+        for down in 0..=4i32 {
+            let dy = 3 - down
+            for dz in -rz..=rz {
+                let p = origin.offset(dx, dy, dz)
+                let state = l.get(p)
+                let chest = l.terrain.generator.states.same_block(state, room.chest)
+                if dx.abs() == rx || dy == -1 || dz.abs() == rz {
+                    if p.y >= l.terrain.generator.world_min_y && !solid(l, p.below()) {
+                        let _ = l.set(p, cave_air)
+                    } else if l.terrain.generator.states.legacy_solid(state) && !chest {
+                        let mossy = dy == -1 && random.next_int_bounded(4) != 0
+                        safe_set(mut l, p, if mossy { room.mossy } else { room.cobblestone }, room.kept)
+                    }
+                } else if !chest && !l.terrain.generator.states.same_block(state, room.spawner) {
+                    safe_set(mut l, p, cave_air, room.kept)
+                }
+            }
+        }
+    }
+    for _ in 0..2i32 {
+        for _ in 0..3i32 {
+            let x = origin.x + random.next_int_bounded(xr * 2 + 1) - xr
+            let z = origin.z + random.next_int_bounded(zr * 2 + 1) - zr
+            let p = minecraft.pos.at(x, origin.y, z)
+            if !l.is_air(p) { continue }
+            let walls: i32 = 0
+            for side in ACROSS {
+                if solid(l, p.plus(minecraft.pos.DIRECTIONS[side])) { walls += 1 }
+            }
+            if walls != 1 { continue }
+            let chest = facing_chest(l, p, room.chest)
+            safe_set(mut l, p, chest, room.kept)
+            if l.block_entity(p) is .Some(kind) {
+                if kind == "minecraft:chest" {
+                    l.fill_entity(p, minecraft.block_entity.looted(kind, p, "minecraft:chests/simple_dungeon", random.next_long()))
+                }
+            }
+            break
+        }
+    }
+    safe_set(mut l, origin, room.spawner, room.kept)
+    if l.block_entity(origin) is .Some(kind) {
+        if kind == "minecraft:mob_spawner" {
+            l.fill_entity(origin, minecraft.block_entity.spawner(origin, MOBS[random.next_int_bounded(4).to_u64()]))
+        }
+    }
+    true
+}

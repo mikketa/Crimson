@@ -35,7 +35,7 @@ pub enum Foliage {
 pub struct Clearance { limit: i32, upper_limit: i32, lower: i32, middle: i32, upper: i32, min_clipped: Option<i32> }
 
 @derive(Copy)
-pub struct Roots {
+pub struct TreeRoots {
     trunk_offset: u64
     provider: u64
     above: Option<u64>
@@ -77,7 +77,7 @@ pub struct Tree {
     radius: u64
     offset: u64
     clearance: Clearance
-    roots: Option<Roots>
+    roots: Option<TreeRoots>
     decorations: Vec<Decoration>
     ignore_vines: bool
 }
@@ -154,7 +154,7 @@ fn Recipes.tree(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor
     let foliage_shape = r.foliage_shape(foliage_placer)?
     let radius = r.int_field(foliage_placer, "radius")?
     let offset = r.int_field(foliage_placer, "offset")?
-    let roots: Option<Roots> = .None
+    let roots: Option<TreeRoots> = .None
     if c.get_field("root_placer")? is .Some(placer) {
         let found = r.roots(mut l, placer)?
         roots = .Some(found)
@@ -254,7 +254,7 @@ fn Recipes.foliage_shape(mut r: Recipes, c: std.json.Cursor) -> Foliage
     }
 }
 
-fn Recipes.roots(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Roots
+fn Recipes.roots(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> TreeRoots
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
@@ -271,7 +271,7 @@ fn Recipes.roots(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Curso
     }
     let own = c.field("mangrove_root_placement")?
     let muddy = r.provider_field(mut l, own, "muddy_roots_provider")?
-    Roots {
+    TreeRoots {
         trunk_offset: trunk_offset, provider: provider, above: above, above_chance: above_chance
         through: l.traits.set_of(l.terrain.generator.states, own.field("can_grow_through")?)?
         muddy_in: l.traits.set_of(l.terrain.generator.states, own.field("muddy_roots_in")?)?, muddy: muddy

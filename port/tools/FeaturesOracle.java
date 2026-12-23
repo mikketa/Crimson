@@ -33,21 +33,7 @@ import net.minecraft.world.phys.shapes.*;
 import net.minecraft.world.ticks.SavedTick;
 
 class FeaturesOracle {
-    static final Set<String> PORTED = Set.of(
-        "birch_tall", "blue_ice", "dark_forest_vegetation", "disk_clay", "disk_grass", "disk_gravel", "disk_sand",
-        "forest_rock", "freeze_top_layer", "ice_patch", "ice_spike", "iceberg_blue", "iceberg_packed",
-        "lake_lava_surface", "lake_lava_underground", "large_dripstone", "mushroom_island_vegetation",
-        "ore_andesite_lower", "ore_andesite_upper", "ore_clay", "ore_coal_lower", "ore_coal_upper", "ore_copper",
-        "ore_copper_large", "ore_diamond", "ore_diamond_buried", "ore_diamond_large", "ore_diamond_medium",
-        "ore_diorite_lower", "ore_diorite_upper", "ore_dirt", "ore_emerald", "ore_gold", "ore_gold_extra",
-        "ore_gold_lower", "ore_granite_lower", "ore_granite_upper", "ore_gravel", "ore_infested", "ore_iron_middle",
-        "ore_iron_small", "ore_iron_upper", "ore_lapis", "ore_lapis_buried", "ore_redstone", "ore_redstone_lower",
-        "ore_tuff", "spring_lava", "spring_lava_frozen", "spring_water", "trees_badlands", "trees_birch",
-        "trees_birch_and_oak_leaf_litter", "trees_cherry", "trees_dappled_forest", "trees_flower_forest",
-        "trees_grove", "trees_jungle", "trees_mangrove", "trees_meadow", "trees_old_growth_pine_taiga",
-        "trees_old_growth_spruce_taiga", "trees_plains", "trees_savanna", "trees_snowy", "trees_sparse_jungle",
-        "trees_swamp", "trees_taiga", "trees_water", "trees_windswept_forest", "trees_windswept_hills",
-        "trees_windswept_savanna", "underwater_magma");
+    static final Set<String> MISSING = Set.of();
     static final Map<String, Long> TRACE = new HashMap<>();
     static final Map<Object, String> NAMES = new IdentityHashMap<>();
     static List<PlacedFeature> customs = List.of();
@@ -92,7 +78,7 @@ class FeaturesOracle {
                     if (NAMES.containsKey(placed)) continue;
                     String name = h.unwrapKey().orElseThrow().identifier().toString();
                     PlacedFeature watched = new PlacedFeature(
-                        Holder.direct(new Watched(placed.feature().value(), name, PORTED.contains(name.substring(10)))), placed.placement());
+                        Holder.direct(new Watched(placed.feature().value(), name, !MISSING.contains(name.substring(10)))), placed.placement());
                     value.set(h, watched);
                     NAMES.put(watched, name);
                 }
@@ -107,7 +93,7 @@ class FeaturesOracle {
             Oracle.line("step_size", step.features().size());
             for (PlacedFeature f : step.features()) {
                 Oracle.line("step_feature", mix(NAMES.get(f).hashCode(), step.indexMapping().applyAsInt(f)));
-                Oracle.line("ported", PORTED.contains(NAMES.get(f).substring(10)) ? 1 : 0);
+                Oracle.line("ported", !MISSING.contains(NAMES.get(f).substring(10)) ? 1 : 0);
             }
         }
         for (Holder<Biome> biome : generator.getBiomeSource().possibleBiomes()) {

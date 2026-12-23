@@ -17,13 +17,13 @@ fn trunk_free(l: minecraft.level.Level, shape: Trunk, p: minecraft.pos.Pos) -> b
     log_fits(l, shape, p) || l.traits.has(l.traits.logs, l.get(p))
 }
 
-fn put_trunk(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+fn put_trunk(mut l: minecraft.level.Level, mut g: TreeGrowth, p: minecraft.pos.Pos, state: minecraft.block.State) {
     g.trunks.insert(p)
     let _ = l.set(p, state, false)
 }
 
 fn Recipes.put_log(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: TreeGrowth,
     axis: str = "",
 ) -> bool {
     if !log_fits(l, t.trunk_shape, p) { return false }
@@ -33,14 +33,14 @@ fn Recipes.put_log(
 }
 
 fn Recipes.put_below(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: TreeGrowth,
 ) {
     if r.optional_state(l, mut random, t.below, p) is .Some(state) { put_trunk(mut l, mut g, p, state) }
 }
 
 fn Recipes.place_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     match t.trunk_shape {
         .Straight => {
@@ -68,7 +68,7 @@ fn Recipes.place_trunk(
 
 fn Recipes.forking_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     r.put_below(mut l, mut random, t, origin.below(), mut g)
     let found: Vec<Attachment> = []
@@ -104,14 +104,14 @@ fn Recipes.forking_trunk(
 }
 
 fn Recipes.put_wide_below(
-    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, below: minecraft.pos.Pos, mut g: Growth,
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, below: minecraft.pos.Pos, mut g: TreeGrowth,
 ) {
     for by in [minecraft.pos.ZERO, EAST, SOUTH, SOUTH_EAST] { r.put_below(mut l, mut random, t, below.plus(by), mut g) }
 }
 
 fn Recipes.giant_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     r.put_wide_below(mut l, mut random, t, origin.below(), mut g)
     for y in 0..height {
@@ -126,7 +126,7 @@ fn Recipes.giant_trunk(
 
 fn Recipes.jungle_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     let found = r.giant_trunk(mut l, mut random, t, height, origin, mut g)
     let y = height - 2 - random.next_int_bounded(4)
@@ -147,7 +147,7 @@ fn Recipes.jungle_trunk(
 
 fn Recipes.dark_oak_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     r.put_wide_below(mut l, mut random, t, origin.below(), mut g)
     let lean = any_side(mut random)
@@ -189,7 +189,7 @@ fn fancy_reach(height: i32, y: i32) -> f32 {
 
 fn Recipes.limb(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, from: minecraft.pos.Pos, to: minecraft.pos.Pos,
-    place: bool, mut g: Growth,
+    place: bool, mut g: TreeGrowth,
 ) -> bool {
     if !place && from == to { return true }
     let d = minecraft.pos.at(to.x - from.x, to.y - from.y, to.z - from.z)
@@ -216,7 +216,7 @@ fn Recipes.limb(
 
 fn Recipes.fancy_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, free_height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth,
+    mut g: TreeGrowth,
 ) -> Vec<Attachment> {
     let height = free_height + 2
     let trunk_height = minecraft.mth.floor(height.to_f64() * 0.618)
@@ -253,7 +253,7 @@ fn Recipes.fancy_trunk(
 
 fn Recipes.bending_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth, min_leaves: i32, bend: u64,
+    mut g: TreeGrowth, min_leaves: i32, bend: u64,
 ) -> Vec<Attachment> {
     let step = minecraft.survival.step(any_side(mut random))
     let top = height - 1
@@ -276,7 +276,7 @@ fn Recipes.bending_trunk(
 
 fn Recipes.upwards_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth, steps: u64, chance: f32, length: u64,
+    mut g: TreeGrowth, steps: u64, chance: f32, length: u64,
 ) -> Vec<Attachment> {
     let found: Vec<Attachment> = []
     for y in 0..height {
@@ -312,7 +312,7 @@ struct CherryParts { count: u64, length: u64, start_min: i32, start_max: i32, en
 
 fn Recipes.cherry_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth, parts: CherryParts,
+    mut g: TreeGrowth, parts: CherryParts,
 ) -> Vec<Attachment> {
     r.put_below(mut l, mut random, t, origin.below(), mut g)
     let spread = parts.start_max - parts.start_min
@@ -335,7 +335,7 @@ fn Recipes.cherry_trunk(
 
 fn Recipes.cherry_branch(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth, parts: CherryParts, side: minecraft.block.Side, start: i32, goes_on: bool,
+    mut g: TreeGrowth, parts: CherryParts, side: minecraft.block.Side, start: i32, goes_on: bool,
 ) -> Attachment {
     let step = minecraft.survival.step(side)
     let p = origin.above(start)
@@ -360,7 +360,7 @@ fn Recipes.cherry_branch(
 
 fn Recipes.poplar_trunk(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, height: i32, origin: minecraft.pos.Pos,
-    mut g: Growth, above: u64, branches: u64,
+    mut g: TreeGrowth, above: u64, branches: u64,
 ) -> Vec<Attachment> {
     r.put_below(mut l, mut random, t, origin.below(), mut g)
     let up = height - r.sample(mut random, above)
@@ -368,7 +368,7 @@ fn Recipes.poplar_trunk(
         let _ = r.put_log(mut l, mut random, t, origin.above(y), mut g)
         let sides: Vec<minecraft.block.Side> = []
         for side in minecraft.survival.SIDES { sides.push(side) }
-        shuffle(mut sides, mut random)
+        shuffle_all(mut sides, mut random)
         if up - 1 != y { continue }
         let left = r.sample(mut random, branches)
         for side in sides {

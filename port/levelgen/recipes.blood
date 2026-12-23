@@ -126,6 +126,7 @@ pub enum Feature {
     FallenTree(u64)
     HugeMushroom(u64)
     HugeFungus(u64)
+    Extra(u64)
 }
 
 pub struct ChanceTable { chances: Vec<f32>, features: Vec<u64> }
@@ -151,6 +152,7 @@ pub struct Recipes {
     dripstones: Vec<Dripstone>
     chances: Vec<ChanceTable>
     features: Vec<Feature>
+    extras: Vec<Extra>
     placed: Vec<Placed>
     placed_ids: Map<str, u64>
     grown: Vec<Set<u64>>
@@ -160,7 +162,7 @@ pub struct Recipes {
 pub fn Recipes.new(root: str) -> Recipes {
     Recipes {
         root: root.clone(), ints: [], heights: [], weights: [], lists: [], biome_sets: [], predicates: [], rules: [], providers: []
-        rule_tables: [], noises: [], names: [], modifiers: [], positions: [], targets: [], dripstones: [], chances: [], features: [], placed: []
+        rule_tables: [], noises: [], names: [], modifiers: [], positions: [], targets: [], dripstones: [], chances: [], features: [], extras: [], placed: []
         placed_ids: Map.new(), grown: [], woods: Woods { trees: [], fallen: [], mushrooms: [], fungi: [] }
     }
 }

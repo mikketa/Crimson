@@ -295,6 +295,7 @@ public class Oracle {
         SurvivalOracle.dump(Path.of(args[0]).resolveSibling("providers.txt"));
         StructureBlocksOracle.dump(Path.of(args[0]).resolveSibling("structure_blocks.txt"));
         LibmOracle.dump();
+        MoreFeaturesOracle.dump(Path.of(args[0]).resolveSibling("more_features.txt"));
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

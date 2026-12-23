@@ -180,7 +180,7 @@ fn Recipes.feature(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cur
         "minecraft:tree" | "minecraft:fallen_tree" | "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" | "minecraft:huge_fungus" => {
             r.wood(mut l, kind, c)?
         },
-        _ => fail unsupported("feature $kind"),
+        _ => .Extra(r.extra(mut l, kind, c)?),
     }
     r.features.push(found)
     r.features.len() - 1
