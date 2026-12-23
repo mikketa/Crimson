@@ -1,0 +1,190 @@
+// Whole chunks for a saved world: decorated, lit and with their structures, as a server leaves them before it adds animals.
+// Order: chunks are decorated row by row, north to south, and from west to east in a row. A server lets its threads decide, so the few places
+// where the trees or ores of two chunks compete can differ from one server to the next, and from Crimson.
+// Chunks are lit one at a time in that order too, which decides the partial light saved around the requested square.
+// Status: a requested chunk is saved as "light", the last step before "spawn", which adds animals and isn't ported. Its eight neighbors are
+// decorated too, so nothing will write into it again. Around the requested square come three kinds of chunks that the game must finish:
+// one ring as "initialize_light", decorated but not lit, one ring as "terrain", with the parts of trees and structures that came from its neighbors,
+// and "structure_starts" for the far chunks whose structures were already placed in part: their pieces remember the height that was chosen.
+// Entities stay in the chunk, without a UUID, until the "full" step moves them to the entities folder. The game gives them a UUID when it reads them.
+// A sweep keeps a few rows in memory. A chunk is written once no structure that starts in it can change any more.
+namespace minecraft.decorated_save
+
+const REACH: i32 = 8
+const LIT: i32 = 0
+const READY: i32 = 1
+const EDGE: i32 = 2
+
+pub struct Saved { x: i32, z: i32, tag: minecraft.nbt.Compound }
+
+pub struct Sweep {
+    decorator: minecraft.decoration.Decorator
+    light: minecraft.light.Light
+    names: Vec<str>
+    radius: i32
+    row: i32
+    waiting: Map<u64, minecraft.nbt.Compound>
+    outside: Map<u64, bool>
+}
+
+fn key(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() & 0xFFFF_FFFF) | (z.to_i64().to_u64() << 32) }
+
+fn key_x(k: u64) -> i32 { (k & 0xFFFF_FFFF).to_u32().to_i32() }
+
+fn key_z(k: u64) -> i32 { (k >> 32).to_u32().to_i32() }
+
+fn distance(x: i32, z: i32) -> i32 { std.num.max(x.abs(), z.abs()) }
+
+fn ticks(states: minecraft.block.States, all: Vec<minecraft.level.Tick>, fluid: bool) -> minecraft.nbt.Tag {
+    let out: Vec<minecraft.nbt.Tag> = []
+    for t in all {
+        if t.fluid != fluid { continue }
+        let kind = states.fluid(t.state).kind
+        let flows = fluid && (kind == .FlowingWater || kind == .FlowingLava)
+        let name = states.name(t.state)
+        let c = minecraft.nbt.Compound.new()
+        c.put("i", minecraft.nbt.Tag.text(if flows { name.replace(":", ":flowing_") } else { name }))
+        c.put("x", .Int(t.at.x))
+        c.put("y", .Int(t.at.y))
+        c.put("z", .Int(t.at.z))
+        c.put("t", .Int(0))
+        c.put("p", .Int(0))
+        out.push(.Compound(move c))
+    }
+    .List(move out)
+}
+
+fn heightmaps(s: minecraft.level.Slot) -> minecraft.nbt.Tag {
+    let t = minecraft.nbt.Compound.new()
+    t.put("WORLD_SURFACE_WG", minecraft.save.heightmap(s.chunk, s.chunk.world_surface))
+    t.put("OCEAN_FLOOR_WG", minecraft.save.heightmap(s.chunk, s.chunk.ocean_floor))
+    let names: [str; 4] = ["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"]
+    for i in 0..4u64 { t.put(names[i], minecraft.save.heightmap(s.chunk, s.heights.slice(i * 256, i * 256 + 256))) }
+    .Compound(move t)
+}
+
+pub fn chunk_tag(move s: minecraft.level.Slot, states: minecraft.block.States, names: Vec<str>, status: str) -> minecraft.nbt.Compound {
+    let own = move s
+    let cells = minecraft.save.BiomeCells { names: names.clone(), cells: std.mem.replace(mut own.biomes, []) }
+    let base = minecraft.save.chunk_tag(own.chunk, states, cells)
+    let t = minecraft.nbt.Compound.new()
+    if base is .Compound(c) { t = c }
+    let places = own.block_entities.keys()
+    places.sort()
+    let blocks: Vec<minecraft.nbt.Tag> = []
+    for place in places {
+        if own.block_entities.remove(place) is .Some(found) { blocks.push(.Compound(move found)) }
+    }
+    let mobs: Vec<minecraft.nbt.Tag> = []
+    for mob in own.entities { mobs.push(.Compound(mob.clone())) }
+    t.put("Status", minecraft.nbt.Tag.text("minecraft:$status"))
+    t.put("block_entities", .List(move blocks))
+    t.put("entities", .List(move mobs))
+    t.put("block_ticks", ticks(states, own.ticks, false))
+    t.put("fluid_ticks", ticks(states, own.ticks, true))
+    t.put("Heightmaps", heightmaps(own))
+    t
+}
+
+pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius: i32) -> Sweep
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let decorator = minecraft.decoration.Decorator.open(root, d, seed)?
+    decorator.level.terrain.structures.kept = std.u64.MAX
+    let names = minecraft.save.biome_names(decorator.level.terrain)
+    let light = minecraft.light.Light.new(decorator.level.terrain.generator.states, d.min_y, d.height, d.id != "minecraft:the_nether")
+    Sweep {
+        decorator: move decorator, light: move light, names: move names, radius: radius, row: -radius - READY
+        waiting: Map.new(), outside: Map.new()
+    }
+}
+
+fn Sweep.decorate(mut s: Sweep, x: i32, z: i32) {
+    s.decorator.decorate(x, z)
+    for r in minecraft.decoration.reached(mut s.decorator.level, x, z) {
+        if distance(r.x, r.z) > s.radius + EDGE { s.outside.insert(key(r.x, r.z), true) }
+    }
+}
+
+fn Sweep.illuminate(mut s: Sweep, z: i32) {
+    if z <= s.radius + READY {
+        for x in -s.radius - READY..=s.radius + READY {
+            if s.decorator.level.places.lookup(minecraft.level.place_key(x, z)) is .Some(slot) { s.light.load(s.decorator.level.slots[slot].chunk) }
+        }
+    }
+    if distance(0, z - 1) > s.radius { return }
+    for x in -s.radius..=s.radius {
+        s.light.spread(x, z - 1)
+        s.light.run()
+    }
+}
+
+fn Sweep.finish(mut s: Sweep, z: i32) {
+    for x in -s.radius - EDGE..=s.radius + EDGE {
+        let .Some(slot) = s.decorator.level.take(x, z) else { continue }
+        let far = distance(x, z) - s.radius
+        let status = if far <= LIT { "light" } else if far == READY { "initialize_light" } else { "terrain" }
+        let t = chunk_tag(move slot, s.decorator.level.terrain.generator.states, s.names, status)
+        if far <= READY { s.light.save(x, z, mut t) }
+        s.light.unload(x, z - 1)
+        s.waiting.insert(key(x, z), move t)
+    }
+}
+
+fn Sweep.structures(mut s: Sweep, x: i32, z: i32) -> minecraft.nbt.Tag {
+    let ground = minecraft.structure.Ground { generator: s.decorator.level.terrain.generator, biomes: s.decorator.level.terrain.biomes }
+    .Compound(minecraft.structure_save.chunk(mut s.decorator.level.terrain.structures, ground, x, z))
+}
+
+fn Sweep.flush(mut s: Sweep, z: i32) -> Vec<Saved> {
+    let out: Vec<Saved> = []
+    for x in -s.radius - EDGE..=s.radius + EDGE {
+        let .Some(t) = s.waiting.remove(key(x, z)) else { continue }
+        let chunk = t
+        let starts = s.structures(x, z)
+        chunk.put("structures", move starts)
+        out.push(Saved { x: x, z: z, tag: move chunk })
+    }
+    let far = s.outside.keys()
+    far.sort()
+    for k in far {
+        if key_z(k) != z { continue }
+        let starts = s.structures(key_x(k), z)
+        out.push(Saved { x: key_x(k), z: z, tag: s.started(key_x(k), z, move starts) })
+        let _ = s.outside.remove(k)
+    }
+    s.decorator.level.terrain.structures.forget_before(z - REACH + 1)
+    out
+}
+
+fn Sweep.started(s: Sweep, x: i32, z: i32, move starts: minecraft.nbt.Tag) -> minecraft.nbt.Compound {
+    let t = minecraft.nbt.Compound.new()
+    t.put("DataVersion", .Int(minecraft.save.DATA_VERSION))
+    t.put("xPos", .Int(x))
+    t.put("yPos", .Int(s.decorator.level.terrain.generator.world_min_y >> 4))
+    t.put("zPos", .Int(z))
+    t.put("LastUpdate", .Long(0))
+    t.put("InhabitedTime", .Long(0))
+    t.put("Status", minecraft.nbt.Tag.text("minecraft:structure_starts"))
+    for name in ["sections", "block_entities", "entities", "block_ticks", "fluid_ticks", "PostProcessing"] { t.put(name, .List([])) }
+    t.put("Heightmaps", .Compound(minecraft.nbt.Compound.new()))
+    t.put("structures", move starts)
+    t
+}
+
+pub fn Sweep.over(s: Sweep) -> bool { s.row > s.radius + EDGE + REACH * 2 }
+
+pub fn Sweep.passed(s: Sweep, z: i32) -> bool { s.row - 1 - REACH >= z }
+
+pub fn Sweep.next(mut s: Sweep) -> Vec<Saved> {
+    let z = s.row
+    s.row += 1
+    let side = s.radius + READY
+    if z <= side {
+        for x in -side..=side { s.decorate(x, z) }
+    }
+    s.illuminate(z - 1)
+    s.finish(z - 3)
+    s.flush(z - REACH)
+}

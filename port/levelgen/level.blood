@@ -68,7 +68,7 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
     }
 }
 
-fn place_key(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() << 32) | (z.to_i64().to_u64() & 0xFFFF_FFFF) }
+pub fn place_key(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() << 32) | (z.to_i64().to_u64() & 0xFFFF_FFFF) }
 
 fn counts(kind: Heightmap, state: minecraft.block.State) -> bool {
     match kind {
@@ -109,6 +109,14 @@ pub fn Level.keep(mut l: Level, move chunk: minecraft.chunk.Chunk, move biomes: 
     let slot = l.slots.len() - 1
     l.places.insert(place_key(x, z), slot)
     slot
+}
+
+pub fn Level.take(mut l: Level, x: i32, z: i32) -> Option<Slot> {
+    let slot = l.places.remove(place_key(x, z))?
+    let taken = (try l.slots.swap_remove(slot)).ok()?
+    if slot < l.slots.len() { l.places.insert(place_key(l.slots[slot].chunk.x, l.slots[slot].chunk.z), slot) }
+    l.near = [UNLOADED; 9]
+    .Some(move taken)
 }
 
 pub fn Level.clear(mut l: Level) {

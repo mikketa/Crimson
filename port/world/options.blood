@@ -1,15 +1,21 @@
 // Options shared by the `slice` and `world` commands, written anywhere after the command:
+// --bare for the terrain alone, without trees, ores or structures,
 // --dimension NAME (overworld, nether or end, repeated for several) and --preset NAME (normal, large_biomes or amplified).
 namespace minecraft.options
 
-pub struct Options { plain: Vec<str>, dimensions: Vec<str>, preset: str }
+pub struct Options { plain: Vec<str>, dimensions: Vec<str>, preset: str, bare: bool }
 
 pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.density_json.Unsupported } {
-    let o = Options { plain: [], dimensions: [], preset: "minecraft:normal" }
+    let o = Options { plain: [], dimensions: [], preset: "minecraft:normal", bare: false }
     let i: u64 = 0
     while i < args.len() {
         if !args[i].starts_with("--") {
             o.plain.push(args[i].clone())
+            i += 1
+            continue
+        }
+        if args[i] == "--bare" {
+            o.bare = true
             i += 1
             continue
         }
@@ -28,10 +34,10 @@ pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.
 }
 
 test "options are read anywhere and keep the other arguments in order" {
-    let o = Options.read(["data", "--dimension", "nether", "-42", "--preset", "amplified", "out", "--dimension", "the_nether"])?
+    let o = Options.read(["data", "--dimension", "nether", "-42", "--bare", "--preset", "amplified", "out", "--dimension", "the_nether"])?
     assert o.plain.len() == 3 && o.plain[1] == "-42" && o.plain[2] == "out"
     assert o.dimensions.len() == 1 && o.dimensions[0] == "minecraft:the_nether"
-    assert o.preset == "minecraft:amplified"
+    assert o.preset == "minecraft:amplified" && o.bare
 }
 
 test "unknown and unfinished options are refused" {

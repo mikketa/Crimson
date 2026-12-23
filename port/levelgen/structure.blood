@@ -93,6 +93,7 @@ pub struct Start { structure: u64, x: i32, z: i32, box: minecraft.structure_temp
 
 pub struct Structures {
     enabled: bool
+    kept: u64
     store: minecraft.structure_template.Store
     list: Vec<Structure>
     placements: minecraft.structure_placement.Placements
@@ -165,7 +166,7 @@ pub fn Structures.load(l: minecraft.density_json.Loader, biomes: Vec<minecraft.b
     }
     store.load_waiting()?
     Structures {
-        enabled: true, store: move store, list: move list, placements: minecraft.structure_placement.Placements { seed: seed, sets: move sets }
+        enabled: true, kept: KEPT_STARTS, store: move store, list: move list, placements: minecraft.structure_placement.Placements { seed: seed, sets: move sets }
         starts: move starts, kernel: minecraft.beardifier.kernel()
     }
 }
@@ -235,7 +236,7 @@ pub fn Structures.prepare(mut s: Structures, ground: Ground, set: u64, x: i32, z
     if !s.placements.starts_at(set, ground.generator.graph, ground.biomes, x, z) { return false }
     let key = chunk_key(x, z)
     if !s.starts[set].contains(key) {
-        if s.starts[set].len() >= KEPT_STARTS { s.starts[set].clear() }
+        if s.starts[set].len() >= s.kept { s.starts[set].clear() }
         let found = s.choose(ground, set, x, z)
         s.starts[set].insert(key, move found)
     }
@@ -251,6 +252,16 @@ pub fn Structures.keep(mut s: Structures, set: u64, x: i32, z: i32, move pieces:
     let kept = s.starts[set].remove(chunk_key(x, z)) ?? .None
     if kept is .Some(start) {
         s.starts[set].insert(chunk_key(x, z), .Some(Start { structure: start.structure, x: x, z: z, box: start.box, pieces: move pieces }))
+    }
+}
+
+pub fn Structures.forget_before(mut s: Structures, z: i32) {
+    for set in 0..s.starts.len() {
+        let old: Vec<u64> = []
+        for key in s.starts[set].keys() {
+            if (key >> 32).to_u32().to_i32() < z { old.push(key) }
+        }
+        for key in old { let _ = s.starts[set].remove(key) }
     }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compares light on generated terrain: a server without network, with features disabled, lights worlds saved by `crimson world`.
+# Compares light on generated terrain: a server without network, with features disabled, lights worlds saved by `crimson world --bare`.
 # Called by parity.sh. Arguments: its working folder, with `crimson`, the compiled oracles and the data, then the class path.
 #   LIGHT_RADIUS, LIGHT_SEEDS  a wider comparison
 set -euo pipefail
@@ -10,7 +10,7 @@ worlds=()
 mkdir -p "$out/lit"
 : > "$out/light_blood.txt"
 for seed in ${LIGHT_SEEDS:-42 -7 123456789}; do
-    "$out/crimson" world "$out/data" "$seed" "$out/lit/world$seed" "$radius" > /dev/null
+    "$out/crimson" world "$out/data" "$seed" "$out/lit/world$seed" "$radius" --bare > /dev/null
     "$out/crimson" parity-light "$out/data" "$seed" "$radius" >> "$out/light_blood.txt"
     worlds+=("lit/world$seed")
 done

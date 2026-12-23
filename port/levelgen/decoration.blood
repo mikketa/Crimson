@@ -23,9 +23,16 @@ pub fn Decorator.load(root: str, settings: str, seed: i64) -> Decorator
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let terrain = minecraft.terrain.Terrain.load(root, settings, seed)?
+    Decorator.open(root, minecraft.dimension.Dimension.of_settings(root, settings)?, seed)?
+}
+
+pub fn Decorator.open(root: str, d: minecraft.dimension.Dimension, seed: i64) -> Decorator
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let terrain = minecraft.terrain.Terrain.open(root, d, seed)?
     let level = minecraft.level.Level.new(root, move terrain)?
-    if settings == "minecraft:nether" { level.sky = 0 }
+    if d.settings == "minecraft:nether" { level.sky = 0 }
     level.seed = seed
     let recipes = minecraft.recipes.Recipes.new(root)
     let biomes: Vec<Vec<Vec<u64>>> = []

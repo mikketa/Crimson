@@ -80,7 +80,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             },
         }
     }
-    let minecraft.options.Options { plain, dimensions, preset } = minecraft.options.Options.read(rest)?
+    let minecraft.options.Options { plain, dimensions, preset, .. } = minecraft.options.Options.read(rest)?
     if plain.len() != 3 { fail std.Malformed { at: plain.len() } }
     if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions at once" } }
     l.assets = plain[0].clone()

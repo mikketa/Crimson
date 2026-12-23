@@ -49,7 +49,7 @@ values() { compare values numbers ground structures; }
 decorated() { compare decorated features more_features; }
 
 world() {
-    "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
+    "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius" --bare
     "$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/sizes" > "$out/world_blood.txt"
     (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
         || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
@@ -69,7 +69,7 @@ far() {
     for world in 0:normal -4172144997902289642:amplified 987654321:large_biomes; do
         far_seed="${world%:*}"
         preset="minecraft:${world#*:}"
-        "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" > /dev/null
+        "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" --bare > /dev/null
         "$out/crimson" parity-far "$out/data" "$far_seed" "$out/far/$far_seed" 12 "$preset"
         far+=("saves/$far_seed" "$preset" "far/$far_seed")
     done
