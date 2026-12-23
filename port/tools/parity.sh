@@ -88,6 +88,11 @@ items() { MC_JAVA="$MC_JAVA" ./tools/items.sh "$out" "$cp" "$MC_JAR"; }
 
 play() { compare play play; }
 
+menus() {
+    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/recipe data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment)
+    compare menus menus
+}
+
 saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
 
 features() { compare features features more_features spawn; }
@@ -134,7 +139,7 @@ light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
 
 mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
 
-lanes=(numbers ground structures corners play saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
+lanes=(numbers ground structures corners play menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &
