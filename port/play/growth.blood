@@ -267,7 +267,9 @@ pub fn World.random_tick(mut w: World, p: minecraft.pos.Pos) {
             w.spit_fire(p)
         },
         .Propagule => {
-            if w.on(state, "hanging") { let _ = w.set(p, w.older(state), 2) } else if w.roll(7) == 0 { w.advance_tree(state, p) }
+            if w.on(state, "hanging") {
+                if !w.is(state, "age", "4") { let _ = w.set(p, w.older(state), 2) }
+            } else if w.roll(7) == 0 { w.advance_tree(state, p) }
         },
         .Mushroom => w.spread_mushroom(state, p),
         .Portal => {

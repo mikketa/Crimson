@@ -60,7 +60,7 @@ pub fn World.break_block(
         },
         "tripwire" => if shears { let _ = w.set(p, w.switched(state, "disarmed", true), 260) },
         "piston_head" | "creaking_heart" => w.missing(state),
-        "tnt" => if !creative && w.on(state, "unstable") { w.missing(state) },
+        "tnt" => if !creative && w.on(state, "unstable") { let _ = w.prime(p) },
         _ => (),
     }
     if !state.is_air() { w.events.push(.Broken { at: p, state: state }) }

@@ -229,6 +229,7 @@ fn World.updated(
     mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State,
 ) -> minecraft.block.State {
     if w.act(state) is .Note && (side == .Down || side == .Up) { return w.tuned(state, p) }
+    if w.act(state) is .Portal { return if w.keeps_portal(state, p, side, other) { state } else { minecraft.block.AIR } }
     w.focus(p)
     w.see(state, p)
     let slot = w.level.slot(p.x >> 4, p.z >> 4)

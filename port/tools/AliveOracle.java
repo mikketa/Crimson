@@ -1,5 +1,6 @@
 // Prints what random ticks, fire, saplings and weather do in a real server world, in the same order as parity/alive.blood.
 // It plays in the arena of PlayOracle. Whole chunks go through ServerLevel.tickChunk, one after the other, without the spawn of creatures.
+// The ground far below the arena has no random ticks, as the other side doesn't have it.
 import java.util.*;
 import java.lang.reflect.Field;
 import net.minecraft.core.*;
@@ -203,7 +204,17 @@ public class AliveOracle extends PlayOracle {
         }
     }
 
+    static void still() throws Exception {
+        for (int x = -1; x <= 0; x++) for (int z = -1; z <= 0; z++) {
+            for (int y = level.getMinSectionY(); y < 11; y++) {
+                LevelChunkSection section = level.getChunk(x, z).getSection(level.getSectionIndexFromSectionY(y));
+                for (String count : List.of("tickingBlockCount", "tickingFluidCount")) field(LevelChunkSection.class, count).setShort(section, (short) 0);
+            }
+        }
+    }
+
     static void seasons() throws Exception {
+        still();
         for (int n = 0; n < 60; n++) {
             BlockPos center = new BlockPos(0, 200, 0);
             wipe(center);
@@ -233,6 +244,7 @@ public class AliveOracle extends PlayOracle {
         try {
             open(server);
             random = new XoroshiroRandomSource(263);
+            level.getServer().getGameRules().set(net.minecraft.world.level.gamerules.GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, -1, level.getServer());
             sprout();
             blaze();
             gates();
