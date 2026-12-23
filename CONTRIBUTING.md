@@ -30,6 +30,8 @@ To save a world that the game can open, in a new folder:
 ./crimson world path/to/data 42 path/to/saves/crimson
 ```
 
+Add `--at X,Z` to put the middle of the world on another chunk than `0,0`.
+
 Add `--bare` to any of these commands to keep only the terrain, without trees, ores or structures. The game then adds them itself when it opens the world.
 
 To compare the port with the game:
@@ -37,6 +39,15 @@ To compare the port with the game:
 ```sh
 MC_JAR=path/to/26.3.jar MC_LIBS=path/to/libraries MC_JAVA=path/to/jdk-25 ./tools/parity.sh
 ```
+
+To compare many more whole worlds, with negative and huge seeds, other presets and places far away:
+
+```sh
+./tools/sweep.sh
+./tools/sweep.sh 42 -7:amplified 99:large_biomes:3000,-500
+```
+
+Run it after a change to world generation, light or saves. It takes about 20 minutes. When it finds something new, add the smallest world that shows it to `parity.sh`.
 
 > [!TIP]
 > `MC_JAR` and `MC_LIBS` are in the `versions/26.3` and `libraries` folders of your Minecraft installation.
@@ -115,6 +126,13 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/hud`](port/client/hud.blood) | Place of the crosshair and the empty hotbar, wheel | Items, hearts, experience, attack indicator, 3D crosshair of `F3` |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
 | [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests and bells, crosshair and hotbar, offline mode for developers | Account, menus, sounds, entities, other block entities |
+
+## Where the game differs from itself
+
+For one seed, the game can give several answers. Crimson always gives the same one:
+
+- **Biome ties:** the first point of a chunk can be as near to two biomes, and the game keeps the one its thread found last; Crimson answers like a thread that has searched nothing yet.
+- **Crossing structures:** the game places two structures of one kind that share a chunk in the order of a hash set, which changes when it reads that chunk again, even from its own save; Crimson uses the order of a chunk that was never saved.
 
 ## Rules
 
