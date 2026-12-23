@@ -2,7 +2,6 @@
 // Each function adds to `heard` the sounds to give to minecraft.sound_engine, and draws from the random of the level in the order of the game.
 // `changed` takes the state that a block had and the one it has now. A door changes in two halves but sounds once: give it the half that changed first.
 // `level_event` takes the numbers of LevelEvent. The records, the end of the world, sculk and the trial chambers' delayed sounds aren't in EVENTS.
-// `Digging` hears the player hit the block that it breaks, once per tick after minecraft.play.
 namespace minecraft.sound_events
 
 const EVENTS: str = """
@@ -49,8 +48,6 @@ const EVENTS: str = """
     1503 blocks 1 plain:1 block.end_portal_frame.fill
     1505 blocks 1 plain:1 item.bone_meal.use
     """
-
-pub struct Digging { at: Option<minecraft.pos.Pos> }
 
 pub fn centre(p: minecraft.pos.Pos) -> minecraft.phys.Vec3 {
     minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 }
@@ -193,14 +190,4 @@ pub fn level_event(mut heard: Vec<minecraft.sound_engine.Instance>, id: i32, p: 
         }
         say(mut heard, mut random, words[4], number(words[2]), pitch, p, source)
     }
-}
-
-pub fn Digging.new() -> Digging { Digging { at: .None } }
-
-pub fn Digging.tick(mut d: Digging, mut heard: Vec<minecraft.sound_engine.Instance>, kinds: minecraft.sound_blocks.Kinds, play: minecraft.play.Play) {
-    let m = play.mining
-    let known = d.at is .Some(p) && p == m.at
-    if m.busy && !known { struck(mut heard, kinds, play.world.get(m.at), m.at) }
-    d.at = if m.busy { .Some(m.at) } else { .None }
-    if m.server_busy && (m.ticks_served - m.started) % 4 == 0 { struck(mut heard, kinds, play.world.get(m.server_at), m.server_at) }
 }

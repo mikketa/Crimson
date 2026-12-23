@@ -1,5 +1,5 @@
 // What blocks, fluids and rain sound like on their own around the player: port of the sounds of ClientLevel.animateTick and tickWeatherEffects.
-// Call `tick` once per tick with the block of the camera. The world says through `Land` what stands where, how high columns are and where it rains.
+// Call `tick` once per tick with the block where the player stands, and `rain` with the camera. The world says through `Land` what stands where, how high columns are and where it rains.
 // Particles draw from the same randoms in the game, which starts them from the clock: they are left out, except before the sound of the same block.
 // `fireflies` is the attribute FIREFLY_BUSH_SOUNDS of the time and place. Not ported: creaking hearts, and what drips from dripstone and leaves.
 namespace minecraft.sound_nature

@@ -1,21 +1,17 @@
 // Everything that is heard around a player, for a window. Make a `Sound` with the player's own sounds, those that the launcher downloaded, and with
 // the data of the game. Then:
-//   `tick` 20 times a second, after the ticks of minecraft.play and of the player, with what changed and happened during them. It gives back the
-//   half hearts lost by falling, which nothing else counts yet,
-//   `render` as often as the speakers need: it gives stereo samples between -1 and 1, left then right, 48 000 pairs a second.
-// `Moment.changes` are the blocks that changed, with what they were. `Moment.used` is the item in hand when the player used something in this tick.
+//   `tick` 20 times a second, after the tick of minecraft.play then of the player, and before `world.changed` and `world.events` are emptied: it reads
+//   there what changed and happened. It gives back the half hearts lost by falling, which nothing else counts yet,
+//   `render` as often as the speakers need: it gives stereo samples between -1 and 1, left then right, 48 000 pairs a second. `render_with` gives the
+//   same ones, but files are read and decoded by whoever runs `minecraft.mixer.help`, and a sound starts once it is there, as in the game.
+// The order is that of Minecraft.tick: what the player does, its steps, the place, the music, the engine, then the rain and the blocks around, whose sounds
+// only move on at the next tick. What the server says comes with what the player does.
 // In a menu, or while the game is paused, call `idle` instead of `tick`. `engine` is there for other sounds and for the volumes of the options.
 namespace minecraft.sound
 
 const LISTENED: [minecraft.sound_engine.Source; 2] = [minecraft.sound_engine.Source.Music, minecraft.sound_engine.Source.Ui]
 
-@derive(Copy)
-pub struct Change { at: minecraft.pos.Pos, old: minecraft.block.State, new: minecraft.block.State }
-
-pub struct Moment {
-    changes: Vec<Change> = [], events: Vec<minecraft.living.Event> = [], used: Option<u32> = .None, fireflies: bool = false, fight: bool = false
-    rain: f32 = 0.0
-}
+pub struct Moment { fireflies: bool = false, fight: bool = false, rain: f32 = 0.0 }
 
 pub struct Sound {
     engine: minecraft.sound_engine.Engine
@@ -27,9 +23,9 @@ pub struct Sound {
     steps: minecraft.sound_steps.Steps
     nature: minecraft.sound_nature.Nature
     kinds: minecraft.sound_blocks.Kinds
-    digging: minecraft.sound_events.Digging
     random: minecraft.random.RandomSource
     level_random: minecraft.random.RandomSource
+    seeds: minecraft.random.RandomSource
     paused: bool = false
 }
 
@@ -59,8 +55,8 @@ pub fn Sound.new(assets: str, index: str, root: str, dimension: str, play: minec
         engine: minecraft.sound_engine.Engine.new(minecraft.sound_library.Library.load(assets, index)?, seed), mixer: minecraft.mixer.Mixer.new()
         listener: minecraft.mixer.Listener.facing(minecraft.phys.ZERO, 0.0, 0.0), music: minecraft.music.Music.new(seed)
         places: minecraft.sound_places.Places.load(root, dimension, names)?, ambience: minecraft.ambience.Ambience.new(), steps: move steps, nature: move nature
-        kinds: minecraft.sound_blocks.Kinds.new(states), digging: minecraft.sound_events.Digging.new(), random: minecraft.random.RandomSource.legacy(seed)
-        level_random: minecraft.random.RandomSource.legacy(seed)
+        kinds: minecraft.sound_blocks.Kinds.new(states), random: minecraft.random.RandomSource.legacy(seed)
+        level_random: minecraft.random.RandomSource.legacy(seed), seeds: minecraft.random.RandomSource.legacy(seed)
     }
 }
 
@@ -72,22 +68,43 @@ fn biome(world: minecraft.living.World, at: minecraft.phys.Pos) -> Option<u64> {
     .Some(s.biomes[(((at.x >> 2) & 3) + (((at.z >> 2) & 3) + level * 4) * 4).to_u64()].to_u64())
 }
 
-fn Sound.blocks(mut s: Sound, mut heard: Vec<minecraft.sound_engine.Instance>, play: minecraft.play.Play, moment: Moment) {
-    let states: view minecraft.block.States = play.world.level.terrain.generator.states
-    s.digging.tick(mut heard, s.kinds, play)
-    for event in moment.events {
-        if event is .Broken { at, state } { minecraft.sound_events.broken(mut heard, s.kinds, state, at, mut s.level_random) }
-    }
-    let used = moment.used
-    for c in moment.changes {
-        if used is .Some(item) && !states.same_block(c.old, c.new) && !c.new.is_air() && play.world.items.of_block[play.world.block_of(c.new)] == item {
-            minecraft.sound_events.placed(mut heard, s.kinds, c.new, c.at, mut s.level_random)
-            used = .None
-            continue
+fn Sound.blocks(mut s: Sound, mut heard: Vec<minecraft.sound_engine.Instance>, play: minecraft.play.Play) {
+    let w: view minecraft.living.World = play.world
+    let states: view minecraft.block.States = w.level.terrain.generator.states
+    for told in play.mining.told {
+        match told {
+            .Struck { at, state } => minecraft.sound_events.struck(mut heard, s.kinds, state, at),
+            .Broke { at, state } => minecraft.sound_events.broken(mut heard, s.kinds, state, at, mut s.seeds),
         }
-        if (states.get(c.new, "half") ?? "") == "upper" { continue }
-        minecraft.sound_events.changed(mut heard, states, c.old, c.new, c.at, mut s.level_random)
     }
+    for event in w.events {
+        match event {
+            .Placed { at, state } => minecraft.sound_events.placed(mut heard, s.kinds, state, at, mut s.seeds),
+            .Broken { at, state, by_hand } => if !by_hand { minecraft.sound_events.broken(mut heard, s.kinds, state, at, mut s.seeds) },
+            _ => (),
+        }
+    }
+    for i in 0..w.changed.len() {
+        let new = if later(w.changed, i) is .Some(next) { w.before[next] } else { w.get(w.changed[i]) }
+        if twin(states, new, w.changed, i) { continue }
+        minecraft.sound_events.changed(mut heard, states, w.before[i], new, w.changed[i], mut s.seeds)
+    }
+}
+
+fn later(changed: Vec<minecraft.pos.Pos>, i: u64) -> Option<u64> {
+    for k in i + 1..changed.len() { if changed[k] == changed[i] { return .Some(k) } }
+    .None
+}
+
+fn twin(states: minecraft.block.States, state: minecraft.block.State, changed: Vec<minecraft.pos.Pos>, i: u64) -> bool {
+    let up: i32 = match states.get(state, "half") ?? "" {
+        "upper" => -1,
+        "lower" => 1,
+        _ => return false,
+    }
+    let other = changed[i].offset(0, up, 0)
+    for k in 0..i { if changed[k] == other { return true } }
+    false
 }
 
 pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft.play.Play, rules: minecraft.movement.Rules, moment: Moment) -> i32 {
@@ -97,7 +114,7 @@ pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft
     }
     let states: view minecraft.block.States = play.world.level.terrain.generator.states
     let heard: Vec<minecraft.sound_engine.Instance> = []
-    s.blocks(mut heard, play, moment)
+    s.blocks(mut heard, play)
     let hurts = s.steps.tick(player, play.world, rules, s.kinds, mut s.random, mut heard)
     for i in move heard { let _ = s.engine.play(move i) }
     let here = biome(play.world, player.at.block())
@@ -107,12 +124,7 @@ pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft
     }
     let light: view minecraft.light.Light = play.world.light
     s.ambience.tick(mut s.engine, around, sounds, { x, y, z => (light.sky_light(x, y, z).to_i32(), light.block_light(x, y, z).to_i32()) }, mut s.level_random)
-    let ears = minecraft.sound_nature.Ears { heard: [], at: player.at, fireflies: moment.fireflies }
     let camera = player.eye()
-    s.nature.rain(play.world, play.world.level.terrain.generator.world_min_y, camera, moment.rain, play.world.time, mut ears, mut s.level_random)
-    let r = minecraft.random.RandomSource.legacy(s.random.next_long())
-    s.nature.tick(play.world, states, camera.block(), mut ears, mut r, mut s.level_random)
-    for i in move std.mem.replace(mut ears.heard, []) { let _ = s.engine.play(move i) }
     let over = biome(play.world, camera.block())
     let theme: Option<minecraft.sound_places.Theme> = if moment.fight { .Some(minecraft.music.dragon()) } else if over is .Some(b) {
         s.places.theme(b, play.creative, player.under_water)
@@ -121,6 +133,11 @@ pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft
     let bodies: Map<i32, minecraft.phys.Vec3> = Map.new()
     let _ = bodies.put(0, player.at)
     s.engine.tick(minecraft.sound_engine.Scene { underwater: player.under_water, camera: camera, bodies: move bodies })
+    let ears = minecraft.sound_nature.Ears { heard: [], at: player.at, fireflies: moment.fireflies }
+    s.nature.rain(play.world, play.world.level.terrain.generator.world_min_y, camera, moment.rain, play.world.time, mut ears, mut s.level_random)
+    let r = minecraft.random.RandomSource.legacy(s.random.next_long())
+    s.nature.tick(play.world, states, player.at.block(), mut ears, mut r, mut s.level_random)
+    for i in move std.mem.replace(mut ears.heard, []) { let _ = s.engine.play(move i) }
     s.look(camera, player.pitch, player.yaw)
     hurts
 }
@@ -134,6 +151,13 @@ pub fn Sound.idle(mut s: Sound, theme: Option<minecraft.sound_places.Theme> = .N
     }
     s.music.tick(mut s.engine, theme, 1.0)
     s.engine.tick(minecraft.sound_engine.Scene { bodies: Map.new() }, true)
+}
+
+pub fn Sound.render_with(mut s: Sound, frames: u64, desk: minecraft.mixer.Desk) -> Vec<f32> needs { std.sys.Fs } {
+    s.mixer.trade(desk)
+    let out = s.render(frames)
+    s.mixer.trade(desk)
+    out
 }
 
 pub fn Sound.render(mut s: Sound, frames: u64) -> Vec<f32> needs { std.sys.Fs } { s.mixer.render(mut s.engine, s.listener, frames) }
