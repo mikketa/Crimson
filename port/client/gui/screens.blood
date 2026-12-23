@@ -2,16 +2,24 @@
 // `Gui` holds the open screens, the last one on top. The window passes it the mouse, the keys and the time, asks it for a canvas, then answers its `requests`.
 // A button whose key is not in `able` leads to something that our game does not have yet: it is drawn inactive and never answers.
 // Not ported: the narrator, warnings about graphics cards, screens of Realms, servers, friends, skins, chat, packs, accessibility, telemetry and credits.
+// The other screens are in pages.blood.
 namespace minecraft.screens
 
 @derive(Copy, Eq)
-pub enum Page { Options, Video, Sounds, Controls, Mouse, Keys, Language }
+pub enum Page { Title, Pause, Worlds, Create, Confirm, Loading, Message, Death, Options, Video, Sounds, Controls, Mouse, Keys, Language }
 
 pub enum Request {
     Click
     Setting { index: u64 }
     Language { code: str }
     Save
+    List
+    Play { world: str }
+    Delete { world: str }
+    Create { making: Making }
+    Respawn
+    Leave
+    Quit
 }
 
 const DONE: u32 = 1
@@ -25,6 +33,18 @@ const RESET_KEYS: u32 = 8
 const CHANGE_KEY: u32 = 9
 const RESET_KEY: u32 = 10
 const NOWHERE: u32 = 11
+const OPEN_WORLDS: u32 = 12
+const OPEN_OPTIONS: u32 = 13
+const QUIT: u32 = 14
+const LEAVE: u32 = 15
+const PLAY: u32 = 16
+const OPEN_CREATE: u32 = 17
+const DELETE: u32 = 18
+const YES: u32 = 19
+const NO: u32 = 20
+const RESPAWN: u32 = 21
+const TO_TITLE: u32 = 22
+const CREATE: u32 = 23
 
 const HEADING: minecraft.text.Style = minecraft.text.Style { underlined: .On, bold: .On }
 const SEARCH: minecraft.text.Style = minecraft.text.Style { color: 0xAAAAAA, italic: .On }
@@ -40,7 +60,15 @@ pub struct View {
     note: Option<u64> = .None
     reset: u64 = 0
     picked: Option<u64> = .None
-    shown: Vec<str> = []
+    fading: bool = false
+    since: Option<i64> = .None
+    ticks: i32 = 0
+    wanted: Vec<u16> = []
+    listed: bool = false
+    buttons: Vec<u64> = []
+    tabs: Vec<Vec<u64>> = []
+    grids: Vec<u64> = []
+    tab: u64 = 0
 }
 
 pub struct Gui {
@@ -57,6 +85,16 @@ pub struct Gui {
     keys: minecraft.keys.Keys
     languages: Vec<minecraft.language.Info>
     language: str
+    worlds: Vec<World> = []
+    found: Option<Vec<World>> = .None
+    folders: Vec<str> = []
+    notice: bool = true
+    splash: Option<minecraft.text.Text> = .None
+    load: Load = Load {}
+    making: Making = Making {}
+    ask: Ask = Ask {}
+    message: minecraft.text.Text = minecraft.text.Text { spans: [] }
+    death: Death = Death {}
     able: Vec<str> = []
     all: bool = false
     by_mouse: bool = false
@@ -391,6 +429,8 @@ fn frame_of(page: Page) -> (i32, i32) {
     match page {
         .Options => (61, 33),
         .Language => (36, 53),
+        .Worlds => (49, 60),
+        .Create => (24, 33),
         _ => (33, 33),
     }
 }
@@ -412,12 +452,39 @@ fn Gui.build(g: Gui, mut v: View, look: minecraft.canvas.Look) {
         .Video | .Sounds | .Controls | .Mouse => g.build_list(mut v, look),
         .Keys => g.build_keys(mut v, look),
         .Language => g.build_language(mut v, look),
+        .Title => g.build_title(mut v, look),
+        .Pause => g.build_pause(mut v, look),
+        .Worlds => g.build_worlds(mut v, look),
+        .Create => g.build_create(mut v, look),
+        .Confirm => g.build_confirm(mut v, look),
+        .Message => g.build_message(mut v, look),
+        .Death => g.build_death(mut v, look),
+        .Loading => {},
     }
     v.screen.guard()
     v.arrange()
 }
 
 fn View.arrange(mut v: View) {
+    match v.page {
+        .Title | .Death | .Loading => { return },
+        .Pause => {
+            v.center(0.5, 0.25)
+            return
+        },
+        .Confirm => {
+            v.center(0.5, 0.5)
+            return
+        },
+        .Message => {
+            let n = v.buttons[0]
+            v.screen.nodes[n].x = v.screen.width / 2 - v.screen.nodes[n].w / 2
+            v.screen.nodes[n].y = v.screen.height / 2 - 4
+            return
+        },
+        .Create => v.arrange_tabs(),
+        _ => {},
+    }
     v.frame.arrange(mut v.layout, mut v.screen)
     if v.list is .Some(list) { v.screen.fit_list(list, v.screen.width, v.frame.height(v.screen), 0, v.frame.top) }
 }
@@ -430,6 +497,20 @@ fn View.fit(mut v: View, width: i32, height: i32, now: i64, input: minecraft.wid
     v.arrange()
 }
 
+fn Page.keeps(p: Page) -> bool {
+    match p {
+        .Options | .Video | .Sounds | .Controls | .Mouse | .Keys | .Language => true,
+        _ => false,
+    }
+}
+
+fn Page.escapes(p: Page) -> bool {
+    match p {
+        .Title | .Loading | .Message | .Death | .Confirm => false,
+        _ => true,
+    }
+}
+
 fn Gui.leave(mut g: Gui, look: minecraft.canvas.Look) {
     if g.views.is_empty() {
         g.input = .Nothing
@@ -437,14 +518,46 @@ fn Gui.leave(mut g: Gui, look: minecraft.canvas.Look) {
     }
     let top = g.views.len() - 1
     if !g.by_mouse { g.views[top].screen.clear_focus(look) }
-    g.requests.push(.Save)
+    if g.views[top].page.keeps() { g.requests.push(.Save) }
+}
+
+fn View.first_focus(mut v: View, look: minecraft.canvas.Look) {
+    match v.page {
+        .Language | .Worlds => v.screen.focus_on(v.search, look),
+        .Create => {},
+        _ => v.screen.focus_first(look),
+    }
+}
+
+fn Gui.renew(mut g: Gui, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let page = g.views[top].page
+    if page != .Title && page != .Pause && page != .Death {
+        g.views[top].fit(g.width, g.height, g.now, g.input)
+        return
+    }
+    let v = g.make(page)
+    v.fading = g.views[top].fading
+    v.since = g.views[top].since
+    v.screen.nodes[0].dragging = g.views[top].screen.nodes[0].dragging
+    g.build(mut v, look)
+    v.first_focus(look)
+    g.views[top] = move v
 }
 
 pub fn Gui.open(mut g: Gui, page: Page, look: minecraft.canvas.Look) {
     g.leave(look)
+    g.show(page, look)
+}
+
+fn Gui.show(mut g: Gui, page: Page, look: minecraft.canvas.Look) {
+    if page == .Worlds {
+        g.found = .None
+        g.requests.push(.List)
+    }
     let v = g.make(page)
     g.build(mut v, look)
-    if page == .Language { v.screen.focus_on(v.search, look) } else { v.screen.focus_first(look) }
+    v.first_focus(look)
     g.views.push(move v)
 }
 
@@ -452,23 +565,24 @@ pub fn Gui.close(mut g: Gui, look: minecraft.canvas.Look) {
     if g.views.is_empty() { return }
     g.leave(look)
     g.views.truncate(g.views.len() - 1)
-    if g.views.is_empty() { return }
-    let top = g.views.len() - 1
-    g.views[top].fit(g.width, g.height, g.now, g.input)
+    if !g.views.is_empty() { g.renew(look) } else if !g.in_world { g.show(.Title, look) }
 }
 
-pub fn Gui.resize(mut g: Gui, pixels_w: i32, pixels_h: i32) {
+pub fn Gui.resize(mut g: Gui, pixels_w: i32, pixels_h: i32, look: minecraft.canvas.Look) {
     g.pixels_w = pixels_w
     g.pixels_h = pixels_h
     g.measure()
-    if g.views.is_empty() { return }
-    let top = g.views.len() - 1
-    g.views[top].fit(g.width, g.height, g.now, g.input)
+    if !g.views.is_empty() { g.renew(look) }
 }
 
 fn Gui.finish(mut g: Gui, look: minecraft.canvas.Look) {
     let top = g.views.len() - 1
-    if g.views[top].page == .Options {
+    if g.views[top].page == .Create {
+        if g.views.len() > 1 { g.reload() }
+        g.close(look)
+        return
+    }
+    if !g.views[top].page.keeps() || g.views[top].page == .Options {
         g.close(look)
         return
     }
@@ -516,7 +630,7 @@ fn Gui.press(mut g: Gui, node: u64, look: minecraft.canvas.Look) {
             g.keys.binds[i].now = g.keys.binds[i].first
             refresh_keys(g.keys, mut g.views[top], look)
         },
-        _ => {},
+        _ => g.press_page(node, look),
     }
 }
 
@@ -525,32 +639,36 @@ fn Gui.react(mut g: Gui, e: minecraft.widget.Event, look: minecraft.canvas.Look)
     match e {
         .Sound => g.requests.push(.Click),
         .Pressed { node, shift: _ } => g.press(node, look),
-        .Closed => { if g.views[top].page == .Language { g.close(look) } else { g.finish(look) } },
-        .Typed { node: _ } => { if g.views[top].page == .Language { filter_languages(g.languages, mut g.views[top]) } },
-        .Picked { node, x: _, y: _, double } => {
-            if g.views[top].page == .Language {
+        .Closed => { if g.views[top].page == .Language { g.close(look) } else if g.views[top].page == .Confirm { g.decide(false, look) } else { g.finish(look) } },
+        .Chosen { node } => g.views[top].show_tab(g.views[top].screen.nodes[node].id.to_u64(), look),
+        .Typed { node } => { if g.views[top].page == .Worlds { g.filter_worlds(look) } else if g.views[top].page == .Create { g.typed(node, look) } else if g.views[top].page == .Language { filter_languages(g.languages, mut g.views[top]) } },
+        .Picked { node, x, y, double } => {
+            if g.views[top].page == .Worlds {
+                if double || x >= 0 && x < 32 && y >= 0 && y < 32 { g.join(node, look) }
+            } else if g.views[top].page == .Language {
                 if g.views[top].list is .Some(list) { g.views[top].screen.select(list, .Some(node)) }
                 if double { g.finish(look) }
             }
         },
         .Confirmed { node, key: _ } => {
-            if g.views[top].page == .Language {
+            if g.views[top].page == .Worlds { g.join(node, look) } else if g.views[top].page == .Language {
                 if g.views[top].list is .Some(list) { g.views[top].screen.select(list, .Some(node)) }
                 g.finish(look)
             }
         },
+        .Cycled { node, by } if g.views[top].page == .Create => g.cycle(node, by, look),
         _ => g.settings.answer(mut g.views[top].screen, e, look.words),
     }
 }
 
-fn Gui.report(mut g: Gui) {
+fn Gui.report(mut g: Gui, look: minecraft.canvas.Look) {
     let scaled = false
     for i in g.settings.changed {
         if i == minecraft.settings.GUI_SCALE { scaled = true }
         g.requests.push(.Setting { index: i })
     }
     g.settings.changed = []
-    if scaled { g.resize(g.pixels_w, g.pixels_h) }
+    if scaled { g.resize(g.pixels_w, g.pixels_h, look) }
 }
 
 fn Gui.answer(mut g: Gui, look: minecraft.canvas.Look) {
@@ -561,9 +679,10 @@ fn Gui.answer(mut g: Gui, look: minecraft.canvas.Look) {
         if events.is_empty() { break }
         for e in events { if !g.views.is_empty() { g.react(e, look) } }
     }
-    g.report()
+    g.report(look)
     if g.views.is_empty() { return }
     let top = g.views.len() - 1
+    if g.views[top].page == .Worlds { g.show_choice(look) }
     g.views[top].screen.guard()
 }
 
@@ -634,7 +753,7 @@ fn Gui.rescale(mut g: Gui, by: f64, look: minecraft.canvas.Look) {
     if next == 0 || next > most || next < 0 { return }
     g.settings.set(mut g.views[top].screen, minecraft.settings.GUI_SCALE, next.to_f64(), look.words)
     g.settings.restore_all(mut g.views[top].screen, minecraft.settings.GUI_SCALE, look.words)
-    g.report()
+    g.report(look)
     if g.views[top].list is .Some(list) { g.views[top].screen.scroll_to(list, 0.0) }
 }
 
@@ -644,8 +763,16 @@ pub fn Gui.key(mut g: Gui, k: minecraft.widget.Key, look: minecraft.canvas.Look)
     let top = g.views.len() - 1
     if g.views[top].picked is .Some(i) {
         g.bind(i, minecraft.keys.Button { mouse: false, code: if k.key == 41 { 0 } else { k.key } }, look)
-    } else if k.key == 41 {
+    } else if k.key == 41 && g.views[top].page.escapes() {
         g.views[top].screen.events.push(.Closed)
+    } else if k.key == 41 && g.views[top].page == .Confirm && g.views[top].ticks <= 0 {
+        g.views[top].screen.events.push(.Closed)
+    } else if g.views[top].page == .Create {
+        let bar = g.views[top].head
+        if !g.views[top].screen.key(bar, k, look) && !g.views[top].screen.key(minecraft.widget.ROOT, k, look) {
+            g.views[top].screen.navigate(k, look)
+            if k.key == 40 || k.key == 88 { g.create() }
+        }
     } else if !g.views[top].screen.key(minecraft.widget.ROOT, k, look) {
         g.views[top].screen.navigate(k, look)
     }
@@ -662,7 +789,10 @@ pub fn Gui.char(mut g: Gui, code: u32, look: minecraft.canvas.Look) {
 pub fn Gui.tick(mut g: Gui, look: minecraft.canvas.Look) {
     if g.views.is_empty() { return }
     let top = g.views.len() - 1
-    if g.views[top].page != .Video { return }
+    if g.views[top].page != .Video {
+        g.tick_page(look)
+        return
+    }
     let sharp = g.settings.values[minecraft.settings.FILTERING] == 2.0
     for n in mut g.views[top].screen.nodes { if n.setting == .Some(minecraft.settings.ANISOTROPY) { n.active = sharp } }
     let warned = false
@@ -676,20 +806,34 @@ pub fn Gui.tick(mut g: Gui, look: minecraft.canvas.Look) {
 }
 
 fn Gui.background(g: Gui, mut c: minecraft.canvas.Canvas) {
-    if !g.in_world { c.panorama() }
+    let page = g.views[g.views.len() - 1].page
+    if page == .Title { return }
+    if page == .Death || page == .Confirm && g.ask.grim {
+        c.gradient(0, 0, g.width, g.height, 0x6050_0000, 0xA080_3030)
+        return
+    }
+    if !g.in_world || page == .Loading || page == .Message { c.panorama() }
     if g.settings.values[minecraft.settings.MENU_BLUR] >= 1.0 { c.blur() }
     let part = minecraft.canvas.Cutout { w: g.width, h: g.height, whole_w: 32, whole_h: 32 }
+    if g.views[g.views.len() - 1].page == .Create {
+        c.blit("gui/tab_header_background", 0, 0, g.width, 24, minecraft.canvas.Cutout { w: g.width, h: 24, whole_w: 16, whole_h: 16 })
+        c.blit(if g.in_world { "gui/inworld_menu_background" } else { "gui/menu_background" }, 0, 24, g.width, g.height, part)
+        return
+    }
     c.blit(if g.in_world { "gui/inworld_menu_background" } else { "gui/menu_background" }, 0, 0, g.width, g.height, part)
 }
 
 pub fn Gui.draw(mut g: Gui, mouse_x: i32, mouse_y: i32, look: minecraft.canvas.Look) -> minecraft.canvas.Canvas {
     let c = minecraft.canvas.Canvas.new(g.width, g.height, mouse_x, mouse_y)
+    g.receive(look)
     if !g.ready() { return c }
     let top = g.views.len() - 1
     c.stratum()
     g.background(mut c)
     c.stratum()
+    g.before(mut c, look)
     g.views[top].screen.draw(mut c, look)
+    g.after(mut c, look)
     if g.views[top].page == .Keys {
         let changed = false
         for b in g.keys.binds { if b.now != b.first { changed = true } }

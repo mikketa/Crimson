@@ -206,8 +206,71 @@ fn Screen.draw_entry(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecr
             c.text(s.nodes[e].text, s.nodes[e].x + 2, y + 2 + (s.nodes[e].h - 4) / 2 - 4, 0xFFFF_FFFF)
             if s.nodes[e].held { c.fill(x - 86, y + 1, x - 83, y + s.nodes[e].h - 2, 0xFFFF_FF00) }
         },
+        .Loading => {
+            let y = s.nodes[e].y + 2 + (s.nodes[e].h - 4 - 9) / 2
+            let waiting = dots(s.now)
+            c.text(s.nodes[e].text, (s.width - look.fonts.width_of(s.nodes[e].text)) / 2, y, 0xFFFF_FFFF)
+            let marks = minecraft.text.Text.of(waiting)
+            c.text(marks, (s.width - look.fonts.width_of(marks)) / 2, y + 9, 0xFF80_8080)
+        },
+        .World => s.draw_world(mut c, look, e),
         _ => {},
     }
+}
+
+const RED: minecraft.text.Style = minecraft.text.Style { color: 0xFF5555 }
+
+fn Screen.draw_world(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, e: u64) {
+    let x = s.nodes[e].x + 2
+    let y = s.nodes[e].y + 2
+    let down: i32 = 1
+    for k in s.nodes[e].children.clone() {
+        s.nodes[k].x = x + 35
+        s.nodes[k].y = y + down
+        s.draw_node(mut c, look, k)
+        down = if down == 1 { 12 } else { 21 }
+    }
+    c.blit(s.nodes[e].lines[0].string(), x, y, 32, 32, minecraft.canvas.Cutout { w: 32, h: 32, whole_w: 32, whole_h: 32 })
+    let list = s.nodes[e].parent
+    if s.nodes[list].over != .Some(e) { return }
+    c.fill(x, y, x + 32, y + 32, 0xA090_9090)
+    let over = c.mouse_x >= x && c.mouse_x < x + 32 && c.mouse_y >= y && c.mouse_y < y + 32
+    let lit = if over { "_highlighted" } else { "" }
+    let marks: Vec<str> = []
+    let keys: Vec<str> = []
+    match s.nodes[e].value.to_i32() {
+        1 => {
+            marks.push("error")
+            keys.push("selectWorld.locked")
+        },
+        2 => {
+            marks.push("error")
+            keys.push("selectWorld.conversion.tooltip")
+        },
+        3 => {
+            marks.push("error")
+            keys.push("selectWorld.incompatible.tooltip")
+        },
+        4 => {
+            for m in ["marked_join", "error"] { marks.push(m.clone()) }
+            for k in ["selectWorld.tooltip.fromNewerVersion1", "selectWorld.tooltip.fromNewerVersion2"] { keys.push(k.clone()) }
+        },
+        5 => marks.push("marked_join"),
+        6 => { for m in ["error", "marked_join"] { marks.push(m.clone()) } },
+        _ => marks.push("join"),
+    }
+    for m in marks { c.sprite(look, "world_list/$m$lit", x, y, 32, 32) }
+    if !over { return }
+    if !keys.is_empty() {
+        let lines: Vec<Vec<minecraft.text.Letter>> = []
+        for k in keys {
+            let t = look.words.text(k).styled(RED)
+            if keys.len() == 1 { for l in look.fonts.split(t, 175) { lines.push(l.visual()) } } else { lines.push(t.visual()) }
+        }
+        c.tooltip(move lines, c.mouse_x, c.mouse_y)
+    }
+    let kind = s.nodes[e].value.to_i32()
+    if kind == 0 || kind == 4 || kind == 5 { s.point(mut c, list) }
 }
 
 fn Screen.hint(mut s: Screen, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, n: u64) {

@@ -1,0 +1,908 @@
+// The title, the pause menu, the list of worlds, the creation of a world, its loading, messages, questions and death, driven by screens.blood.
+// From TitleScreen, PauseScreen, SelectWorldScreen, WorldSelectionList, CreateWorldScreen, WorldCreationUiState, LevelLoadingScreen, ConfirmScreen, GenericMessageScreen and DeathScreen.
+// The title carries one line that the original does not have: our game is not an official product.
+// Editing and recreating a world, its game rules, its data packs and the settings of flat worlds lead nowhere yet, so their buttons stay inactive.
+namespace minecraft.screens
+
+const RED: minecraft.text.Style = minecraft.text.Style { color: 0xFF5555 }
+const GOLD: minecraft.text.Style = minecraft.text.Style { color: 0xFFAA00 }
+const PURE_RED: minecraft.text.Style = minecraft.text.Style { color: 0xFF0000 }
+const DIM: minecraft.text.Style = minecraft.text.Style { color: 0x808080 }
+const ITALIC: minecraft.text.Style = minecraft.text.Style { italic: .On }
+const SPLASH: minecraft.text.Style = minecraft.text.Style { color: 0xFFFF00 }
+const MODES: [str; 3] = ["survival", "hardcore", "creative"]
+const GAME_MODES: [str; 4] = ["survival", "creative", "adventure", "spectator"]
+const LEVELS: [str; 4] = ["peaceful", "easy", "normal", "hard"]
+pub const KINDS: [str; 5] = ["normal", "flat", "large_biomes", "amplified", "single_biome_surface"]
+const COLORS: [u32; 10] = [5526612, 10066329, 6250897, 8434258, 3159410, 2213376, 13421772, 16769184, 15884384, 16777215]
+const NOTICE: str = "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
+const NOTICE_FR: str = "CE N'EST PAS UN PRODUIT MINECRAFT OFFICIEL. IL N'EST NI APPROUVÉ PAR MOJANG OU MICROSOFT, NI ASSOCIÉ À EUX."
+const MODE: u32 = 40
+const DIFFICULTY: u32 = 41
+const COMMANDS: u32 = 42
+const KIND: u32 = 43
+const STRUCTURES: u32 = 44
+const BONUS: u32 = 45
+const NAME: u32 = 46
+const SEED: u32 = 47
+const TEXT_W: i32 = 231
+
+@derive(Copy, Eq)
+pub enum State { Ready, Locked, Convert, Foreign, Newer, Older, Broken }
+
+pub struct World {
+    id: str
+    name: str
+    played: Option<str> = .None
+    mode: u64 = 0
+    hardcore: bool = false
+    commands: bool = false
+    experimental: bool = false
+    version: str = ""
+    state: State = .Ready
+    icon: str = ""
+}
+
+pub struct Making {
+    name: Vec<u16> = []
+    folder: Vec<u16> = []
+    mode: u64 = 0
+    difficulty: u64 = 2
+    commands: Option<bool> = .None
+    kind: u64 = 0
+    seed: Vec<u16> = []
+    structures: bool = true
+    bonus: bool = false
+}
+
+pub struct Load { started: bool = false, progress: f32 = 0.0, smooth: f32 = 0.0, radius: Option<i32> = .None, cells: Vec<u8> = [], ready: bool = false }
+
+pub struct Death { hardcore: bool = false, cause: Option<minecraft.text.Text> = .None, score: i32 = 0 }
+
+pub struct Ask {
+    title: minecraft.text.Text = minecraft.text.Text { spans: [] }
+    message: minecraft.text.Text = minecraft.text.Text { spans: [] }
+    yes: str = "gui.yes"
+    no: str = "gui.no"
+    grim: bool = false
+    world: str = ""
+}
+
+fn put(mut s: minecraft.widget.Screen, n: u64, x: i32, y: i32) {
+    s.nodes[n].x = x
+    s.nodes[n].y = y
+    s.add(n)
+}
+
+fn Gui.icon(g: Gui, mut s: minecraft.widget.Screen, look: minecraft.canvas.Look, key: str, tip: str, id: u32, art: str) -> u64 {
+    s.make(minecraft.widget.Node {
+        kind: .Icon, id: id, w: 20, h: 20, text: look.words.text(key), tip: .Some(look.words.text(tip)), icon: art.clone(), icon_w: 15, icon_h: 15
+        locked: id == NOWHERE || !g.can(key)
+    })
+}
+
+fn View.center(mut v: View, ax: f32, ay: f32) {
+    let area = minecraft.font.Rect { x: 0, y: 0, w: v.screen.width, h: v.screen.height }
+    v.layout.arrange(mut v.screen, v.head)
+    v.layout.align(mut v.screen, v.head, area, ax, ay)
+}
+
+fn Gui.build_title(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let w = g.width
+    let y = g.height / 4 + 48
+    let main: [(str, u32); 3] = [("menu.singleplayer", OPEN_WORLDS), ("menu.multiplayer", NOWHERE), ("menu.online", NOWHERE)]
+    for (key, id) in main {
+        let n = g.button(mut v.screen, look, key, id, 200)
+        put(mut v.screen, n, w / 2 - 100, y)
+        y += 24
+    }
+    let friends = g.icon(mut v.screen, look, "gui.friends.open", "gui.friends.open.tooltip", NOWHERE, "friends/friends")
+    let language = g.icon(mut v.screen, look, "options.language", "options.language.tooltip", OPEN_LANGUAGE, "icon/language")
+    let access = g.icon(mut v.screen, look, "options.accessibility", "options.accessibility.tooltip", NOWHERE, "icon/accessibility")
+    let x = w / 2 - 34
+    for n in [friends, language, access] {
+        put(mut v.screen, n, x, y)
+        x += 24
+    }
+    y += 24
+    let options = g.button(mut v.screen, look, "menu.options", OPEN_OPTIONS, 98)
+    put(mut v.screen, options, w / 2 - 100, y)
+    let quit = v.screen.make(minecraft.widget.Node { kind: .Button, id: QUIT, w: 98, h: 20, text: look.words.text("menu.quit") })
+    put(mut v.screen, quit, w / 2 + 2, y)
+    let rights = look.words.text("title.credits")
+    let long = look.fonts.width_of(rights)
+    let credits = v.screen.make(minecraft.widget.Node { kind: .Plain, id: NOWHERE, w: long, h: 10, text: move rights, locked: true })
+    put(mut v.screen, credits, w - long - 2, g.height - 10)
+}
+
+fn Gui.build_pause(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let cell = minecraft.layout.Set { left: 4, top: 4, right: 4 }
+    v.head = v.layout.grid()
+    let nodes: Vec<u64> = []
+    let back = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 204, h: 20, text: look.words.text("menu.returnToGame") })
+    v.layout.flow(v.head, v.layout.leaf(back), 2, minecraft.layout.Set { left: 4, top: 50, right: 4 }, 2)
+    nodes.push(back)
+    for key in ["gui.advancements", "gui.stats"] {
+        let n = g.button(mut v.screen, look, key, NOWHERE, 98)
+        v.layout.flow(v.head, v.layout.leaf(n), 2, cell)
+        nodes.push(n)
+    }
+    let row = v.layout.grid(4, 0)
+    let icons: [(str, str, str); 4] = [
+        ("menu.reportBugs", "menu.reportBugs", "pause_menu/bug"), ("menu.sendFeedback", "menu.sendFeedback", "pause_menu/social_interactions")
+        ("gui.friends.open", "gui.friends.open.tooltip", "friends/friends"), ("menu.playerReporting", "menu.playerReporting", "pause_menu/player_reporting")
+    ]
+    for (key, tip, art) in icons {
+        let n = g.icon(mut v.screen, look, key, tip, NOWHERE, art)
+        v.layout.beside(row, v.layout.leaf(n))
+        nodes.push(n)
+    }
+    v.layout.flow(v.head, row, 2, minecraft.layout.Set { left: 4, top: 4, right: 4, ax: 0.5 }, 2)
+    let options = g.button(mut v.screen, look, "menu.options", OPEN_OPTIONS, 98)
+    let world = g.button(mut v.screen, look, "options.worldOptions.button", NOWHERE, 98)
+    let leave = v.screen.make(minecraft.widget.Node { kind: .Button, id: LEAVE, w: 204, h: 20, text: look.words.text("menu.returnToMenu") })
+    v.layout.flow(v.head, v.layout.leaf(options), 2, cell)
+    v.layout.flow(v.head, v.layout.leaf(world), 2, cell)
+    v.layout.flow(v.head, v.layout.leaf(leave), 2, cell, 2)
+    for n in [options, world, leave] { nodes.push(n) }
+    for n in nodes { v.screen.add(n) }
+    let title = label(mut v.screen, look, look.words.text("menu.game"))
+    put(mut v.screen, title, g.width / 2 - v.screen.nodes[title].w / 2, 40)
+}
+
+fn Gui.build_worlds(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let middle = minecraft.layout.Set { ax: 0.5 }
+    let head = v.layout.grid(0, 4)
+    v.layout.put(v.frame.header, head, 0, 0, minecraft.layout.MIDDLE)
+    let title = label(mut v.screen, look, look.words.text("selectWorld.title"))
+    v.layout.below(head, v.layout.leaf(title), middle)
+    v.screen.add(title)
+    let edit = minecraft.edit.Edit { since: g.now, hint: .Some(look.words.text("gui.selectWorld.search").styled(SEARCH)) }
+    v.search = v.screen.make(minecraft.widget.Node { kind: .Edit, w: 200, h: 20, edit: move edit })
+    v.layout.below(head, v.layout.leaf(v.search), middle)
+    v.screen.add(v.search)
+    let list = add_list(mut v.screen, v.frame, 270, 36, true)
+    v.list = .Some(list)
+    v.layout.put(v.frame.contents, v.layout.leaf(list), 0, 0, minecraft.layout.MIDDLE)
+    v.screen.add(list)
+    let _ = v.screen.enter(list, minecraft.widget.Node { kind: .Item, look: .Loading, text: look.words.text("selectWorld.loading_list") }, 36)
+    let foot = v.layout.grid(8, 4)
+    v.layout.put(v.frame.footer, foot, 0, 0, minecraft.layout.MIDDLE)
+    let play = v.screen.make(minecraft.widget.Node { kind: .Button, id: PLAY, w: 150, h: 20, text: look.words.text("selectWorld.select"), active: false })
+    let create = g.button(mut v.screen, look, "selectWorld.create", OPEN_CREATE, 150)
+    let edit = g.button(mut v.screen, look, "selectWorld.edit", NOWHERE, 71)
+    let delete = v.screen.make(minecraft.widget.Node { kind: .Button, id: DELETE, w: 71, h: 20, text: look.words.text("selectWorld.delete"), active: false })
+    let again = g.button(mut v.screen, look, "selectWorld.recreate", NOWHERE, 71)
+    let back = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 71, h: 20, text: look.words.text("gui.back") })
+    v.buttons = [play, create, edit, delete, again, back]
+    v.screen.nodes[list].tied = [play, delete]
+    for i in 0..6u64 {
+        v.layout.flow(foot, v.layout.leaf(v.buttons[i]), 4, middle, if i < 2 { 2 } else { 1 })
+        v.screen.add(v.buttons[i])
+    }
+}
+
+fn World.version_name(w: World, look: minecraft.canvas.Look) -> minecraft.text.Text { if w.version.is_empty() { look.words.text("selectWorld.versionUnknown") } else { minecraft.text.Text.of(w.version) } }
+
+fn World.info(w: World, look: minecraft.canvas.Look) -> minecraft.text.Text {
+    match w.state {
+        .Locked => { return look.words.text("selectWorld.locked").styled(RED) },
+        .Convert => { return look.words.text("selectWorld.conversion").styled(RED) },
+        .Foreign => { return look.words.with_text("selectWorld.incompatible.info", w.version_name(look)).styled(RED) },
+        .Broken => { return look.words.text("recover_world.warning").styled(PURE_RED) },
+        _ => {},
+    }
+    let t = if w.hardcore { look.words.text("gameMode.hardcore").styled(PURE_RED) } else { look.words.text("gameMode.${GAME_MODES[w.mode]}") }
+    if w.commands {
+        t.add(minecraft.text.Text.of(", "))
+        t.add(look.words.text("selectWorld.commands"))
+    }
+    if w.experimental {
+        t.add(minecraft.text.Text.of(", "))
+        t.add(look.words.text("selectWorld.experimental").styled(minecraft.text.YELLOW))
+    }
+    t.add(minecraft.text.Text.of(", "))
+    t.add(look.words.text("selectWorld.version"))
+    t.add(minecraft.text.Text.of(" "))
+    let version = w.version_name(look)
+    t.add(if w.state == .Newer { version.styled(RED) } else if w.state == .Older { version.styled(ITALIC) } else { version })
+    t
+}
+
+fn state_code(s: State) -> f64 {
+    match s {
+        .Ready => 0.0,
+        .Locked => 1.0,
+        .Convert => 2.0,
+        .Foreign => 3.0,
+        .Newer => 4.0,
+        .Older => 5.0,
+        .Broken => 6.0,
+    }
+}
+
+fn World.opens(w: World) -> bool { w.state != .Locked && w.state != .Convert && w.state != .Foreign }
+
+fn World.called(w: World) -> str { if w.name.is_empty() { w.id.clone() } else { w.name.clone() } }
+
+fn View.fill(mut v: View, worlds: [World], look: minecraft.canvas.Look) {
+    let .Some(list) = v.list else { return }
+    let chosen: Option<str> = .None
+    if v.screen.nodes[list].selected is .Some(e) { if v.screen.nodes[e].look == .World { chosen = .Some(v.screen.nodes[e].icon.clone()) } }
+    v.screen.nodes[list].children = []
+    v.screen.nodes[list].selected = .None
+    let again: Option<u64> = .None
+    for i in 0..worlds.len() {
+        let w: view World = worlds[i]
+        if !finds(w.called(), v.wanted) && !finds(w.id, v.wanted) { continue }
+        let e = v.screen.enter(list, minecraft.widget.Node { kind: .Item, look: .World, id: i.to_u32(), value: state_code(w.state), icon: w.id.clone() }, 36)
+        if w.icon.is_empty() { v.screen.nodes[e].lines = [minecraft.text.Text.of("misc/unknown_server")] } else { v.screen.nodes[e].lines = [minecraft.text.Text.of(w.icon)] }
+        let second = if w.played is .Some(when) { "${w.id} ($when)" } else { w.id.clone() }
+        let texts = [minecraft.text.Text.of(w.called()), minecraft.text.Text.of(second, DIM), w.info(look).styled(DIM)]
+        let labels: Vec<u64> = []
+        for t in texts {
+            let long = look.fonts.width_of(t) > TEXT_W
+            let n = v.screen.make(minecraft.widget.Node { kind: .Label, active: false, limit: TEXT_W, tip: if long { .Some(t.clone()) } else { .None }, text: t.clone() })
+            v.screen.measure(n, look)
+            labels.push(n)
+        }
+        v.screen.nodes[e].children = move labels
+        if chosen is .Some(id) { if id == w.id { again = .Some(e) } }
+    }
+    v.screen.select(list, again)
+    v.screen.scroll_to(list, v.screen.nodes[list].scroll)
+}
+
+pub fn Gui.set_worlds(mut g: Gui, move worlds: Vec<World>, move folders: Vec<str>) {
+    g.found = .Some(move worlds)
+    g.folders = move folders
+}
+
+fn Gui.reload(mut g: Gui) {
+    g.found = .None
+    g.requests.push(.List)
+}
+
+fn Gui.receive(mut g: Gui, look: minecraft.canvas.Look) {
+    if g.views.is_empty() { return }
+    let top = g.views.len() - 1
+    if g.views[top].page != .Worlds { return }
+    let found: Option<Vec<World>> = .None
+    std.mem.swap(mut found, mut g.found)
+    let .Some(worlds) = found else { return }
+    g.worlds = move worlds
+    if g.worlds.is_empty() {
+        g.begin(look)
+        g.alone()
+        return
+    }
+    g.views[top].listed = true
+    g.views[top].screen.now = g.now
+    g.views[top].screen.input = g.input
+    g.views[top].fill(g.worlds, look)
+    g.show_choice(look)
+    g.views[top].screen.guard()
+}
+
+fn Gui.filter_worlds(mut g: Gui, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let wanted = g.views[top].screen.nodes[g.views[top].search].edit.value.clone()
+    let changed = wanted != g.views[top].wanted
+    g.views[top].wanted = move wanted
+    if changed && g.views[top].listed { g.views[top].fill(g.worlds, look) }
+}
+
+fn Gui.chosen(g: Gui) -> Option<u64> {
+    let v: view View = g.views[g.views.len() - 1]
+    let .Some(list) = v.list else { return .None }
+    let .Some(e) = v.screen.nodes[list].selected else { return .None }
+    if v.screen.nodes[e].look == .World { .Some(v.screen.nodes[e].id.to_u64()) } else { .None }
+}
+
+fn Gui.show_choice(mut g: Gui, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let play = g.views[top].buttons[0]
+    let edit = g.views[top].buttons[2]
+    let delete = g.views[top].buttons[3]
+    let again = g.views[top].buttons[4]
+    let .Some(i) = g.chosen() else {
+        g.views[top].screen.nodes[play].text = look.words.text("selectWorld.select")
+        g.views[top].screen.nodes[play].active = false
+        g.views[top].screen.nodes[delete].active = false
+        return
+    }
+    let state = g.worlds[i].state
+    g.views[top].screen.nodes[play].text = look.words.text(if state == .Older { "selectWorld.upgrade_and_play" } else if state == .Broken { "recover_world.button" } else { "selectWorld.select" })
+    g.views[top].screen.nodes[play].active = g.worlds[i].opens()
+    g.views[top].screen.nodes[delete].active = true
+    let tips: [(u64, str); 3] = [(edit, "edit"), (play, "play"), (again, "recreate")]
+    for (n, key) in tips { g.views[top].screen.nodes[n].tip = if state == .Older { .Some(look.words.text("selectWorld.requiresFileFixingTooltip.$key")) } else { .None } }
+}
+
+fn Gui.join(mut g: Gui, node: u64, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    if g.views[top].screen.nodes[node].look != .World { return }
+    let state = g.views[top].screen.nodes[node].value
+    if state >= 1.0 && state <= 3.0 { return }
+    g.requests.push(.Click)
+    g.requests.push(.Play { world: g.views[top].screen.nodes[node].icon.clone() })
+}
+
+fn Gui.build_confirm(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let middle = minecraft.layout.Set { ax: 0.5 }
+    v.head = v.layout.grid(0, 8)
+    let title = label(mut v.screen, look, g.ask.title.clone())
+    let message = v.screen.make(minecraft.widget.Node { kind: .Lines, active: false, text: g.ask.message.clone(), limit: g.width - 50, rows: 15, centered: true })
+    v.screen.measure(message, look)
+    let row = v.layout.grid(4, 0)
+    let yes = v.screen.make(minecraft.widget.Node { kind: .Button, id: YES, w: 150, h: 20, text: look.words.text(g.ask.yes) })
+    let no = v.screen.make(minecraft.widget.Node { kind: .Button, id: NO, w: 150, h: 20, text: look.words.text(g.ask.no) })
+    v.layout.below(v.head, v.layout.leaf(title), middle)
+    v.layout.below(v.head, v.layout.leaf(message), middle)
+    v.layout.below(v.head, row, middle)
+    for n in [yes, no] { v.layout.beside(row, v.layout.leaf(n), minecraft.layout.Set { top: 16 }) }
+    for n in [title, message, yes, no] { v.screen.add(n) }
+    v.buttons = [yes, no]
+}
+
+fn Gui.decide(mut g: Gui, yes: bool, look: minecraft.canvas.Look) {
+    if g.ask.grim {
+        if yes { g.go(look) } else {
+            g.requests.push(.Respawn)
+            g.play(look)
+        }
+        return
+    }
+    if yes { g.requests.push(.Delete { world: g.ask.world.clone() }) }
+    g.reload()
+    g.close(look)
+}
+
+fn Gui.build_message(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let n = v.screen.make(minecraft.widget.Node {
+        kind: .Lines, text: g.message.clone(), pad: 12, limit: look.fonts.width_of(g.message) + 24, centered: true, border: true, fill: .Always
+    })
+    v.screen.measure(n, look)
+    v.screen.add(n)
+    v.buttons = [n]
+}
+
+fn Gui.build_death(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let again = v.screen.make(minecraft.widget.Node {
+        kind: .Button, id: RESPAWN, w: 200, h: 20, text: look.words.text(if g.death.hardcore { "deathScreen.spectate" } else { "deathScreen.respawn" }), active: false
+    })
+    let title = v.screen.make(minecraft.widget.Node { kind: .Button, id: TO_TITLE, w: 200, h: 20, text: look.words.text("deathScreen.titleScreen"), active: false })
+    put(mut v.screen, again, g.width / 2 - 100, g.height / 4 + 72)
+    put(mut v.screen, title, g.width / 2 - 100, g.height / 4 + 96)
+    v.buttons = [again, title]
+}
+
+pub fn Gui.start(mut g: Gui, look: minecraft.canvas.Look) {
+    g.open(.Title, look)
+    let top = g.views.len() - 1
+    g.views[top].fading = true
+}
+
+pub fn Gui.die(mut g: Gui, move death: Death, look: minecraft.canvas.Look) {
+    g.death = move death
+    g.only(.Death, look)
+}
+
+pub fn Gui.tell(mut g: Gui, move message: minecraft.text.Text, look: minecraft.canvas.Look) {
+    g.message = move message
+    g.only(.Message, look)
+}
+
+pub fn Gui.loading(mut g: Gui, look: minecraft.canvas.Look) {
+    g.load = Load {}
+    g.only(.Loading, look)
+}
+
+pub fn Gui.play(mut g: Gui, look: minecraft.canvas.Look) {
+    g.leave(look)
+    g.views = []
+}
+
+pub fn Gui.left(mut g: Gui, look: minecraft.canvas.Look) {
+    g.in_world = false
+    g.only(.Title, look)
+}
+
+fn Gui.only(mut g: Gui, page: Page, look: minecraft.canvas.Look) {
+    g.open(page, look)
+    g.alone()
+}
+
+fn Gui.alone(mut g: Gui) {
+    let top = g.views.len() - 1
+    let last = g.make(.Loading)
+    std.mem.swap(mut last, mut g.views[top])
+    g.views = []
+    g.views.push(move last)
+}
+
+fn Gui.go(mut g: Gui, look: minecraft.canvas.Look) {
+    g.requests.push(.Leave)
+    g.tell(look.words.text("menu.savingLevel"), look)
+}
+
+fn Gui.press_page(mut g: Gui, node: u64, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    match g.views[top].screen.nodes[node].id {
+        OPEN_WORLDS => g.open(.Worlds, look),
+        OPEN_OPTIONS => g.open(.Options, look),
+        QUIT => g.requests.push(.Quit),
+        LEAVE => g.go(look),
+        PLAY => { if g.chosen() is .Some(i) { g.requests.push(.Play { world: g.worlds[i].id.clone() }) } },
+        OPEN_CREATE => g.begin(look),
+        CREATE => g.create(),
+        DELETE => {
+            if g.chosen() is .Some(i) {
+                g.ask = Ask {
+                    title: look.words.text("selectWorld.deleteQuestion"), message: look.words.with("selectWorld.deleteWarning", g.worlds[i].called())
+                    yes: "selectWorld.deleteButton", no: "gui.cancel", world: g.worlds[i].id.clone()
+                }
+                g.open(.Confirm, look)
+            }
+        },
+        YES => g.decide(true, look),
+        NO => g.decide(false, look),
+        RESPAWN => {
+            g.views[top].screen.nodes[node].active = false
+            g.requests.push(.Respawn)
+        },
+        TO_TITLE => {
+            if g.death.hardcore { g.go(look) } else {
+                g.ask = Ask { title: look.words.text("deathScreen.quit.confirm"), yes: "deathScreen.titleScreen", no: "deathScreen.respawn", grim: true }
+                g.open(.Confirm, look)
+                let last = g.views.len() - 1
+                g.views[last].ticks = 20
+                for n in g.views[last].buttons.clone() { g.views[last].screen.nodes[n].active = false }
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Gui.tick_page(mut g: Gui, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    match g.views[top].page {
+        .Confirm => {
+            g.views[top].ticks -= 1
+            if g.views[top].ticks == 0 { for n in g.views[top].buttons.clone() { g.views[top].screen.nodes[n].active = true } }
+        },
+        .Death => {
+            g.views[top].ticks += 1
+            if g.views[top].ticks == 20 { for n in g.views[top].buttons.clone() { g.views[top].screen.nodes[n].active = true } }
+        },
+        .Loading => {
+            g.load.smooth = g.load.smooth + (g.load.progress - g.load.smooth) * 0.2
+            if g.load.ready {
+                g.in_world = true
+                g.play(look)
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Gui.before(mut g: Gui, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    if g.views[top].page != .Title { return }
+    if g.views[top].fading {
+        let since = g.views[top].since ?? g.now
+        g.views[top].since = .Some(since)
+        let fade = (g.now - since).to_f32() / 2000.0
+        let alpha: f32 = 1.0
+        if fade > 1.0 { g.views[top].fading = false } else { alpha = seen(fade) }
+        for n in mut g.views[top].screen.nodes { n.alpha = alpha }
+    }
+    c.panorama()
+}
+
+fn seen(fade: f32) -> f32 {
+    let at = (std.num.max(fade, 0.0f32) - 0.5) / (1.0 - 0.5)
+    if at < 0.0 { 0.0 } else if at > 1.0 { 1.0 } else { at }
+}
+
+fn Gui.after(g: Gui, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look) {
+    let v: view View = g.views[g.views.len() - 1]
+    match v.page {
+        .Title => {
+            let alpha = v.screen.nodes[v.screen.nodes.len() - 1].alpha
+            g.draw_title(mut c, look, alpha)
+        },
+        .Create => c.blit("gui/footer_separator", 0, g.height - 35, g.width, 2, minecraft.canvas.Cutout { w: g.width, h: 2, whole_w: 32, whole_h: 2 }),
+        .Death => {
+            let middle = g.width / 2
+            c.push()
+            c.pose = c.pose.scaled(2.0, 2.0)
+            c.centered(look, look.words.text(if g.death.hardcore { "deathScreen.title.hardcore" } else { "deathScreen.title" }), middle / 2, 30, 0xFFFF_FFFF)
+            c.pop()
+            if g.death.cause is .Some(cause) { c.centered(look, cause, middle, 85, 0xFFFF_FFFF) }
+            let score = minecraft.text.Text.of("${g.death.score}", minecraft.text.YELLOW)
+            c.centered(look, look.words.with_text("deathScreen.score.value", move score), middle, 100, 0xFFFF_FFFF)
+        },
+        .Loading => g.draw_loading(mut c, look),
+        _ => {},
+    }
+}
+
+fn Gui.draw_title(g: Gui, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look, alpha: f32) {
+    let white = minecraft.canvas.white(alpha)
+    let w = g.width
+    c.blit("gui/title/minecraft", w / 2 - 128, 30, 256, 44, minecraft.canvas.Cutout { w: 256, h: 44, whole_w: 256, whole_h: 64 }, white)
+    c.blit("gui/title/edition", w / 2 - 64, 67, 128, 14, minecraft.canvas.Cutout { w: 128, h: 14, whole_w: 128, whole_h: 16 }, white)
+    if g.splash is .Some(splash) {
+        let long = look.fonts.width_of(splash)
+        let phase = 1.8f32 - (minecraft.mth.sin(((g.now % 1000).to_f32() / 1000.0 * 6.2831855).to_f64()) * 0.1).abs()
+        let size = phase * 100.0 / (long + 32).to_f32()
+        c.push()
+        c.pose = c.pose.moved(w.to_f32() / 2.0 + 123.0, 69.0).turned(-0.34906584).scaled(size, size)
+        c.text(splash, -long / 2, -8, white)
+        c.pop()
+    }
+    c.text(minecraft.text.Text.of("Minecraft 26.3"), 2, g.height - 10, white)
+    if !g.notice { return }
+    let y: i32 = 3
+    let notice = minecraft.text.Text.of(if look.words.code.starts_with("fr_") { NOTICE_FR } else { NOTICE })
+    for l in look.fonts.split(notice, w - 8) {
+        c.centered(look, l, w / 2, y, 0xFFFF_FFFF)
+        y += 9
+    }
+}
+
+fn Gui.draw_loading(g: Gui, mut c: minecraft.canvas.Canvas, look: minecraft.canvas.Look) {
+    let x = g.width / 2
+    let y = g.height / 2
+    let top = y - 50
+    if g.load.radius is .Some(radius) {
+        let wide = radius * 2 + 1
+        let left = x - wide * 2 / 2
+        let first = y - wide * 2 / 2
+        for i in 0..wide {
+            for k in 0..wide {
+                let cell = g.load.cells[(i * wide + k).to_u64()].to_u64()
+                let color: u32 = if cell < COLORS.len() { COLORS[cell] } else { 0 }
+                c.fill(left + i * 2, first + k * 2, left + i * 2 + 2, first + k * 2 + 2, 0xFF00_0000 | color)
+            }
+        }
+        top = y - radius * 2 - 27
+    }
+    c.centered(look, look.words.text("multiplayer.downloadingTerrain"), x, top, 0xFFFF_FFFF)
+    if g.load.started {
+        c.fill(x - 100, top + 12, x + 100, top + 14, 0xFF00_0000)
+        c.fill(x - 100, top + 12, x - 100 + minecraft.mth.round(g.load.smooth * 200.0), top + 14, 0xFF00_FF00)
+    }
+}
+
+fn Making.hard(m: Making) -> bool { m.mode == 1 }
+
+pub fn Making.level(m: Making) -> u64 { if m.hard() { 3 } else { m.difficulty } }
+
+pub fn Making.allows(m: Making) -> bool { if m.hard() { false } else { m.commands ?? (m.mode == 2) } }
+
+pub fn Making.gifted(m: Making) -> bool { !m.hard() && m.bonus }
+
+fn cycle_node(id: u32, w: i32) -> minecraft.widget.Node { minecraft.widget.Node { kind: .Cycle, id: id, w: w, h: 20 } }
+
+pub fn Gui.begin(mut g: Gui, look: minecraft.canvas.Look) {
+    g.making = Making { name: minecraft.text.units(look.words.word("selectWorld.newWorld")) }
+    g.name_folder(look)
+    g.open(.Create, look)
+}
+
+fn Gui.name_folder(mut g: Gui, look: minecraft.canvas.Look) {
+    g.making.folder = folder(g.making.name, minecraft.text.units(look.words.word("selectWorld.newWorld")), g.folders)
+}
+
+fn labelled(mut v: View, look: minecraft.canvas.Look, key: str, node: u64) -> (u64, u64) {
+    let box = v.layout.grid(0, 4)
+    let n = label(mut v.screen, look, look.words.text(key))
+    v.layout.below(box, v.layout.leaf(n))
+    v.layout.below(box, v.layout.leaf(node))
+    (box, n)
+}
+
+fn Gui.build_create(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    v.head = v.screen.make(minecraft.widget.Node { kind: .Bar, h: 24 })
+    let tabs: Vec<u64> = []
+    for key in ["createWorld.tab.game.title", "createWorld.tab.world.title", "createWorld.tab.more.title"] {
+        tabs.push(v.screen.make(minecraft.widget.Node { kind: .Tab, id: tabs.len().to_u32(), h: 24, parent: v.head, text: look.words.text(key) }))
+    }
+    v.screen.nodes[v.head].children = tabs.clone()
+    v.screen.nodes[v.head].selected = .Some(tabs[0])
+    v.screen.add(v.head)
+    let row = v.layout.grid(8, 0)
+    v.layout.put(v.frame.footer, row, 0, 0, minecraft.layout.MIDDLE)
+    let create = g.button(mut v.screen, look, "selectWorld.create", CREATE, 150)
+    let cancel = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 150, h: 20, text: look.words.text("gui.cancel") })
+    for n in [create, cancel] {
+        v.screen.nodes[n].order = 1
+        v.layout.beside(row, v.layout.leaf(n))
+        v.screen.add(n)
+    }
+    g.build_game(mut v, look)
+    g.build_world(mut v, look)
+    let grid = v.layout.grid(0, 8)
+    let more: Vec<u64> = []
+    for key in ["selectWorld.gameRules", "selectWorld.experiments", "selectWorld.dataPacks"] {
+        let n = g.button(mut v.screen, look, key, NOWHERE, 210)
+        v.layout.below(grid, v.layout.leaf(n))
+        more.push(n)
+    }
+    v.grids.push(grid)
+    v.tabs.push(move more)
+    v.show_making(g.making, look)
+    v.screen.focus([minecraft.widget.ROOT, v.search], look)
+    for n in v.tabs[0].clone() { v.screen.add(n) }
+}
+
+fn Gui.build_game(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let grid = v.layout.grid(0, 8)
+    let edit = minecraft.edit.Edit { since: g.now }
+    v.search = v.screen.make(minecraft.widget.Node { kind: .Edit, id: NAME, w: 208, h: 20, edit: move edit })
+    v.screen.nodes[v.search].edit.set(look.fonts, 200, g.making.name)
+    v.screen.nodes[v.search].edit.changed = false
+    let (box, name) = labelled(mut v, look, "selectWorld.enterName", v.search)
+    v.layout.below(grid, box, minecraft.layout.Set { ax: 0.5 })
+    let nodes: Vec<u64> = [name, v.search]
+    for id in [MODE, DIFFICULTY, COMMANDS] {
+        let n = v.screen.make(cycle_node(id, 210))
+        v.layout.below(grid, v.layout.leaf(n))
+        nodes.push(n)
+    }
+    v.grids.push(grid)
+    v.tabs.push(move nodes)
+}
+
+fn Gui.build_world(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let grid = v.layout.grid(10, 8)
+    let kind = v.screen.make(cycle_node(KIND, 150))
+    let custom = g.button(mut v.screen, look, "selectWorld.customizeType", NOWHERE, 150)
+    v.layout.flow(grid, v.layout.leaf(kind), 2)
+    v.layout.flow(grid, v.layout.leaf(custom), 2)
+    let edit = minecraft.edit.Edit { since: g.now, hint: .Some(look.words.text("selectWorld.seedInfo").styled(minecraft.text.Style { color: 0x555555 })) }
+    let seed = v.screen.make(minecraft.widget.Node { kind: .Edit, id: SEED, w: 308, h: 20, edit: move edit })
+    let (box, name) = labelled(mut v, look, "selectWorld.enterSeed", seed)
+    v.layout.flow(grid, box, 2, minecraft.layout.START, 2)
+    let switches = v.layout.grid(0, 4)
+    v.layout.put(switches, v.layout.space(266, 0), 0, 0)
+    v.layout.put(switches, v.layout.space(44, 0), 0, 1)
+    let nodes: Vec<u64> = [kind, custom, name, seed]
+    let rows: [(str, u32); 2] = [("selectWorld.mapFeatures", STRUCTURES), ("selectWorld.bonusItems", BONUS)]
+    let at: u64 = 1
+    for (key, id) in rows {
+        let l = label(mut v.screen, look, look.words.text(key))
+        let n = v.screen.make(cycle_node(id, 44))
+        v.layout.put(switches, v.layout.leaf(l), at, 0, minecraft.layout.Set { ay: 0.5 })
+        v.layout.put(switches, v.layout.leaf(n), at, 1, minecraft.layout.Set { ax: 1.0 })
+        nodes.push(l)
+        nodes.push(n)
+        at += 1
+    }
+    v.layout.flow(grid, switches, 2, minecraft.layout.START, 2)
+    v.grids.push(grid)
+    v.tabs.push(move nodes)
+}
+
+fn named(look: minecraft.canvas.Look, key: str, move value: minecraft.text.Text) -> minecraft.text.Text { look.words.pair("options.generic_value", look.words.text(key), move value) }
+
+fn on_off(look: minecraft.canvas.Look, on: bool) -> minecraft.text.Text { look.words.text(if on { "options.on" } else { "options.off" }) }
+
+fn View.show_making(mut v: View, m: Making, look: minecraft.canvas.Look) {
+    for n in mut v.screen.nodes {
+        match n.id {
+            NAME => { n.tip = .Some(look.words.with_text("selectWorld.targetFolder", minecraft.text.Text.of_units(m.folder, ITALIC))) },
+            MODE => {
+                n.text = named(look, "selectWorld.gameMode", look.words.text("selectWorld.gameMode.${MODES[m.mode]}"))
+                n.tip = .Some(look.words.text("selectWorld.gameMode.${MODES[m.mode]}.info"))
+            },
+            DIFFICULTY => {
+                n.text = named(look, "options.difficulty", look.words.text("options.difficulty.${LEVELS[m.level()]}"))
+                n.tip = .Some(look.words.text("options.difficulty.${LEVELS[m.level()]}.info"))
+                n.active = !m.hard()
+            },
+            COMMANDS => {
+                n.text = named(look, "selectWorld.allowCommands", on_off(look, m.allows()))
+                n.tip = .Some(look.words.text("selectWorld.allowCommands.info"))
+                n.active = !m.hard()
+            },
+            KIND => {
+                n.text = named(look, "selectWorld.mapType", look.words.text("generator.minecraft.${KINDS[m.kind]}"))
+                n.tip = if KINDS[m.kind] == "amplified" { .Some(look.words.text("generator.minecraft.amplified.info")) } else { .None }
+            },
+            STRUCTURES => {
+                n.text = on_off(look, m.structures)
+                n.tip = .Some(look.words.text("selectWorld.mapFeatures.info"))
+            },
+            BONUS => {
+                n.text = on_off(look, m.gifted())
+                n.active = !m.hard()
+            },
+            _ => {},
+        }
+    }
+}
+
+fn turned(at: u64, by: i32, count: i32) -> u64 { minecraft.mth.floor_mod(at.to_i32() + by, count).to_u64() }
+
+fn Gui.cycle(mut g: Gui, node: u64, by: i32, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let id = g.views[top].screen.nodes[node].id
+    match id {
+        MODE => { g.making.mode = turned(g.making.mode, by, 3) },
+        DIFFICULTY => { g.making.difficulty = turned(g.making.level(), by, 4) },
+        COMMANDS => { g.making.commands = .Some(!g.making.allows()) },
+        KIND => { g.making.kind = turned(g.making.kind, by, 5) },
+        STRUCTURES => { g.making.structures = !g.making.structures },
+        BONUS => { g.making.bonus = !g.making.gifted() },
+        _ => {},
+    }
+    g.views[top].show_making(g.making, look)
+}
+
+fn Gui.typed(mut g: Gui, node: u64, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let value = g.views[top].screen.nodes[node].edit.value.clone()
+    if g.views[top].screen.nodes[node].id == SEED {
+        g.making.seed = move value
+        return
+    }
+    g.making.name = move value
+    g.name_folder(look)
+    g.views[top].show_making(g.making, look)
+}
+
+fn Gui.create(mut g: Gui) { if g.can("selectWorld.create") { g.requests.push(.Create { making: g.making.clone() }) } }
+
+fn even(v: i32) -> i32 { -minecraft.mth.floor_div(-v, 2) * 2 }
+
+fn View.arrange_tabs(mut v: View) {
+    let w = v.screen.width
+    let wide = std.num.min(400, w) - 28
+    let each = even(wide / 3)
+    let x = even((w - wide) / 2)
+    v.screen.nodes[v.head].w = w
+    for t in v.screen.nodes[v.head].children.clone() {
+        v.screen.nodes[t].x = x
+        v.screen.nodes[t].w = each
+        x += each
+    }
+    let area = minecraft.font.Rect { x: 0, y: 24, w: w, h: v.screen.height - 57 }
+    let grid = v.grids[v.tab]
+    v.layout.arrange(mut v.screen, grid)
+    v.layout.align(mut v.screen, grid, area, 0.5, 0.16666667)
+}
+
+fn View.show_tab(mut v: View, tab: u64, look: minecraft.canvas.Look) {
+    if tab == v.tab { return }
+    for n in v.tabs[v.tab].clone() { v.screen.remove(n, look) }
+    v.tab = tab
+    for n in v.tabs[tab].clone() { v.screen.add(n) }
+    v.arrange_tabs()
+}
+
+fn trimmed(u: [u16]) -> Vec<u16> {
+    let from: u64 = 0
+    let to = u.len()
+    while from < to && u[from] <= 32 { from += 1 }
+    while to > from && u[to - 1] <= 32 { to -= 1 }
+    u[from..to].to_vec()
+}
+
+fn reserved(u: [u16]) -> bool {
+    let name = minecraft.text.Text.of_units(lower(u)).string()
+    for w in ["com", "clock$$", "con", "prn", "aux", "nul"] { if name == w { return true } }
+    name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.byte(3) >= '1' && name.byte(3) <= '9'
+}
+
+fn counted(u: [u16]) -> Option<(u64, Option<i32>)> {
+    if u.is_empty() || u[u.len() - 1] != 41 { return .None }
+    let at = u.len() - 1
+    let count: i64 = 0
+    let place: i64 = 1
+    let digits: u64 = 0
+    while at > 0 && u[at - 1] >= 48 && u[at - 1] <= 57 {
+        if digits < 12 { count += (u[at - 1] - 48).to_i64() * place }
+        place = std.num.min(place * 10, 100000000000)
+        digits += 1
+        at -= 1
+    }
+    if at < 2 || u[at - 1] != 40 || u[at - 2] != 32 { return .None }
+    .Some((at - 2, if digits == 0 || count > 2147483647 { .None } else { .Some(count.to_i32()) }))
+}
+
+pub fn folder(name: [u16], fallback: [u16], taken: [str]) -> Vec<u16> {
+    let wanted = trimmed(name)
+    if wanted.is_empty() { wanted = fallback.to_vec() }
+    if free(wanted, taken) is .Some(found) { return found }
+    free(minecraft.text.units("World"), taken) ?? minecraft.text.units("World")
+}
+
+fn free(name: [u16], taken: [str]) -> Option<Vec<u16>> {
+    let base: Vec<u16> = []
+    for u in name {
+        let bad = false
+        for b in [47i32, 10, 13, 9, 0, 12, 96, 63, 42, 92, 60, 62, 124, 34, 58, 46] { if u.to_i32() == b { bad = true } }
+        base.push(if bad { 95 } else { u })
+    }
+    if reserved(base) {
+        let out: Vec<u16> = [95]
+        for u in base { out.push(u) }
+        out.push(95)
+        base = move out
+    }
+    let count: i32 = 0
+    if counted(base) is .Some((long, n)) {
+        let .Some(first) = n else { return .None }
+        base.truncate(long)
+        count = first
+    }
+    while true {
+        let tried = base.clone()
+        if count != 0 { for u in minecraft.text.units(" ($count)") { tried.push(u) } }
+        let used = false
+        let shown = minecraft.text.Text.of_units(tried).string()
+        for t in taken { if t == shown { used = true } }
+        if !used { return .Some(tried) }
+        count += 1
+    }
+    .None
+}
+
+@overflow(wrap)
+fn hash(s: str) -> i32 {
+    let h: i32 = 0
+    for u in minecraft.text.units(s) { h = h * 31 + u.to_i32() }
+    h
+}
+
+fn loud(name: str) -> str {
+    let out: Vec<u16> = []
+    for u in minecraft.text.units(name) { out.push(if u >= 97 && u <= 122 { u - 32 } else { u }) }
+    minecraft.text.decode(out)
+}
+
+pub fn splashes(files: minecraft.assets.Assets) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let bytes = files.read("minecraft/texts/splashes.txt")?
+    let from: u64 = 0
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != 10 || i == bytes.len() && from == i { continue }
+        let line = std.text.from_utf8_lossy(bytes[from..i]).trim()
+        from = i + 1
+        if hash(line) != 125780783 { out.push(line) }
+    }
+    out
+}
+
+pub fn splash(lines: [str], month: i32, day: i32, mut r: minecraft.random.RandomSource, name: str = "") -> Option<minecraft.text.Text> {
+    let fixed = if month == 12 && day == 24 { "Merry X-mas!" } else if month == 1 && day == 1 { "Happy new year!" } else if month == 10 && day == 31 { "OOoooOOOoooo! Spooky!" } else { "" }
+    if !fixed.is_empty() { return .Some(minecraft.text.Text.of(fixed, SPLASH)) }
+    if lines.is_empty() { return .None }
+    let count = lines.len().to_i32()
+    if !name.is_empty() && r.next_int_bounded(count) == 42 { return .Some(minecraft.text.Text.of("${loud(name)} IS YOU", SPLASH)) }
+    .Some(minecraft.text.Text.of(lines[r.next_int_bounded(lines.len().to_i32()).to_u64()], SPLASH))
+}
+
+fn two(n: i64) -> str { "${n / 10 % 10}${n % 10}" }
+
+pub fn date(milliseconds: i64, minutes_east: i32, french: bool) -> str {
+    let minutes = (milliseconds - milliseconds % 60000) / 60000 + minutes_east.to_i64()
+    let minute = minutes % 60
+    let hour = minutes / 60 % 24
+    let z = minutes / 1440 + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    if french { return "${two(day)}/${two(month)}/$year ${two(hour)}:${two(minute)}" }
+    let half = if hour < 12 { "AM" } else { "PM" }
+    let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+    "$month/$day/${two(year % 100)}, $shown:${two(minute)}\u{202F}$half"
+}

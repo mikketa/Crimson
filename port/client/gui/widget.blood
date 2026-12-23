@@ -99,6 +99,7 @@ pub struct Node {
     scrolling: bool = false
     row_w: i32 = 0
     row_h: i32 = 0
+    tied: Vec<u64> = []
 }
 
 pub struct Screen {
@@ -164,7 +165,7 @@ pub fn Node.rect(n: Node) -> minecraft.font.Rect { minecraft.font.Rect { x: n.x,
 
 fn Node.covers(n: Node, x: f64, y: f64) -> bool { x >= n.x.to_f64() && y >= n.y.to_f64() && x < (n.x + n.w).to_f64() && y < (n.y + n.h).to_f64() }
 
-fn Screen.rect(s: Screen, n: u64) -> minecraft.font.Rect {
+pub fn Screen.rect(s: Screen, n: u64) -> minecraft.font.Rect {
     if s.nodes[n].kind == .Root { minecraft.font.Rect { x: 0, y: 0, w: s.width, h: s.height } } else { s.nodes[n].rect() }
 }
 
@@ -438,6 +439,7 @@ fn Screen.next_item(mut s: Screen, n: u64, nav: Nav, look: minecraft.canvas.Look
             if s.beside(n, dir, s.nodes[n].selected, false) is .Some(e) { return .Some([n, e]) }
             s.focus_child(n, .None, look)
             s.select(n, .None)
+            for k in s.nodes[n].tied.clone() { s.nodes[k].active = false }
         }
         return .None
     }
