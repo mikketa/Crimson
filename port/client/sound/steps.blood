@@ -1,0 +1,179 @@
+// What the player sounds like when it walks, swims, dives and lands: port of the sounds of Entity.move, Player.playStepSound and LivingEntity.causeFallDamage.
+// Call `tick` once after each `Player.tick`. `hurts` is the damage of a fall, which nothing else here applies: the caller adds it as the sound of a wound.
+// The game draws the pitches from the random of the player, which particles share. Here only sounds draw from the random that is given.
+// Not ported: steps of other creatures, wool that muffles, minecarts, wind charges that soften a fall, and what blocks do when something slides along them.
+namespace minecraft.sound_steps
+
+const NEAR: f32 = 0.6
+
+pub struct Steps {
+    inside: minecraft.block_tags.BlockSet
+    mixed: minecraft.block_tags.BlockSet
+    crystal: minecraft.block_tags.BlockSet
+    walked: f32 = 0.0
+    next: f32 = 1.0
+    ticks: i32 = 0
+    chime: f32 = 0.0
+    chimed: i32 = 0
+}
+
+pub fn Steps.new(mut tags: minecraft.block_tags.Tags, states: minecraft.block.States) -> Steps
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Steps {
+        inside: tags.get(states, "inside_step_sound_blocks")?, mixed: tags.get(states, "combination_step_sound_blocks")?
+        crystal: tags.get(states, "crystal_sound_blocks")?
+    }
+}
+
+struct Voice { at: minecraft.phys.Vec3, heard: Vec<minecraft.sound_engine.Instance> }
+
+fn Voice.say(mut v: Voice, mut random: minecraft.random.RandomSource, event: str, volume: f32, pitch: f32) {
+    v.heard.push(minecraft.sound_engine.placed(event, .Players, volume, pitch, v.at, random.next_long()))
+}
+
+fn wavering(mut random: minecraft.random.RandomSource, by: f32) -> f32 {
+    let up = random.next_float()
+    1.0f32 + (up - random.next_float()) * by
+}
+
+fn rush(speed: minecraft.phys.Vec3, scale: f32) -> f32 {
+    let slow = 0.2f32.to_f64()
+    minecraft.mth.min(1.0f32, (speed.x * speed.x * slow + speed.y * speed.y + speed.z * speed.z * slow).sqrt().to_f32() * scale)
+}
+
+fn Voice.dive(mut v: Voice, mut random: minecraft.random.RandomSource, speed: minecraft.phys.Vec3) {
+    let volume = rush(speed, 0.2)
+    let pitch = wavering(mut random, 0.4)
+    v.say(mut random, if volume < 0.25 { "entity.player.splash" } else { "entity.player.splash.high_speed" }, volume, pitch)
+}
+
+fn Voice.stroke(mut v: Voice, mut random: minecraft.random.RandomSource, speed: minecraft.phys.Vec3) {
+    let volume = rush(speed, 0.35)
+    let pitch = wavering(mut random, 0.4)
+    v.say(mut random, "entity.player.swim", volume, pitch)
+}
+
+fn Voice.foot(mut v: Voice, mut random: minecraft.random.RandomSource, kind: minecraft.sound_blocks.Kind, muffled: bool = false) {
+    let volume = kind.volume * (if muffled { 0.05f32 } else { 0.15f32 })
+    v.say(mut random, kind.sound(.Step), volume, if muffled { kind.pitch * 0.8 } else { kind.pitch })
+}
+
+fn Voice.land(mut v: Voice, mut random: minecraft.random.RandomSource, kind: minecraft.sound_blocks.Kind) {
+    v.say(mut random, kind.sound(.Fall), kind.volume * 0.5, kind.pitch * 0.75)
+}
+
+fn Voice.thud(mut v: Voice, mut random: minecraft.random.RandomSource, big: bool) {
+    v.say(mut random, if big { "entity.player.big_fall" } else { "entity.player.small_fall" }, 1.0, 1.0)
+}
+
+fn Voice.fall<L: minecraft.collision.Level>(
+    mut v: Voice, mut random: minecraft.random.RandomSource, p: minecraft.player.Player, step: minecraft.player.Step, level: L
+    rules: minecraft.movement.Rules, kinds: minecraft.sound_blocks.Kinds,
+) -> i32 {
+    let on = level.block(step.beside)
+    let name = rules.states.name(on)
+    let distance = step.fell
+    let scale = 1.0f32
+    match name {
+        "minecraft:powder_snow" => {
+            if distance >= 4.0 { v.thud(mut random, distance >= 7.0) }
+            return 0
+        },
+        "minecraft:honey_block" => {
+            v.say(mut random, "block.honey_block.slide", 1.0, 1.0)
+            scale = 0.2
+        },
+        "minecraft:hay_block" => scale = 0.2,
+        "minecraft:slime_block" => return 0,
+        "minecraft:pointed_dripstone" => {
+            if (rules.states.get(on, "vertical_direction") ?? "") == "up" && (rules.states.get(on, "thickness") ?? "") == "tip" {
+                distance += 2.5
+                scale = 2.0
+            }
+        },
+        _ => if name == "minecraft:shelf_mushroom" || name.ends_with("_bed") && name != "minecraft:straw_bed" { distance = distance * (1.0f32 - 0.5f32).to_f64() },
+    }
+    if p.may_fly { return 0 }
+    let damage = minecraft.mth.floor((distance + 1.0e-6 - 3.0) * scale.to_f64())
+    if damage <= 0 { return 0 }
+    v.thud(mut random, damage > 4)
+    let under = minecraft.phys.Vec3 { y: step.at.y - 0.2f32.to_f64(), ..step.at }.block()
+    let floor = level.block(under)
+    if !floor.is_air() { v.land(mut random, kinds.of(floor)) }
+    if name == "minecraft:honey_block" { v.land(mut random, kinds.of(on)) }
+    damage
+}
+
+fn Steps.ring(mut s: Steps, mut v: Voice, mut random: minecraft.random.RandomSource) {
+    s.chime = s.chime * minecraft.libm.pow(0.997, (s.ticks - s.chimed).to_f64()).to_f32()
+    s.chime = minecraft.mth.min(1.0f32, s.chime + 0.07)
+    let pitch = 0.5f32 + s.chime * random.next_float() * 1.2
+    v.say(mut random, "block.amethyst_block.chime", 0.1f32 + s.chime * 1.2, pitch)
+    s.chimed = s.ticks
+}
+
+pub fn Steps.tick<L: minecraft.collision.Level>(
+    mut s: Steps, p: minecraft.player.Player, level: L, rules: minecraft.movement.Rules, kinds: minecraft.sound_blocks.Kinds
+    mut random: minecraft.random.RandomSource, mut heard: Vec<minecraft.sound_engine.Instance>,
+) -> i32 {
+    s.ticks += 1
+    let v = Voice { at: p.at, heard: [] }
+    let hurts = 0i32
+    if p.plunge is .Some(plunge) {
+        v.at = plunge.0
+        v.dive(mut random, plunge.1)
+    }
+    if p.step is .Some(step) {
+        v.at = step.at
+        if step.fell > 0.0 { hurts = v.fall(mut random, p, step, level, rules, kinds) }
+        if !step.quiet { s.walk(mut v, mut random, p, step, level, rules, kinds) }
+    }
+    for i in move std.mem.replace(mut v.heard, []) { heard.push(move i) }
+    hurts
+}
+
+fn Steps.walk<L: minecraft.collision.Level>(
+    mut s: Steps, mut v: Voice, mut random: minecraft.random.RandomSource, p: minecraft.player.Player, step: minecraft.player.Step, level: L
+    rules: minecraft.movement.Rules, kinds: minecraft.sound_blocks.Kinds,
+) {
+    let below = level.block(step.below)
+    let climbs = is_climbed(rules, below)
+    let moved = if climbs { step.moved.length_squared() } else { step.moved.flat_squared() }
+    s.walked = s.walked + (moved.sqrt() * NEAR.to_f64()).to_f32()
+    if !(s.walked > s.next) || below.is_air() { return }
+    let on = level.block(step.beside)
+    let same = step.below == step.beside
+    let grounded = p.on_ground || p.crouching && step.moved.y == 0.0
+    let sounds = !on.is_air() && (grounded || is_climbed(rules, on)) && !p.swimming
+    if sounds {
+        s.tread(mut v, mut random, p, step, level, on, kinds)
+        if s.crystal.contains(on) && s.ticks >= s.chimed + 20 { s.ring(mut v, mut random) }
+    }
+    if sounds || !same && (grounded || climbs) && !p.swimming {
+        s.next = (s.walked.to_i32() + 1).to_f32()
+    } else if p.water.height > 0.0 {
+        s.next = (s.walked.to_i32() + 1).to_f32()
+        v.stroke(mut random, step.velocity)
+    }
+}
+
+fn is_climbed(rules: minecraft.movement.Rules, state: minecraft.block.State) -> bool {
+    rules.has(state, minecraft.movement.CLIMBABLE) || rules.states.name(state) == "minecraft:powder_snow"
+}
+
+fn Steps.tread<L: minecraft.collision.Level>(
+    s: Steps, mut v: Voice, mut random: minecraft.random.RandomSource, p: minecraft.player.Player, step: minecraft.player.Step, level: L
+    on: minecraft.block.State, kinds: minecraft.sound_blocks.Kinds,
+) {
+    if p.water.height > 0.0 {
+        v.stroke(mut random, step.velocity)
+        v.foot(mut random, kinds.of(on), true)
+        return
+    }
+    let above = level.block(step.beside.offset(0, 1, 0))
+    if s.mixed.contains(above) {
+        v.foot(mut random, kinds.of(above))
+        v.foot(mut random, kinds.of(on), true)
+    } else { v.foot(mut random, kinds.of(if s.inside.contains(above) { above } else { on })) }
+}

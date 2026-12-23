@@ -1,0 +1,289 @@
+// What blocks, fluids and rain sound like on their own around the player: port of the sounds of ClientLevel.animateTick and tickWeatherEffects.
+// Call `tick` once per tick with the block of the camera. The world says through `Land` what stands where, how high columns are and where it rains.
+// Particles draw from the same randoms in the game, which starts them from the clock: they are left out, except before the sound of the same block.
+// `fireflies` is the attribute FIREFLY_BUSH_SOUNDS of the time and place. Not ported: creaking hearts, and what drips from dripstone and leaves.
+namespace minecraft.sound_nature
+
+const TIMES: i32 = 667
+
+pub trait Land {
+    fn state(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State from {};
+    fn height(s: Self, kind: minecraft.level.Heightmap, x: i32, z: i32) -> i32 from {};
+    fn rains(s: Self, pos: minecraft.phys.Pos) -> bool from {};
+}
+
+@derive(Copy, Eq)
+pub enum Particles { All, Decreased, Minimal }
+
+@derive(Copy, Eq)
+enum Voice { None, Fire, Campfire, Furnace, BlastFurnace, Smoker, Portal, Anchor, Column, Candle, Firefly, Eyeblossom, Moss, Sand, Bush, DryGrass, Ghast, Sulfur }
+
+pub struct Nature {
+    voices: Vec<Voice>
+    pale_logs: minecraft.block_tags.BlockSet
+    dry: minecraft.block_tags.BlockSet
+    sandy: minecraft.block_tags.BlockSet
+    terracotta: minecraft.block_tags.BlockSet
+    ghastly: minecraft.block_tags.BlockSet
+    rained: i32 = 0
+}
+
+fn voice_of(name: str) -> Voice {
+    match name {
+        "fire" | "soul_fire" => .Fire,
+        "campfire" | "soul_campfire" => .Campfire,
+        "furnace" => .Furnace,
+        "blast_furnace" => .BlastFurnace,
+        "smoker" => .Smoker,
+        "nether_portal" => .Portal,
+        "respawn_anchor" => .Anchor,
+        "bubble_column" => .Column,
+        "firefly_bush" => .Firefly,
+        "open_eyeblossom" => .Eyeblossom,
+        "pale_hanging_moss" => .Moss,
+        "sand" | "red_sand" => .Sand,
+        "dead_bush" => .Bush,
+        "short_dry_grass" | "tall_dry_grass" => .DryGrass,
+        "dried_ghast" => .Ghast,
+        "potent_sulfur" => .Sulfur,
+        _ => if name.ends_with("candle") || name.ends_with("candle_cake") { .Candle } else { .None },
+    }
+}
+
+pub fn Nature.new(mut tags: minecraft.block_tags.Tags, states: minecraft.block.States) -> Nature
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let voices: Vec<Voice> = []
+    for block in states.blocks { voices.push(voice_of(block.name[10..block.name.len()])) }
+    Nature {
+        voices: move voices, pale_logs: tags.get(states, "pale_oak_logs")?
+        dry: tags.get(states, "triggers_ambient_desert_dry_vegetation_block_sounds")?
+        sandy: tags.get(states, "triggers_ambient_desert_sand_block_sounds")?, terracotta: tags.get(states, "terracotta")?
+        ghastly: tags.get(states, "triggers_ambient_dried_ghast_block_sounds")?
+    }
+}
+
+pub struct Ears { heard: Vec<minecraft.sound_engine.Instance>, player: i32 = 0, at: minecraft.phys.Vec3 = minecraft.phys.ZERO, fireflies: bool = false }
+
+fn spot(p: minecraft.phys.Pos, dx: f64, dy: f64, dz: f64) -> minecraft.phys.Vec3 {
+    minecraft.phys.Vec3 { x: p.x.to_f64() + dx, y: p.y.to_f64() + dy, z: p.z.to_f64() + dz }
+}
+
+fn Ears.say(
+    mut e: Ears, mut level: minecraft.random.RandomSource, event: str, source: minecraft.sound_engine.Source, at: minecraft.phys.Vec3
+    volume: f32 = 1.0, pitch: f32 = 1.0,
+) { e.heard.push(minecraft.sound_engine.placed(event, source, volume, pitch, at, level.next_long())) }
+
+fn Nature.is_dry<L: Land>(n: Nature, land: L, p: minecraft.phys.Pos) -> bool { n.dry.contains(land.state(p)) && n.dry.contains(land.state(p.offset(0, -1, 0))) }
+
+fn Nature.column_is_sandy<L: Land>(n: Nature, land: L, p: minecraft.phys.Pos) -> bool {
+    let top = land.height(.WorldSurface, p.x, p.z) - 1
+    if (top - p.y).abs() <= 5 {
+        return land.state(minecraft.phys.Pos { y: top + 1, ..p }).is_air() && n.sandy.contains(land.state(minecraft.phys.Pos { y: top, ..p }))
+    }
+    let above = land.state(p.offset(0, 6, 0))
+    for i in 0..10i32 {
+        let here = land.state(p.offset(0, 5 - i, 0))
+        if above.is_air() && n.sandy.contains(here) { return true }
+        above = here
+    }
+    false
+}
+
+fn Nature.is_desert<L: Land>(n: Nature, land: L, p: minecraft.phys.Pos) -> bool {
+    let found = 0i32
+    let checked = 0i32
+    for side in [(0i32, -8i32), (8, 0), (0, 8), (-8, 0)] {
+        if n.column_is_sandy(land, p.offset(side.0, 0, side.1)) {
+            found += 1
+            if found > 3 { return true }
+        }
+        checked += 1
+        if 4 - checked + found < 3 { return false }
+    }
+    false
+}
+
+fn Nature.block<L: Land>(
+    n: Nature, land: L, states: minecraft.block.States, state: minecraft.block.State, p: minecraft.phys.Pos, mut e: Ears
+    mut r: minecraft.random.RandomSource, mut level: minecraft.random.RandomSource,
+) {
+    let middle = spot(p, 0.5, 0.5, 0.5)
+    let corner = spot(p, 0.0, 0.0, 0.0)
+    let is_lit = (states.get(state, "lit") ?? "") == "true"
+    match n.voices[states.block(state)] {
+        .None => (),
+        .Fire => if r.next_int_bounded(24) == 0 {
+            let volume = 1.0f32 + r.next_float()
+            e.say(mut level, "block.fire.ambient", .Blocks, middle, volume, r.next_float() * 0.7 + 0.3)
+        },
+        .Campfire => if is_lit && r.next_int_bounded(10) == 0 {
+            let volume = 0.5f32 + r.next_float()
+            e.say(mut level, "block.campfire.crackle", .Blocks, middle, volume, r.next_float() * 0.7 + 0.6)
+        },
+        .Furnace => if is_lit && r.next_double() < 0.1 { e.say(mut level, "block.furnace.fire_crackle", .Blocks, spot(p, 0.5, 0.0, 0.5)) },
+        .BlastFurnace => if is_lit && r.next_double() < 0.1 { e.say(mut level, "block.blastfurnace.fire_crackle", .Blocks, spot(p, 0.5, 0.0, 0.5)) },
+        .Smoker => if is_lit && r.next_double() < 0.1 { e.say(mut level, "block.smoker.smoke", .Blocks, spot(p, 0.5, 0.0, 0.5)) },
+        .Portal => if r.next_int_bounded(100) == 0 { e.say(mut level, "block.portal.ambient", .Blocks, middle, 0.5, r.next_float() * 0.4 + 0.8) },
+        .Anchor => if (states.get(state, "charges") ?? "0") != "0" && r.next_int_bounded(100) == 0 {
+            e.say(mut level, "block.respawn_anchor.ambient", .Blocks, middle)
+        },
+        .Column => {
+            let sinks = (states.get(state, "drag") ?? "") == "true"
+            if !sinks { for _ in 0..3u64 { let _ = r.next_float() } }
+            if r.next_int_bounded(200) != 0 { return }
+            let volume = 0.2f32 + r.next_float() * 0.2
+            let event = if sinks { "block.bubble_column.whirlpool_ambient" } else { "block.bubble_column.upwards_ambient" }
+            e.say(mut level, event, .Blocks, corner, volume, 0.9f32 + r.next_float() * 0.15)
+        },
+        .Candle => if is_lit { candles(states, state, p, mut e, mut r, mut level) },
+        .Firefly => if r.next_int_bounded(30) == 0 && e.fireflies && land.height(.MotionBlockingNoLeaves, p.x, p.z) <= p.y {
+            e.say(mut level, "block.firefly_bush.idle", .Ambient, middle)
+        },
+        .Eyeblossom => if r.next_int_bounded(700) == 0 && states.name(land.state(p.offset(0, -1, 0))) == "minecraft:pale_moss_block" {
+            e.say(mut level, "block.eyeblossom.idle", .Ambient, corner)
+        },
+        .Moss => if r.next_int_bounded(500) == 0 {
+            let above = land.state(p.offset(0, 1, 0))
+            if n.pale_logs.contains(above) || states.name(above) == "minecraft:pale_oak_leaves" { e.say(mut level, "block.pale_hanging_moss.idle", .Ambient, corner) }
+        },
+        .Sand => {
+            if r.next_int_bounded(16) == 0 && lets_fall(states, land.state(p.offset(0, -1, 0))) { for _ in 0..2u64 { let _ = r.next_double() } }
+            if states.name(land.state(p.offset(0, 1, 0))) == "minecraft:air" && r.next_int_bounded(2100) == 0 && n.is_desert(land, p) {
+                e.say(mut level, "block.sand.idle", .Ambient, corner)
+            }
+        },
+        .Bush => if r.next_int_bounded(130) == 0 {
+            let below = land.state(p.offset(0, -1, 0))
+            if (states.name(below) == "minecraft:red_sand" || n.terracotta.contains(below)) && r.next_int_bounded(3) != 0 { return }
+            if n.is_dry(land, p.offset(0, -1, 0)) { e.say(mut level, "block.deadbush.idle", .Ambient, corner) }
+        },
+        .DryGrass => if r.next_int_bounded(200) == 0 && n.is_dry(land, p.offset(0, -1, 0)) {
+            e.heard.push(minecraft.sound_engine.following("block.dry_grass.ambient", .Ambient, 1.0, 1.0, e.player, e.at, level.next_long()))
+        },
+        .Ghast => {
+            let wet = (states.get(state, "waterlogged") ?? "") == "true"
+            if r.next_int_bounded(40) != 0 { return }
+            if wet { e.say(mut level, "block.dried_ghast.ambient_water", .Blocks, middle) }
+            if !wet && n.ghastly.contains(land.state(p.offset(0, -1, 0))) { e.say(mut level, "block.dried_ghast.ambient", .Blocks, middle) }
+        },
+        .Sulfur => {
+            if (states.get(state, "potent_sulfur_state") ?? "dry") == "dry" || !(states.fluid(land.state(p.offset(0, 1, 0))).kind is .Water) { return }
+            for _ in 0..6u64 { let _ = r.next_float() }
+            if r.next_int_bounded(10) == 0 { e.say(mut level, "block.potent_sulfur.noxious_gas", .Ambient, corner) }
+        },
+    }
+}
+
+fn lets_fall(states: minecraft.block.States, state: minecraft.block.State) -> bool {
+    state.is_air() || state.is_fluid() || states.replaceable(state) || states.name(state).ends_with("fire")
+}
+
+fn candles(
+    states: minecraft.block.States, state: minecraft.block.State, p: minecraft.phys.Pos, mut e: Ears, mut r: minecraft.random.RandomSource
+    mut level: minecraft.random.RandomSource,
+) {
+    let wicks: Vec<(f64, f64, f64)> = match states.get(state, "candles") ?? "" {
+        "1" => [(8.0, 8.0, 8.0)],
+        "2" => [(6.0, 7.0, 8.0), (10.0, 8.0, 7.0)],
+        "3" => [(8.0, 5.0, 10.0), (6.0, 7.0, 8.0), (9.0, 8.0, 7.0)],
+        "4" => [(7.0, 5.0, 9.0), (10.0, 7.0, 9.0), (6.0, 7.0, 6.0), (9.0, 8.0, 6.0)],
+        _ => [(8.0, 16.0, 8.0)],
+    }
+    for w in wicks {
+        if r.next_float() >= 0.17f32 { continue }
+        let volume = 1.0f32 + r.next_float()
+        let at = minecraft.phys.Vec3 {
+            x: w.0 * 0.0625 + p.x.to_f64() + 0.5, y: w.1 * 0.0625 + p.y.to_f64() + 0.5, z: w.2 * 0.0625 + p.z.to_f64() + 0.5
+        }
+        e.say(mut level, "block.candle.ambient", .Blocks, at, volume, r.next_float() * 0.7 + 0.3)
+    }
+}
+
+fn liquid<L: Land>(
+    land: L, fluid: minecraft.block.Fluid, p: minecraft.phys.Pos, mut e: Ears, mut r: minecraft.random.RandomSource
+    mut level: minecraft.random.RandomSource,
+) {
+    if fluid.kind is .Empty | .Water { return }
+    if fluid.kind is .FlowingWater {
+        if fluid.falling || r.next_int_bounded(64) != 0 { return }
+        let volume = r.next_float() * 0.25 + 0.75
+        e.say(mut level, "block.water.ambient", .Ambient, spot(p, 0.5, 0.5, 0.5), volume, r.next_float() + 0.5)
+        return
+    }
+    if !land.state(p.offset(0, 1, 0)).is_air() { return }
+    if r.next_int_bounded(100) == 0 {
+        let x = r.next_double()
+        let at = spot(p, x, 1.0, r.next_double())
+        let volume = 0.2f32 + r.next_float() * 0.2
+        e.say(mut level, "block.lava.pop", .Ambient, at, volume, 0.9f32 + r.next_float() * 0.15)
+    }
+    if r.next_int_bounded(200) == 0 {
+        let volume = 0.2f32 + r.next_float() * 0.2
+        e.say(mut level, "block.lava.ambient", .Ambient, spot(p, 0.0, 0.0, 0.0), volume, 0.9f32 + r.next_float() * 0.15)
+    }
+}
+
+pub fn Nature.stir<L: Land>(
+    n: Nature, land: L, states: minecraft.block.States, p: minecraft.phys.Pos, mut e: Ears, mut r: minecraft.random.RandomSource
+    mut level: minecraft.random.RandomSource,
+) {
+    let state = land.state(p)
+    n.block(land, states, state, p, mut e, mut r, mut level)
+    liquid(land, states.fluid(state), p, mut e, mut r, mut level)
+}
+
+pub fn near(around: minecraft.phys.Pos, range: i32, mut level: minecraft.random.RandomSource) -> minecraft.phys.Pos {
+    let x = around.x + level.next_int_bounded(range)
+    x -= level.next_int_bounded(range)
+    let y = around.y + level.next_int_bounded(range)
+    y -= level.next_int_bounded(range)
+    let z = around.z + level.next_int_bounded(range)
+    minecraft.phys.Pos { x: x, y: y, z: z - level.next_int_bounded(range) }
+}
+
+pub fn Nature.tick<L: Land>(
+    n: Nature, land: L, states: minecraft.block.States, around: minecraft.phys.Pos, mut e: Ears, mut r: minecraft.random.RandomSource
+    mut level: minecraft.random.RandomSource,
+) {
+    for _ in 0..TIMES {
+        let close = near(around, 16, mut level)
+        n.stir(land, states, close, mut e, mut r, mut level)
+        let far = near(around, 32, mut level)
+        n.stir(land, states, far, mut e, mut r, mut level)
+    }
+}
+
+@overflow(wrap)
+fn seed_at(time: i64) -> i64 { time * 312987231 }
+
+pub fn Nature.rain<L: Land>(
+    mut n: Nature, land: L, floor: i32, camera: minecraft.phys.Vec3, strength: f32, time: i64, mut e: Ears, mut level: minecraft.random.RandomSource
+    radius: i32 = 10, particles: Particles = .All,
+) {
+    if strength <= 0.0 { return }
+    let r = minecraft.random.RandomSource.legacy(seed_at(time))
+    let at = camera.block()
+    let wide = 2 * radius + 1
+    let drops = (0.225f32 * (wide * wide).to_f32() * strength * strength).to_i32() / (if particles == .Decreased { 2 } else { 1 })
+    let last: Option<minecraft.phys.Pos> = .None
+    for _ in 0..drops {
+        let x = at.x + r.next_int_bounded(wide) - radius
+        let z = at.z + r.next_int_bounded(wide) - radius
+        let y = land.height(.MotionBlocking, x, z)
+        let top = minecraft.phys.Pos { x: x, y: y, z: z }
+        if y <= floor || y > at.y + 10 || y < at.y - 10 || !land.rains(top) { continue }
+        last = .Some(top.offset(0, -1, 0))
+        if particles == .Minimal { break }
+        let _ = r.next_double()
+        let _ = r.next_double()
+    }
+    let drop = last ?? return
+    n.rained += 1
+    if r.next_int_bounded(3) >= n.rained - 1 { return }
+    n.rained = 0
+    let middle = spot(drop, 0.5, 0.5, 0.5)
+    if drop.y > at.y + 1 && land.height(.MotionBlocking, at.x, at.z) > at.y {
+        e.say(mut level, "weather.rain.above", .Weather, middle, 0.1, 0.5)
+    } else { e.say(mut level, "weather.rain", .Weather, middle, 0.2, 1.0) }
+}

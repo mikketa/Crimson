@@ -1,0 +1,277 @@
+// What each block sounds like when it breaks, is walked on, placed, struck or fallen on: port of SoundType, the sounds of Blocks, BlockSetType and WoodType.
+// A line of KINDS is a kind, what differs from `block.<kind>.<action>`, then its blocks. A name may have `*` at one end, and a whole name wins.
+// `action=other` takes the sound of another kind, or an event when it has dots, and `-` is silence. Any other block sounds like stone.
+namespace minecraft.sound_blocks
+
+const KINDS: str = """
+    grass: *_grass *oak_leaves grass_block oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling dark_oak_sapling pale_oak_sapling
+      mangrove_propagule poplar_sapling spruce_leaves birch_leaves jungle_leaves acacia_leaves mangrove_leaves fern dead_bush bush dandelion golden_dandelion
+      torchflower poppy blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip pink_tulip oxeye_daisy cornflower wither_rose lily_of_the_valley
+      brown_mushroom red_mushroom tnt sugar_cane mycelium hay_block sunflower lilac rose_bush peony large_fern dirt_path dried_kelp_block target open_eyeblossom
+      closed_eyeblossom
+    gravel: dirt coarse_dirt podzol gravel farmland clay
+    wood: *banner *torch *oak_log *oak_wood *oak_sign *oak_door *oak_fence *oak_stairs *oak_planks *oak_button *oak_trapdoor *oak_wall_sign *oak_fence_gate
+      *oak_pressure_plate chorus* *pumpkin attached* *gray_bed *campfire *blue_bed *birch_log *spruce_log *poplar_log *jungle_log *birch_wood *acacia_log
+      birch_fence* *spruce_wood *poplar_wood *jungle_wood *acacia_wood spruce_fence* poplar_fence* jungle_fence* acacia_fence* *mangrove_log *mangrove_wood
+      mangrove_fence* *mushroom_block spruce_planks birch_planks jungle_planks acacia_planks mangrove_planks poplar_planks note_block white_bed orange_bed
+      magenta_bed yellow_bed lime_bed pink_bed cyan_bed purple_bed brown_bed green_bed red_bed black_bed bookshelf chest crafting_table spruce_sign birch_sign
+      acacia_sign jungle_sign mangrove_sign poplar_sign spruce_wall_sign birch_wall_sign acacia_wall_sign jungle_wall_sign mangrove_wall_sign poplar_wall_sign
+      spruce_pressure_plate birch_pressure_plate jungle_pressure_plate acacia_pressure_plate mangrove_pressure_plate poplar_pressure_plate jukebox jack_o_lantern
+      spruce_trapdoor birch_trapdoor jungle_trapdoor acacia_trapdoor mangrove_trapdoor poplar_trapdoor mushroom_stem melon cocoa tripwire_hook spruce_stairs
+      birch_stairs jungle_stairs spruce_button birch_button jungle_button acacia_button mangrove_button poplar_button trapped_chest daylight_detector acacia_stairs
+      mangrove_stairs poplar_stairs oak_slab spruce_slab birch_slab jungle_slab acacia_slab dark_oak_slab pale_oak_slab mangrove_slab poplar_slab spruce_door
+      birch_door jungle_door acacia_door mangrove_door poplar_door end_rod loom barrel cartography_table fletching_table lectern smithing_table composter bee_nest
+      beehive
+    cherry_wood: *cherry_log *cherry_wood cherry_fence* cherry_planks cherry_sign cherry_wall_sign cherry_pressure_plate cherry_trapdoor cherry_button
+      cherry_stairs cherry_slab cherry_door
+    bamboo_wood: bamboo_mosaic* bamboo_fence* *bamboo_block bamboo_planks bamboo_sign bamboo_wall_sign bamboo_pressure_plate bamboo_trapdoor bamboo_button
+      bamboo_stairs bamboo_slab bamboo_door
+    cherry_sapling: cherry_sapling
+    nothing break=- step=- place=- hit=- fall=-: water lava bubble_column
+    sand: *powder sand red_sand
+    suspicious_sand: suspicious_sand
+    suspicious_gravel: suspicious_gravel
+    deepslate: cobbled* deepslate_gold_ore deepslate_iron_ore deepslate_coal_ore deepslate_lapis_ore deepslate_diamond_ore deepslate_redstone_ore
+      deepslate_emerald_ore deepslate_copper_ore deepslate infested_deepslate reinforced_deepslate
+    nether_gold_ore: nether_gold_ore
+    mangrove_roots: mangrove_roots
+    muddy_mangrove_roots: muddy_mangrove_roots
+    cherry_leaves: cherry_leaves
+    poplar_leaves: *poplar_leaves
+    azalea_leaves: *azalea_leaves
+    sponge: sponge
+    wet_sponge: wet_sponge
+    glass: *glass *pane *ice glowstone nether_portal end_portal_frame redstone_lamp sea_lantern
+    straw_bed: straw_bed
+    metal pitch=1.5: *rail gold_block diamond_block emerald_block light_weighted_pressure_plate redstone_block hopper turtle_egg sniffer_egg
+    cobweb: cobweb
+    red_shrub step=- hit=- fall=-: red_shrub
+    wet_grass: kelp* *seagrass tube_coral brain_coral bubble_coral fire_coral horn_coral tube_coral_fan brain_coral_fan bubble_coral_fan fire_coral_fan
+      horn_coral_fan tube_coral_wall_fan brain_coral_wall_fan bubble_coral_wall_fan fire_coral_wall_fan horn_coral_wall_fan
+    wool: *cake *wool *wool_slab *wool_stairs *gray_carpet *blue_carpet fire soul_fire cactus white_carpet orange_carpet magenta_carpet yellow_carpet lime_carpet
+      pink_carpet cyan_carpet purple_carpet brown_carpet green_carpet red_carpet black_carpet
+    iron: iron_block iron_door iron_bars heavy_weighted_pressure_plate iron_trapdoor
+    chiseled_bookshelf: chiseled_bookshelf
+    shelf: *_shelf
+    spawner: spawner
+    creaking_heart: creaking_heart
+    crop step=grass place=item.crop.plant hit=grass fall=grass: *crop wheat carrots potatoes pitcher_plant beetroots
+    ladder: ladder
+    hanging_sign: *oak_hanging_sign *oak_wall_hanging_sign spruce_hanging_sign birch_hanging_sign acacia_hanging_sign jungle_hanging_sign mangrove_hanging_sign
+      poplar_hanging_sign spruce_wall_hanging_sign birch_wall_hanging_sign acacia_wall_hanging_sign jungle_wall_hanging_sign mangrove_wall_hanging_sign
+      poplar_wall_hanging_sign
+    cherry_wood_hanging_sign: cherry_hanging_sign cherry_wall_hanging_sign
+    nether_wood_hanging_sign: crimson_hanging_sign warped_hanging_sign crimson_wall_hanging_sign warped_wall_hanging_sign
+    bamboo_wood_hanging_sign: bamboo_hanging_sign bamboo_wall_hanging_sign
+    snow: snow*
+    cactus_flower step=- hit=- fall=-: cactus_flower
+    netherrack: netherrack
+    soul_sand: soul_sand
+    soul_soil: soul_soil
+    basalt: *basalt
+    packed_mud: packed_mud
+    mud_bricks: mud_*
+    copper: *copper *copper_slab *copper_door *copper_bars *copper_chest *lightning_rod *copper_stairs *copper_trapdoor copper_block waxed_copper_block
+    chain: *chain
+    wood place=item.crop.plant: pumpkin_stem melon_stem
+    vine: vine
+    grass step=vine: glow_lichen
+    resin hit=-: resin_clump resin_block
+    big_dripleaf place=lily_pad: lily_pad
+    resin_bricks: resin_brick* chiseled_resin_bricks
+    nether_bricks: nether_brick* red_nether* *nether_bricks
+    nether_wart step=stone place=item.nether_wart.plant hit=stone fall=stone: nether_wart
+    shelf_mushroom hit=-: shelf_mushroom
+    anvil volume=0.3: *anvil bell
+    nether_ore: nether_quartz_ore
+    slime_block: slime_block sea_pickle
+    wart_block: *wart_block
+    bone_block: bone_block
+    dried_ghast place=- hit=-: dried_ghast
+    coral_block: tube_coral_block brain_coral_block bubble_coral_block fire_coral_block horn_coral_block honeycomb_block
+    bamboo_sapling step=bamboo fall=bamboo: bamboo_sapling
+    bamboo: bamboo
+    scaffolding: scaffolding
+    lantern: *copper_lantern lantern soul_lantern
+    sweet_berry_bush step=grass hit=grass fall=grass: sweet_berry_bush firefly_bush
+    stem: *hyphae *warped_stem *crimson_stem
+    nylium: *nylium
+    fungus: warped_fungus crimson_fungus
+    roots: warped_roots crimson_roots
+    nether_sprouts: nether_sprouts
+    shroomlight: shroomlight
+    weeping_vines: weeping* twisting*
+    nether_wood: warped_fence* crimson_fence* crimson_planks warped_planks crimson_slab warped_slab crimson_pressure_plate warped_pressure_plate crimson_trapdoor
+      warped_trapdoor crimson_stairs warped_stairs crimson_button warped_button crimson_door warped_door crimson_sign warped_sign crimson_wall_sign warped_wall_sign
+    honey_block: honey_block
+    netherite_block: netherite_block
+    ancient_debris: ancient_debris
+    lodestone: lodestone
+    gilded_blackstone: gilded_blackstone
+    candle: *candle
+    amethyst_block: amethyst_block budding_amethyst
+    amethyst_cluster: amethyst_cluster
+    medium_amethyst_bud step=amethyst_cluster hit=amethyst_cluster fall=amethyst_cluster: large_amethyst_bud
+    large_amethyst_bud step=amethyst_cluster hit=amethyst_cluster fall=amethyst_cluster: medium_amethyst_bud
+    small_amethyst_bud step=amethyst_cluster hit=amethyst_cluster fall=amethyst_cluster: small_amethyst_bud
+    tuff: tuff tuff_slab tuff_stairs tuff_wall chiseled_tuff
+    polished_tuff: polished_tuff*
+    tuff_bricks: tuff_brick* chiseled_tuff_bricks
+    sulfur: sulfur_brick* polished_sulfur* sulfur sulfur_slab sulfur_stairs sulfur_wall chiseled_sulfur
+    potent_sulfur: potent_sulfur
+    cinnabar: cinnabar* polished_cinnabar* chiseled_cinnabar
+    calcite: calcite
+    powder_snow: powder_snow
+    sculk_sensor: *sensor
+    sculk: sculk
+    sculk_vein: sculk_vein
+    sculk_catalyst: sculk_catalyst
+    sculk_shrieker: sculk_shrieker
+    copper_grate: *grate
+    copper_bulb: *bulb
+    copper_golem_statue: *statue
+    dripstone_block: dripstone_block
+    pointed_dripstone: pointed_dripstone
+    sulfur_spike: sulfur_spike
+    cave_vines: cave_vines*
+    spore_blossom: spore_blossom
+    azalea: azalea
+    flowering_azalea: flowering_azalea
+    moss_carpet: *moss_carpet pale_hanging_moss
+    pink_petals: pink_petals wildflowers
+    leaf_litter: leaf_litter
+    moss: *moss_block
+    big_dripleaf: big*
+    small_dripleaf: small_dripleaf
+    hanging_roots: hanging_roots
+    rooted_dirt: rooted_dirt
+    mud: mud
+    polished_deepslate: polished_deepslate*
+    deepslate_tiles: deepslate_tile* cracked_deepslate_tiles
+    deepslate_bricks: deepslate_brick* chiseled_deepslate cracked_deepslate_bricks
+    froglight: *froglight
+    frogspawn: frogspawn
+    decorated_pot: decorated_pot
+    trial_spawner: trial_spawner
+    vault: vault
+    heavy_core: heavy_core
+    """
+
+const ACTIONS: [str; 5] = ["break", "step", "place", "hit", "fall"]
+
+pub const SILENCE: str = "intentionally_empty"
+
+pub struct Kind { volume: f32, pitch: f32, events: [str; 5] }
+
+pub struct Kinds { list: Vec<Kind>, of_state: Vec<u16> }
+
+@derive(Copy, Eq)
+pub enum Action { Break, Step, Place, Hit, Fall }
+
+fn event_of(kind: str, action: str) -> str {
+    if kind == "-" { return SILENCE.clone() }
+    if kind.contains(".") { return kind.clone() }
+    "block.$kind.$action"
+}
+
+fn number(text: str) -> f32 { (try std.num.parse_f32(text)).ok() ?? 1.0 }
+
+fn Kind.read(text: str) -> Kind {
+    let words = text.split(" ")
+    let own = words[0].clone()
+    let k = Kind { volume: 1.0, pitch: 1.0, events: [event_of(own, "break"), event_of(own, "step"), event_of(own, "place"), event_of(own, "hit"), event_of(own, "fall")] }
+    for i in 1..words.len() {
+        let parts = words[i].split("=")
+        match parts[0] {
+            "volume" => k.volume = number(parts[1]),
+            "pitch" => k.pitch = number(parts[1]),
+            _ => for a in 0..5u64 { if ACTIONS[a] == parts[0] { k.events[a] = event_of(parts[1], ACTIONS[a]) } },
+        }
+    }
+    k
+}
+fn matches(pattern: str, name: str) -> bool {
+    if pattern.starts_with("*") { return name.ends_with(pattern[1..pattern.len()]) }
+    pattern.ends_with("*") && name.starts_with(pattern[0..pattern.len() - 1])
+}
+
+pub fn Kinds.new(states: minecraft.block.States) -> Kinds {
+    let list: Vec<Kind> = [Kind.read("stone")]
+    let exact: Map<str, u64> = Map.new()
+    let patterns: Vec<(str, u64)> = []
+    for line in KINDS.lines() {
+        let words = line.trim()
+        if words.is_empty() { continue }
+        if (try line.find(": ")).ok() is .Some(colon) {
+            list.push(Kind.read(line[0..colon].trim()))
+            words = line[colon + 1..line.len()].trim()
+        }
+        for word in words.split(" ") {
+            if word.contains("*") { patterns.push((word.clone(), list.len() - 1)) } else { let _ = exact.put(word.clone(), list.len() - 1) }
+        }
+    }
+    let shattered = list.len()
+    list.push(Kind.read("decorated_pot break=block.decorated_pot.shatter"))
+    let of_block: Vec<u64> = []
+    for block in states.blocks {
+        let name = block.name[10..block.name.len()]
+        let found = exact.lookup(name)
+        if found is .None {
+            for p in patterns { if matches(p.0, name) { found = .Some(p.1) } }
+        }
+        of_block.push(found ?? 0)
+    }
+    let of_state: Vec<u16> = []
+    for i in 0..states.len() {
+        let state = states.at(i)
+        let cracked = states.name(state) == "minecraft:decorated_pot" && (states.get(state, "cracked") ?? "") == "true"
+        of_state.push((if cracked { shattered } else { of_block[states.block(state)] }).to_u16())
+    }
+    Kinds { list: move list, of_state: move of_state }
+}
+
+pub fn Kinds.of(k: Kinds, state: minecraft.block.State) -> view Kind { k.list[k.of_state[state.id.to_u64()].to_u64()] }
+
+pub fn Kind.sound(k: Kind, action: Action) -> str {
+    let i: u64 = match action {
+        .Break => 0,
+        .Step => 1,
+        .Place => 2,
+        .Hit => 3,
+        .Fall => 4,
+    }
+    k.events[i].clone()
+}
+
+fn wood_of(name: str) -> Option<str> {
+    if name.starts_with("cherry_") { return .Some("cherry_wood_") }
+    if name.starts_with("bamboo_") { return .Some("bamboo_wood_") }
+    if name.starts_with("crimson_") || name.starts_with("warped_") { .Some("nether_wood_") } else { .None }
+}
+
+fn metal_of(name: str) -> Option<str> {
+    if name.starts_with("iron_") { .Some("iron_") } else if name.contains("copper_") { .Some("copper_") } else { .None }
+}
+
+pub fn opening(name: str, opens: bool) -> Option<str> {
+    let end = if opens { "open" } else { "close" }
+    if name.ends_with("_fence_gate") {
+        let wood = wood_of(name) ?? ""
+        return .Some("block.${wood}fence_gate.$end")
+    }
+    let what = if name.ends_with("_trapdoor") { "trapdoor" } else if name.ends_with("_door") { "door" } else { return .None }
+    let made = metal_of(name) ?? wood_of(name) ?? "wooden_"
+    .Some("block.$made$what.$end")
+}
+
+pub fn pressing(name: str, down: bool) -> Option<str> {
+    let end = if down { "click_on" } else { "click_off" }
+    let stone = name.starts_with("stone_") || name.starts_with("polished_blackstone_")
+    if name.ends_with("_button") {
+        let made = if stone { "stone_" } else { wood_of(name) ?? "wooden_" }
+        return .Some("block.${made}button.$end")
+    }
+    if !name.ends_with("_pressure_plate") { return .None }
+    let made = if stone { "stone_" } else if name.ends_with("_weighted_pressure_plate") { "metal_" } else { wood_of(name) ?? "wooden_" }
+    .Some("block.${made}pressure_plate.$end")
+}

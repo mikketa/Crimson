@@ -1,6 +1,7 @@
 // Port of how the local player moves: the tick of LocalPlayer, Player, LivingEntity and Entity, without anything that is only seen or heard.
 // `Player.new` puts a player somewhere, then each `tick` takes the keys held during it. Set `yaw` and `pitch` before a tick to turn.
 // `bob`, `walked` and `submerged`, how long the eyes have been in water, are for minecraft.camera and minecraft.fog.
+// `plunge` and `step` say what a tick did that is heard: the speed at which it entered water, then how it moved. See minecraft.sound_steps.
 // `teleport` keeps the speed, like the game. The player is only right about what it touches where chunks are loaded.
 // Not ported: elytra, riptide, vehicles, other entities, effects, enchantments and attributes, items in use, leather boots on powder snow,
 // sleeping, spectators, the world border, pistons that push. Damage doesn't stop the player, who never dies here.
@@ -28,6 +29,12 @@ struct Current { height: f64 = 0.0, push: minecraft.phys.Vec3 = minecraft.phys.Z
 
 @derive(Copy)
 struct Path { from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, wanted: Option<minecraft.phys.Vec3> = .None }
+
+@derive(Copy)
+pub struct Step {
+    at: minecraft.phys.Vec3, moved: minecraft.phys.Vec3, velocity: minecraft.phys.Vec3, fell: f64, quiet: bool
+    beside: minecraft.phys.Pos, below: minecraft.phys.Pos
+}
 
 pub struct Player {
     at: minecraft.phys.Vec3
@@ -71,6 +78,8 @@ pub struct Player {
     old_bob: f32 = 0.0
     walked: f32 = 0.0
     old_walked: f32 = 0.0
+    plunge: Option<(minecraft.phys.Vec3, minecraft.phys.Vec3)> = .None
+    step: Option<Step> = .None
 }
 
 pub fn Player.new(at: minecraft.phys.Vec3) -> Player {
@@ -147,6 +156,7 @@ fn Current.add(mut c: Current, flow: minecraft.phys.Vec3, height: f64) {
 }
 
 fn Player.soak<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    let was_wet = p.in_water()
     p.water = Wet {}
     p.lava = Wet {}
     let currents = [Current {}, Current {}]
@@ -185,7 +195,10 @@ fn Player.soak<L: minecraft.collision.Level>(mut p: Player, level: L, rules: min
     }
     p.water = Wet { height: still[0].height.max(still[1].height), eyes: still[0].eyes || still[1].eyes }
     p.lava = Wet { height: still[2].height.max(still[3].height), eyes: still[2].eyes || still[3].eyes }
-    if p.in_water() { p.fall_distance = 0.0 }
+    if p.in_water() {
+        p.fall_distance = 0.0
+        if !was_wet && !p.fresh { p.plunge = .Some((p.at, p.velocity)) }
+    }
     if p.flying { return }
     if p.in_water() { p.push(currents[0], 0.014) }
     if p.lava.height > 0.0 { p.push(currents[1], if rules.fast_lava { 0.007 } else { 0.0023333333333333335 }) }
@@ -380,12 +393,17 @@ fn Player.go<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minec
     p.on_ground = p.against_floor_or_ceiling && wanted.y < 0.0
     p.find_support(level, rules, moved)
     p.grazes_wall = p.against_wall && p.grazes(moved)
-    let on = rules.at(level.block(p.on_pos(level, rules, 0.2)))
+    let beside = p.on_pos(level, rules, 0.2)
+    let on = rules.at(level.block(beside))
     if !p.in_water() { p.soak(level, rules) }
     if !p.in_water() && moved.y < 0.0 { p.fall_distance = p.fall_distance - moved.y.to_f32().to_f64() }
+    let fell = if p.on_ground { p.fall_distance } else { 0.0 }
     if p.on_ground { p.fall_distance = 0.0 }
     let lands = p.on_ground
     if wanted.y.abs() > 0.0 && p.against_floor_or_ceiling || p.against_wall { p.bounce(on, wall_x, wall_z, lands, moved) }
+    p.step = .Some(Step {
+        at: p.at, moved: moved, velocity: p.velocity, fell: fell, quiet: p.flying || p.on_ground && p.keys.sneak, beside: beside, below: p.on_pos(level, rules, 1.0e-5)
+    })
     let factor = p.speed_factor(level, rules).to_f64()
     p.velocity = p.velocity.times(factor, 1.0, factor)
     let dx = (p.at.x - start.x).to_f32()
@@ -835,6 +853,8 @@ fn Player.stand<L: minecraft.collision.Level>(mut p: Player, level: L, rules: mi
 
 pub fn Player.tick<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, keys: Keys) {
     p.before = p.at
+    p.plunge = .None
+    p.step = .None
     p.old_walked = p.walked
     p.under_water = p.water.eyes
     p.soak(level, rules)

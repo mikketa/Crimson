@@ -1,0 +1,206 @@
+// What is heard when blocks change: port of the sounds of LevelEventHandler, BlockItem, ClientLevel.playBreakingSound and of the blocks that open or click.
+// Each function adds to `heard` the sounds to give to minecraft.sound_engine, and draws from the random of the level in the order of the game.
+// `changed` takes the state that a block had and the one it has now. A door changes in two halves but sounds once: give it the half that changed first.
+// `level_event` takes the numbers of LevelEvent. The records, the end of the world, sculk and the trial chambers' delayed sounds aren't in EVENTS.
+// `Digging` hears the player hit the block that it breaks, once per tick after minecraft.play.
+namespace minecraft.sound_events
+
+const EVENTS: str = """
+    1000 blocks 1 plain:1 block.dispenser.dispense
+    1001 blocks 1 plain:1.2 block.dispenser.fail
+    1002 blocks 1 plain:1.2 block.dispenser.launch
+    1004 neutral 1 plain:1.2 entity.firework_rocket.shoot
+    1015 hostile 10 around entity.ghast.warn
+    1016 hostile 10 around entity.ghast.shoot
+    1017 hostile 10 around entity.ender_dragon.shoot
+    1018 hostile 2 around entity.blaze.shoot
+    1019 hostile 2 around entity.zombie.attack_wooden_door
+    1020 hostile 2 around entity.zombie.attack_iron_door
+    1021 hostile 2 around entity.zombie.break_wooden_door
+    1022 hostile 2 around entity.wither.break_block
+    1024 hostile 2 around entity.wither.shoot
+    1025 neutral 0.05 around entity.bat.takeoff
+    1026 hostile 2 around entity.zombie.infect
+    1027 hostile 2 around entity.zombie_villager.converted
+    1029 blocks 1 below block.anvil.destroy
+    1030 blocks 1 below block.anvil.use
+    1031 blocks 0.3 below block.anvil.land
+    1033 blocks 1 plain:1 block.chorus_flower.grow
+    1034 blocks 1 plain:1 block.chorus_flower.death
+    1035 blocks 1 plain:1 block.brewing_stand.brew
+    1039 hostile 0.3 below entity.phantom.bite
+    1040 hostile 2 around entity.zombie.converted_to_drowned
+    1041 hostile 2 around entity.husk.converted_to_zombie
+    1042 blocks 1 below block.grindstone.use
+    1043 blocks 1 below item.book.page_turn
+    1044 blocks 1 below block.smithing_table.use
+    1045 blocks 2 below block.pointed_dripstone.land
+    1046 blocks 2 below block.pointed_dripstone.drip_lava_into_cauldron
+    1047 blocks 2 below block.pointed_dripstone.drip_water_into_cauldron
+    1048 hostile 2 around entity.skeleton.converted_to_stray
+    1049 blocks 1 plain:1 block.crafter.craft
+    1050 blocks 1 plain:1 block.crafter.fail
+    1051 blocks 0.5 thrown entity.wind_charge.throw
+    1052 blocks 2 below block.sulfur_spike.land
+    1053 neutral 1 below entity.splash_potion.break
+    1054 neutral 1 below entity.splash_potion.break
+    1501 blocks 0.5 hiss block.lava.extinguish
+    1502 blocks 0.5 hiss block.redstone_torch.burnout
+    1503 blocks 1 plain:1 block.end_portal_frame.fill
+    1505 blocks 1 plain:1 item.bone_meal.use
+    """
+
+pub struct Digging { at: Option<minecraft.pos.Pos> }
+
+pub fn centre(p: minecraft.pos.Pos) -> minecraft.phys.Vec3 {
+    minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 }
+}
+
+fn say(
+    mut heard: Vec<minecraft.sound_engine.Instance>, mut random: minecraft.random.RandomSource, event: str, volume: f32, pitch: f32, p: minecraft.pos.Pos
+    source: minecraft.sound_engine.Source = .Blocks,
+) { heard.push(minecraft.sound_engine.placed(event, source, volume, pitch, centre(p), random.next_long())) }
+
+fn between(mut random: minecraft.random.RandomSource) -> f32 {
+    let up = random.next_float()
+    up - random.next_float()
+}
+
+pub fn broken(
+    mut heard: Vec<minecraft.sound_engine.Instance>, kinds: minecraft.sound_blocks.Kinds, state: minecraft.block.State, p: minecraft.pos.Pos
+    mut random: minecraft.random.RandomSource,
+) {
+    if state.is_air() { return }
+    let kind = kinds.of(state)
+    say(mut heard, mut random, kind.sound(.Break), (kind.volume + 1.0) / 2.0, kind.pitch * 0.8, p)
+}
+
+pub fn placed(
+    mut heard: Vec<minecraft.sound_engine.Instance>, kinds: minecraft.sound_blocks.Kinds, state: minecraft.block.State, p: minecraft.pos.Pos
+    mut random: minecraft.random.RandomSource,
+) {
+    let kind = kinds.of(state)
+    say(mut heard, mut random, kind.sound(.Place), (kind.volume + 1.0) / 2.0, kind.pitch * 0.8, p)
+}
+
+pub fn struck(mut heard: Vec<minecraft.sound_engine.Instance>, kinds: minecraft.sound_blocks.Kinds, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if state.is_air() { return }
+    let kind = kinds.of(state)
+    heard.push(minecraft.sound_engine.Instance {
+        event: kind.sound(.Hit), source: .Blocks, volume: (kind.volume + 1.0) / 8.0, pitch: kind.pitch * 0.5, at: centre(p)
+    })
+}
+
+fn is_on(states: minecraft.block.States, state: minecraft.block.State, property: str) -> bool { (states.get(state, property) ?? "") == "true" }
+
+fn presses(states: minecraft.block.States, state: minecraft.block.State) -> bool {
+    if states.get(state, "power") is .Some(power) { power != "0" } else { is_on(states, state, "powered") }
+}
+
+pub fn changed(
+    mut heard: Vec<minecraft.sound_engine.Instance>, states: minecraft.block.States, old: minecraft.block.State, new: minecraft.block.State
+    p: minecraft.pos.Pos, mut random: minecraft.random.RandomSource,
+) {
+    let whole = states.name(new)
+    let name = whole[10..whole.len()]
+    if !states.same_block(old, new) {
+        if states.name(old) == "minecraft:sponge" && name == "wet_sponge" { say(mut heard, mut random, "block.sponge.absorb", 1.0, 1.0, p) }
+        if states.name(old) == "minecraft:cake" && name.ends_with("candle_cake") { say(mut heard, mut random, "block.cake.add_candle", 1.0, 1.0, p) }
+        return
+    }
+    let opens = is_on(states, new, "open")
+    if opens != is_on(states, old, "open") {
+        let event = minecraft.sound_blocks.opening(name, opens) ?? return
+        let pitch = random.next_float() * 0.1 + 0.9
+        say(mut heard, mut random, event, 1.0, pitch, p)
+        return
+    }
+    let powered = presses(states, new)
+    let was_powered = presses(states, old)
+    let lit = is_on(states, new, "lit")
+    if name == "tripwire_hook" {
+        hooked(mut heard, mut random, p, powered, was_powered, is_on(states, new, "attached"), is_on(states, old, "attached"))
+        return
+    }
+    if name == "comparator" && (states.get(new, "mode") ?? "") != (states.get(old, "mode") ?? "") {
+        say(mut heard, mut random, "block.comparator.click", 0.3, if (states.get(new, "mode") ?? "") == "subtract" { 0.55 } else { 0.5 }, p)
+    }
+    if lit != is_on(states, old, "lit") {
+        if name.ends_with("copper_bulb") { say(mut heard, mut random, if lit { "block.copper_bulb.turn_on" } else { "block.copper_bulb.turn_off" }, 1.0, 1.0, p) }
+        if !lit && (name.ends_with("candle") || name.ends_with("candle_cake")) { say(mut heard, mut random, "block.candle.extinguish", 1.0, 1.0, p) }
+        if !lit && name.ends_with("campfire") { level_event(mut heard, 1009, p, 0, mut random) }
+    }
+    if name == "big_dripleaf" { tilted(mut heard, mut random, p, states.get(old, "tilt") ?? "", states.get(new, "tilt") ?? "") }
+    if powered == was_powered { return }
+    if name == "lever" { say(mut heard, mut random, "block.lever.click", 0.3, if powered { 0.6 } else { 0.5 }, p) }
+    if minecraft.sound_blocks.pressing(name, powered) is .Some(event) { say(mut heard, mut random, event, 1.0, 1.0, p) }
+}
+
+fn tilted(mut heard: Vec<minecraft.sound_engine.Instance>, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, old: str, new: str) {
+    if old == new || new == "unstable" { return }
+    let pitch = random.next_float() * (1.2f32 - 0.8f32) + 0.8
+    say(mut heard, mut random, if new == "none" { "block.big_dripleaf.tilt_up" } else { "block.big_dripleaf.tilt_down" }, 1.0, pitch, p)
+}
+
+fn hooked(
+    mut heard: Vec<minecraft.sound_engine.Instance>, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, powered: bool, was_powered: bool
+    attached: bool, was_attached: bool,
+) {
+    if powered && !was_powered {
+        say(mut heard, mut random, "block.tripwire.click_on", 0.4, 0.6, p)
+    } else if !powered && was_powered {
+        say(mut heard, mut random, "block.tripwire.click_off", 0.4, 0.5, p)
+    } else if attached && !was_attached {
+        say(mut heard, mut random, "block.tripwire.attach", 0.4, 0.7, p)
+    } else if !attached && was_attached {
+        let pitch = 1.2f32 / (random.next_float() * 0.2 + 0.9)
+        say(mut heard, mut random, "block.tripwire.detach", 0.4, pitch, p)
+    }
+}
+
+fn number(text: str) -> f32 { (try std.num.parse_f32(text)).ok() ?? 1.0 }
+
+pub fn level_event(mut heard: Vec<minecraft.sound_engine.Instance>, id: i32, p: minecraft.pos.Pos, data: i32, mut random: minecraft.random.RandomSource) {
+    if id == 1009 {
+        if data != 0 && data != 1 { return }
+        let pitch = if data == 0 { 2.6f32 + between(mut random) * 0.8 } else { 1.6f32 + between(mut random) * 0.4 }
+        say(mut heard, mut random, if data == 0 { "block.fire.extinguish" } else { "entity.generic.extinguish_fire" }, if data == 0 { 0.5 } else { 0.7 }, pitch, p)
+        return
+    }
+    if id == 1032 {
+        heard.push(minecraft.sound_engine.ambience("block.portal.travel", random.next_float() * 0.4 + 0.8, 0.25))
+        return
+    }
+    if id == 1500 {
+        say(mut heard, mut random, if data > 0 { "block.composter.fill_success" } else { "block.composter.fill" }, 1.0, 1.0, p)
+        return
+    }
+    let wanted = "$id"
+    for line in EVENTS.lines() {
+        let words = line.trim().split(" ")
+        if words[0] != wanted { continue }
+        let source: minecraft.sound_engine.Source = match words[1] {
+            "blocks" => .Blocks,
+            "neutral" => .Neutral,
+            _ => .Hostile,
+        }
+        let pitch = match words[3] {
+            "around" => between(mut random) * 0.2 + 1.0,
+            "below" => random.next_float() * 0.1 + 0.9,
+            "thrown" => 0.4f32 / (random.next_float() * 0.4 + 0.8),
+            "hiss" => 2.6f32 + between(mut random) * 0.8,
+            _ => number(words[3][6..words[3].len()]),
+        }
+        say(mut heard, mut random, words[4], number(words[2]), pitch, p, source)
+    }
+}
+
+pub fn Digging.new() -> Digging { Digging { at: .None } }
+
+pub fn Digging.tick(mut d: Digging, mut heard: Vec<minecraft.sound_engine.Instance>, kinds: minecraft.sound_blocks.Kinds, play: minecraft.play.Play) {
+    let m = play.mining
+    let known = d.at is .Some(p) && p == m.at
+    if m.busy && !known { struck(mut heard, kinds, play.world.get(m.at), m.at) }
+    d.at = if m.busy { .Some(m.at) } else { .None }
+    if m.server_busy && (m.ticks_served - m.started) % 4 == 0 { struck(mut heard, kinds, play.world.get(m.server_at), m.server_at) }
+}
