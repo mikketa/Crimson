@@ -1,0 +1,163 @@
+// What each block does to someone who walks on it, touches it or suffocates in it, and the currents of fluids.
+// `Rules.new` reads the block tags of the player's own copy. `fast_lava` is for dimensions where lava flows fast, like the Nether.
+namespace minecraft.movement
+
+pub const CLIMBABLE: u32 = 1
+pub const FENCE: u32 = 2
+pub const WALL: u32 = 4
+pub const NO_BOUNCE: u32 = 8
+pub const RESETS_FALL: u32 = 16
+pub const STOPS_FLOW: u32 = 32
+pub const SUFFOCATES: u32 = 64
+pub const WATERY: u32 = 128
+pub const OPEN_TRAPDOOR: u32 = 256
+pub const LADDER: u32 = 512
+pub const SCAFFOLDING: u32 = 1024
+pub const SLIME: u32 = 2048
+pub const ICE: u32 = 4096
+
+@derive(Copy, Eq)
+pub enum Effect { None, Web, BerryBush, PowderSnow, Honey, BubblesUp, BubblesDown }
+
+@derive(Copy)
+pub struct Surface { flags: u32 = 0, friction: f32 = 0.6, speed: f32 = 1.0, jump: f32 = 1.0, bounce: f32 = 0.0, effect: Effect = .None }
+
+pub struct Rules { states: minecraft.block.States, shapes: minecraft.shapes.Shapes, surfaces: Vec<Surface>, fast_lava: bool = false }
+
+fn suffocates(states: minecraft.block.States, state: minecraft.block.State, name: str, tagged: bool, full: bool) -> bool {
+    match name {
+        "soul_sand" | "farmland" | "dirt_path" | "mud" => true,
+        "piston" | "sticky_piston" => (states.get(state, "extended") ?? "false") == "false",
+        "mangrove_roots" | "moving_piston" | "tinted_glass" | "glass" => false,
+        _ => {
+            if name.ends_with("shulker_box") { return true }
+            if name.ends_with("_leaves") || name.ends_with("stained_glass") || name.ends_with("copper_grate") { return false }
+            tagged && full
+        },
+    }
+}
+
+fn surface(name: str) -> Surface {
+    match name {
+        "ice" | "frosted_ice" => Surface { friction: 0.98, flags: ICE },
+        "packed_ice" => Surface { friction: 0.98 },
+        "blue_ice" => Surface { friction: 0.989 },
+        "slime_block" => Surface { friction: 0.8, bounce: 1.0, flags: SLIME },
+        "soul_sand" => Surface { speed: 0.4 },
+        "honey_block" => Surface { speed: 0.4, jump: 0.5, effect: .Honey },
+        "cobweb" => Surface { effect: .Web },
+        "sweet_berry_bush" => Surface { effect: .BerryBush },
+        "powder_snow" => Surface { effect: .PowderSnow },
+        "water" => Surface { flags: WATERY },
+        "bubble_column" => Surface { flags: WATERY, effect: .BubblesUp },
+        "ladder" => Surface { flags: LADDER },
+        "scaffolding" => Surface { flags: SCAFFOLDING },
+        "end_gateway" | "end_portal" => Surface { flags: RESETS_FALL },
+        _ => {
+            if (name.ends_with("_bed") && name != "straw_bed") || name.ends_with("shelf_mushroom") { return Surface { bounce: 0.75 } }
+            if name.ends_with("fence_gate") { return Surface { flags: WALL } }
+            Surface {}
+        },
+    }
+}
+
+pub fn Rules.new(root: str, move states: minecraft.block.States) -> Rules
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let tags = minecraft.block_tags.Tags.new(root)
+    let climbable = tags.get(states, "climbable")?
+    let fences = tags.get(states, "fences")?
+    let walls = tags.get(states, "walls")?
+    let dull = tags.get(states, "suppresses_bounce")?
+    let soft = tags.get(states, "fall_damage_resetting")?
+    let dams = tags.get(states, "blocks_fluid_flow")?
+    let solid = tags.get(states, "causes_suffocation")?
+    let shapes = minecraft.shapes.Shapes.new(states)
+    let surfaces: Vec<Surface> = []
+    for i in 0..states.len() {
+        let state = states.at(i)
+        let name = states.name(state)
+        let bare = name[10..name.len()].clone()
+        let s = surface(bare)
+        if climbable.contains(state) { s.flags = s.flags | CLIMBABLE }
+        if fences.contains(state) { s.flags = s.flags | FENCE }
+        if walls.contains(state) { s.flags = s.flags | WALL }
+        if dull.contains(state) { s.flags = s.flags | NO_BOUNCE }
+        if soft.contains(state) { s.flags = s.flags | RESETS_FALL }
+        if dams.contains(state) { s.flags = s.flags | STOPS_FLOW }
+        if suffocates(states, state, bare, solid.contains(state), shapes.is_full(state)) { s.flags = s.flags | SUFFOCATES }
+        if bare.ends_with("trapdoor") && (states.get(state, "open") ?? "") == "true" { s.flags = s.flags | OPEN_TRAPDOOR }
+        if bare == "bubble_column" && (states.get(state, "drag") ?? "") == "true" { s.effect = .BubblesDown }
+        surfaces.push(s)
+    }
+    Rules { states: move states, shapes: move shapes, surfaces: move surfaces }
+}
+
+@inline
+pub fn Rules.at(r: Rules, state: minecraft.block.State) -> Surface { r.surfaces[state.id.to_u64()] }
+
+@inline
+pub fn Rules.has(r: Rules, state: minecraft.block.State, flag: u32) -> bool { r.surfaces[state.id.to_u64()].flags & flag != 0 }
+
+@inline
+pub fn is_water(fluid: minecraft.block.Fluid) -> bool { fluid.kind is .Water | .FlowingWater }
+
+@inline
+pub fn is_lava(fluid: minecraft.block.Fluid) -> bool { fluid.kind is .Lava | .FlowingLava }
+
+@inline
+fn same(a: minecraft.block.Fluid, b: minecraft.block.Fluid) -> bool { is_water(a) == is_water(b) && is_lava(a) == is_lava(b) }
+
+@inline
+fn own_height(fluid: minecraft.block.Fluid) -> f32 { fluid.amount.to_f32() / 9.0 }
+
+pub fn height<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid) -> f32 {
+    if same(fluid, rules.states.fluid(level.block(pos.offset(0, 1, 0)))) { 1.0 } else { own_height(fluid) }
+}
+
+pub fn eye_height<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid) -> f32 {
+    if fluid.kind is .Water | .Lava && rules.states.sturdy(level.block(pos.offset(0, 1, 0)), .Down, .Full) { return 1.0 }
+    height(level, rules, pos, fluid)
+}
+
+fn holds<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid, side: minecraft.block.Side) -> bool {
+    let state = level.block(pos)
+    !same(rules.states.fluid(state), fluid) && !rules.has(state, ICE) && rules.states.sturdy(state, side, .Full)
+}
+
+pub fn flow<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft.phys.Pos, fluid: minecraft.block.Fluid) -> minecraft.phys.Vec3 {
+    let sides = [minecraft.block.Side.North, minecraft.block.Side.East, minecraft.block.Side.South, minecraft.block.Side.West]
+    let xs = [0i32, 1, 0, -1]
+    let zs = [-1i32, 0, 1, 0]
+    let out = minecraft.phys.ZERO
+    let own = own_height(fluid)
+    for i in 0..4u64 {
+        let beside = pos.offset(xs[i], 0, zs[i])
+        let state = level.block(beside)
+        let next = rules.states.fluid(state)
+        if !(next.kind is .Empty) && !same(next, fluid) { continue }
+        let there = own_height(next)
+        let drop = 0.0f32
+        if there > 0.0 {
+            drop = own - there
+        } else if !rules.has(state, STOPS_FLOW) {
+            let below = rules.states.fluid(level.block(beside.offset(0, -1, 0)))
+            if same(below, fluid) { drop = own - (own_height(below) - 0.8888889) }
+        }
+        if drop != 0.0 {
+            out.x = out.x + (xs[i].to_f32() * drop).to_f64()
+            out.z = out.z + (zs[i].to_f32() * drop).to_f64()
+        }
+    }
+    if fluid.falling {
+        for i in 0..4u64 {
+            let beside = pos.offset(xs[i], 0, zs[i])
+            if holds(level, rules, beside, fluid, sides[i]) || holds(level, rules, beside.offset(0, 1, 0), fluid, sides[i]) {
+                out = out.normalize().add(minecraft.phys.Vec3 { x: 0.0, y: -6.0, z: 0.0 })
+                break
+            }
+        }
+    }
+    out.normalize()
+}

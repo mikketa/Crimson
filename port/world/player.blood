@@ -1,0 +1,861 @@
+// Port of how the local player moves: the tick of LocalPlayer, Player, LivingEntity and Entity, without anything that is only seen or heard.
+// `Player.new` puts a player somewhere, then each `tick` takes the keys held during it. Set `yaw` and `pitch` before a tick to turn.
+// `teleport` keeps the speed, like the game. The player is only right about what it touches where chunks are loaded.
+// Not ported: elytra, riptide, vehicles, other entities, effects, enchantments and attributes, items in use, leather boots on powder snow,
+// sleeping, spectators, the world border, pistons that push. Damage doesn't stop the player, who never dies here.
+namespace minecraft.player
+
+const TURN: f64 = 0.017453292519943295
+const STEP: f32 = 0.6
+const GRAVITY: f64 = 0.08
+const SPRINT_WINDOW: i32 = 7
+
+@derive(Copy, Eq)
+pub enum Pose { Standing, Crouching, Swimming }
+
+@derive(Copy)
+pub struct Keys {
+    forward: bool = false, backward: bool = false, left: bool = false, right: bool = false
+    jump: bool = false, sneak: bool = false, sprint: bool = false
+}
+
+@derive(Copy)
+struct Wet { height: f64 = 0.0, eyes: bool = false }
+
+@derive(Copy)
+struct Current { height: f64 = 0.0, push: minecraft.phys.Vec3 = minecraft.phys.ZERO, count: i32 = 0 }
+
+@derive(Copy)
+struct Path { from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, wanted: Option<minecraft.phys.Vec3> = .None }
+
+pub struct Player {
+    at: minecraft.phys.Vec3
+    velocity: minecraft.phys.Vec3
+    yaw: f32
+    pitch: f32
+    pose: Pose
+    keys: Keys
+    on_ground: bool
+    against_wall: bool
+    grazes_wall: bool
+    against_floor_or_ceiling: bool
+    fall_distance: f64
+    sprinting: bool
+    swimming: bool
+    crouching: bool
+    flying: bool
+    may_fly: bool
+    fed: bool
+    auto_jump: bool
+    under_water: bool
+    water: Wet
+    lava: Wet
+    move_x: f32
+    move_z: f32
+    push_x: f32
+    push_z: f32
+    jumping: bool
+    support: Option<minecraft.phys.Pos>
+    unsupported: bool
+    stuck: minecraft.phys.Vec3
+    before: minecraft.phys.Vec3
+    path: Option<Path>
+    jump_delay: i32
+    sprint_time: i32
+    fly_time: i32
+    auto_jump_time: i32
+    fresh: bool
+}
+
+pub fn Player.new(at: minecraft.phys.Vec3) -> Player {
+    Player {
+        at: at, velocity: minecraft.phys.ZERO, yaw: 0.0, pitch: 0.0, pose: .Standing, keys: Keys {}, on_ground: false, against_wall: false
+        grazes_wall: false, against_floor_or_ceiling: false, fall_distance: 0.0, sprinting: false, swimming: false, crouching: false
+        flying: false, may_fly: false, fed: true, auto_jump: false, under_water: false, water: Wet {}, lava: Wet {}
+        move_x: 0.0, move_z: 0.0, push_x: 0.0, push_z: 0.0, jumping: false, support: .None, unsupported: false, stuck: minecraft.phys.ZERO
+        before: at, path: .None, jump_delay: 0, sprint_time: 0, fly_time: 0, auto_jump_time: 0, fresh: true
+    }
+}
+
+pub fn Player.teleport(mut p: Player, to: minecraft.phys.Vec3) { p.at = to }
+
+fn Pose.height(pose: Pose) -> f32 {
+    match pose {
+        .Standing => 1.8,
+        .Crouching => 1.5,
+        .Swimming => 0.6,
+    }
+}
+
+pub fn Player.eye(p: Player) -> minecraft.phys.Vec3 {
+    let up: f32 = match p.pose {
+        .Standing => 1.62,
+        .Crouching => 1.27,
+        .Swimming => 0.4,
+    }
+    minecraft.phys.Vec3 { y: p.at.y + up.to_f64(), ..p.at }
+}
+
+fn box_at(at: minecraft.phys.Vec3, pose: Pose) -> minecraft.phys.Aabb {
+    let half = (0.6f32 / 2.0).to_f64()
+    minecraft.phys.Aabb { x0: at.x - half, y0: at.y, z0: at.z - half, x1: at.x + half, y1: at.y + pose.height().to_f64(), z1: at.z + half }
+}
+
+pub fn Player.box(p: Player) -> minecraft.phys.Aabb { box_at(p.at, p.pose) }
+
+pub fn Player.viewer(p: Player) -> minecraft.shapes.Viewer {
+    minecraft.shapes.Viewer { y: p.at.y, descending: p.keys.sneak, fall_distance: p.fall_distance }
+}
+
+fn Player.in_water(p: Player) -> bool { p.water.height > 0.0 }
+
+fn Player.in_lava(p: Player) -> bool { !p.fresh && p.lava.height > 0.0 }
+
+fn Player.speed(p: Player) -> f32 {
+    let base = 0.1f32.to_f64()
+    (if p.sprinting { base * (1.0 + 0.3f32.to_f64()) } else { base }).to_f32()
+}
+
+fn Player.is_free<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, box: minecraft.phys.Aabb) -> bool {
+    minecraft.collision.is_free(level, rules.shapes, p.viewer(), box)
+}
+
+fn Player.fits<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, pose: Pose) -> bool {
+    p.is_free(level, rules, box_at(p.at, pose).inflate(-1.0e-7, -1.0e-7, -1.0e-7))
+}
+
+fn Player.push(mut p: Player, current: Current, scale: f64) {
+    if current.count == 0 || current.push.length_squared() < 1.0e-5f32.to_f64() { return }
+    let push = current.push.scale(1.0 / current.count.to_f64()).scale(scale)
+    if p.velocity.x.abs() < 0.003 && p.velocity.z.abs() < 0.003 && push.length_squared().sqrt() < 0.0045000000000000005 {
+        push = push.normalize().scale(0.0045000000000000005)
+    }
+    p.velocity = p.velocity.add(push)
+}
+
+fn Current.add(mut c: Current, flow: minecraft.phys.Vec3, height: f64) {
+    c.height = c.height.max(height)
+    c.push = c.push.add(if c.height < 0.4 { flow.scale(c.height) } else { flow })
+    c.count += 1
+}
+
+fn Player.soak<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    p.water = Wet {}
+    p.lava = Wet {}
+    let currents = [Current {}, Current {}]
+    let box = p.box().inflate(-0.001, -0.001, -0.001)
+    let low = minecraft.phys.Vec3 { x: box.x0, y: box.y0, z: box.z0 }.block()
+    let x1 = box.x1.ceil().to_i32() - 1
+    let y1 = box.y1.ceil().to_i32() - 1
+    let z1 = box.z1.ceil().to_i32() - 1
+    if !level.has_chunk(low.x - 1, low.z - 1) || !level.has_chunk(x1 + 1, low.z - 1) || !level.has_chunk(low.x - 1, z1 + 1) || !level.has_chunk(x1 + 1, z1 + 1) {
+        return
+    }
+    let feet = p.at.block()
+    let eye = p.eye().y
+    let still = [Wet {}, Wet {}, Wet {}, Wet {}]
+    for x in low.x..=x1 {
+        for y in low.y..=y1 {
+            for z in low.z..=z1 {
+                let pos = minecraft.phys.Pos { x: x, y: y, z: z }
+                let fluid = rules.states.fluid(level.block(pos))
+                if fluid.kind is .Empty { continue }
+                let bottom = y.to_f64()
+                let top = bottom + minecraft.movement.height(level, rules, pos, fluid).to_f64()
+                if top < box.y0 { continue }
+                let k: u64 = match fluid.kind {
+                    .Empty => 0,
+                    .Water => 0,
+                    .FlowingWater => 1,
+                    .Lava => 2,
+                    .FlowingLava => 3,
+                }
+                if x == feet.x && z == feet.z && eye >= bottom && eye <= bottom + minecraft.movement.eye_height(level, rules, pos, fluid).to_f64() { still[k].eyes = true }
+                still[k].height = (top - p.at.y).max(still[k].height)
+                if !p.flying { currents[k / 2].add(minecraft.movement.flow(level, rules, pos, fluid), still[k].height) }
+            }
+        }
+    }
+    p.water = Wet { height: still[0].height.max(still[1].height), eyes: still[0].eyes || still[1].eyes }
+    p.lava = Wet { height: still[2].height.max(still[3].height), eyes: still[2].eyes || still[3].eyes }
+    if p.in_water() { p.fall_distance = 0.0 }
+    if p.flying { return }
+    if p.in_water() { p.push(currents[0], 0.014) }
+    if p.lava.height > 0.0 { p.push(currents[1], if rules.fast_lava { 0.007 } else { 0.0023333333333333335 }) }
+}
+
+fn Player.on_pos<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, offset: f32) -> minecraft.phys.Pos {
+    let y = minecraft.mth.floor(p.at.y - offset.to_f64())
+    let .Some(support) = p.support else { return minecraft.phys.Pos { y: y, ..p.at.block() } }
+    if offset <= 1.0e-5f32 { return support }
+    let below = level.block(support)
+    if offset.to_f64() <= 0.5 && rules.has(below, minecraft.movement.FENCE) || rules.has(below, minecraft.movement.WALL) { return support }
+    minecraft.phys.Pos { y: y, ..support }
+}
+
+fn Player.ground<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules) -> minecraft.movement.Surface {
+    rules.at(level.block(p.on_pos(level, rules, 0.500001)))
+}
+
+fn Player.jump_factor<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules) -> f32 {
+    let here = rules.at(level.block(p.at.block())).jump
+    if here == 1.0 { p.ground(level, rules).jump } else { here }
+}
+
+fn Player.speed_factor<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules) -> f32 {
+    if p.flying { return 1.0 }
+    let here = rules.at(level.block(p.at.block()))
+    if here.flags & minecraft.movement.WATERY != 0 || here.speed != 1.0 { here.speed } else { p.ground(level, rules).speed }
+}
+
+fn Player.climbs<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules) -> bool {
+    if p.flying { return false }
+    let pos = p.at.block()
+    let state = level.block(pos)
+    if rules.has(state, minecraft.movement.CLIMBABLE) { return true }
+    if !rules.has(state, minecraft.movement.OPEN_TRAPDOOR) { return false }
+    let below = level.block(pos.offset(0, -1, 0))
+    rules.has(below, minecraft.movement.LADDER) && (rules.states.get(below, "facing") ?? "") == (rules.states.get(state, "facing") ?? "")
+}
+
+fn Player.lift(mut p: Player, y: f64) { p.velocity = p.velocity.add(minecraft.phys.Vec3 { x: 0.0, y: y, z: 0.0 }) }
+
+fn Player.accelerate(mut p: Player, speed: f32, input: minecraft.phys.Vec3) {
+    let length = input.length_squared()
+    if length < 1.0e-7 {
+        p.velocity = p.velocity.add(minecraft.phys.ZERO)
+        return
+    }
+    let m = (if length > 1.0 { input.normalize() } else { input }).scale(speed.to_f64())
+    let turn = (p.yaw * TURN.to_f32()).to_f64()
+    let sin = minecraft.mth.sin(turn).to_f64()
+    let cos = minecraft.mth.cos(turn).to_f64()
+    p.velocity = p.velocity.add(minecraft.phys.Vec3 { x: m.x * cos - m.z * sin, y: m.y, z: m.z * cos + m.x * sin })
+}
+
+fn Player.over_drop<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, x: f64, z: f64, depth: f64) -> bool {
+    let b = p.box()
+    p.is_free(level, rules, minecraft.phys.Aabb {
+        x0: b.x0 + 1.0e-7 + x, y0: b.y0 - depth - 1.0e-7, z0: b.z0 + 1.0e-7 + z, x1: b.x1 - 1.0e-7 + x, y1: b.y0, z1: b.z1 - 1.0e-7 + z
+    })
+}
+
+fn sign_of(v: f64) -> f64 { if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v } }
+
+fn shorter(v: f64, step: f64) -> f64 { if v.abs() <= 0.05 { 0.0 } else { v - step } }
+
+fn Player.held_back<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, wanted: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    let depth = STEP.to_f64()
+    if p.flying || wanted.y > 0.0 || !p.keys.sneak { return wanted }
+    if !p.on_ground && (p.fall_distance >= depth || p.over_drop(level, rules, 0.0, 0.0, depth - p.fall_distance)) { return wanted }
+    let x = wanted.x
+    let z = wanted.z
+    let step_x = sign_of(x) * 0.05
+    let step_z = sign_of(z) * 0.05
+    while x != 0.0 && p.over_drop(level, rules, x, 0.0, depth) { x = shorter(x, step_x) }
+    while z != 0.0 && p.over_drop(level, rules, 0.0, z, depth) { z = shorter(z, step_z) }
+    while x != 0.0 && z != 0.0 && p.over_drop(level, rules, x, z, depth) {
+        x = shorter(x, step_x)
+        z = shorter(z, step_z)
+    }
+    minecraft.phys.Vec3 { x: x, y: wanted.y, z: z }
+}
+
+fn heights(shapes: minecraft.shapes.Shapes, near: Vec<minecraft.shapes.Placed>, floor: f64, skipped: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for shape in near {
+        for edge in shapes.edges(shape, .Y) {
+            let h = (edge - floor).to_f32()
+            if h < 0.0 || h == skipped { continue }
+            if h > STEP { break }
+            let i = out.len()
+            let known = false
+            for other in out { known = known || other == h }
+            if known { continue }
+            out.push(h)
+            while i > 0 && out[i - 1] > h {
+                out[i] = out[i - 1]
+                i -= 1
+            }
+            out[i] = h
+        }
+    }
+    out
+}
+
+fn Player.stopped<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, wanted: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    let box = p.box()
+    let moved = wanted
+    if wanted.length_squared() != 0.0 {
+        moved = minecraft.collision.restrict(rules.shapes, minecraft.collision.touched(level, rules.shapes, p.viewer(), box.expand(wanted)), box, wanted)
+    }
+    let lands = wanted.y != moved.y && wanted.y < 0.0
+    if !(lands || p.on_ground) || wanted.x == moved.x && wanted.z == moved.z { return moved }
+    let start = if lands { box.offset(0.0, moved.y, 0.0) } else { box }
+    let reach = start.expand(minecraft.phys.Vec3 { x: wanted.x, y: STEP.to_f64(), z: wanted.z })
+    if !lands { reach = reach.expand(minecraft.phys.Vec3 { x: 0.0, y: (-1.0e-5f32).to_f64(), z: 0.0 }) }
+    let near = minecraft.collision.touched(level, rules.shapes, p.viewer(), reach)
+    for h in heights(rules.shapes, near, start.y0, moved.y.to_f32()) {
+        let up = minecraft.collision.restrict(rules.shapes, near, start, minecraft.phys.Vec3 { x: wanted.x, y: h.to_f64(), z: wanted.z })
+        if up.flat_squared() > moved.flat_squared() { return up.minus(minecraft.phys.Vec3 { x: 0.0, y: box.y0 - start.y0, z: 0.0 }) }
+    }
+    moved
+}
+
+fn Player.softens<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, moved: minecraft.phys.Vec3) -> bool {
+    let length = moved.length_squared().sqrt()
+    let to = p.at.add(moved.normalize().scale(if length < 8.0 { length } else { 8.0 }))
+    for pos in minecraft.phys.along(p.at, to) {
+        let state = level.block(pos)
+        if rules.has(state, minecraft.movement.RESETS_FALL) {
+            if rules.shapes.clip(minecraft.shapes.Placed { shape: minecraft.shapes.FULL, pos: pos }, p.at, to) is .Some(_) { return true }
+        }
+        let fluid = rules.states.fluid(state)
+        if minecraft.movement.is_water(fluid) && minecraft.collision.hit_fluid(fluid, pos, p.at, to) is .Some(_) { return true }
+    }
+    false
+}
+
+fn Player.find_support<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, moved: minecraft.phys.Vec3) {
+    if !p.on_ground {
+        p.unsupported = false
+        p.support = .None
+        return
+    }
+    let box = p.box()
+    let under = minecraft.phys.Aabb { y0: box.y0 - 1.0e-6, y1: box.y0, ..box }
+    let found = minecraft.collision.support(level, rules.shapes, p.viewer(), under, p.at)
+    if found is .Some(_) || p.unsupported {
+        p.support = found
+    } else {
+        found = minecraft.collision.support(level, rules.shapes, p.viewer(), under.offset(-moved.x, 0.0, -moved.z), p.at)
+        p.support = found
+    }
+    p.unsupported = found is .None
+}
+
+fn close(a: f64, b: f64) -> bool { (b - a).abs() < 1.0e-5f32.to_f64() }
+
+fn Player.grazes(p: Player, moved: minecraft.phys.Vec3) -> bool {
+    let turn = (p.yaw * TURN.to_f32()).to_f64()
+    let sin = minecraft.mth.sin(turn).to_f64()
+    let cos = minecraft.mth.cos(turn).to_f64()
+    let x = p.push_x.to_f64() * cos - p.push_z.to_f64() * sin
+    let z = p.push_z.to_f64() * cos + p.push_x.to_f64() * sin
+    let wanted = x * x + z * z
+    let done = moved.x * moved.x + moved.z * moved.z
+    if wanted < 1.0e-5f32.to_f64() || done < 1.0e-5f32.to_f64() { return false }
+    let cosine = (x * moved.x + z * moved.z) / (wanted * done).sqrt()
+    cosine <= 1.0 && cosine >= -1.0 && cosine.acos() < 0.13962634f32.to_f64()
+}
+
+fn Player.bounce(mut p: Player, on: minecraft.movement.Surface, wall_x: bool, wall_z: bool, lands: bool, moved: minecraft.phys.Vec3) {
+    let v = p.velocity
+    let out = v
+    if wall_x { out.x = -v.x * 0.0 }
+    if wall_z { out.z = -v.z * 0.0 }
+    if p.against_floor_or_ceiling {
+        let back = 0.0f64
+        if lands && -v.y > GRAVITY && !p.keys.sneak && on.flags & minecraft.movement.NO_BOUNCE == 0 { back = on.bounce.to_f64() }
+        let lift = 0.0f64
+        let drag = 1.0f64
+        if back > 0.0 {
+            let part = moved.y / v.y
+            lift = part * GRAVITY
+            drag = 1.0 + part * (slowed(0.98).to_f64() - 1.0)
+        }
+        out.y = (lift - v.y) * drag * back
+    }
+    p.velocity = out
+}
+
+fn slowed(friction: f32) -> f32 { minecraft.mth.clamp(1.0f32 - (1.0f32 - friction) * 1.0, 0.0, 1.0) }
+
+fn Player.go<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    let start = p.at
+    let wanted = p.velocity
+    if p.stuck.length_squared() > 1.0e-7 {
+        wanted = wanted.times(p.stuck.x, p.stuck.y, p.stuck.z)
+        p.stuck = minecraft.phys.ZERO
+        p.velocity = minecraft.phys.ZERO
+    }
+    wanted = p.held_back(level, rules, wanted)
+    let moved = p.stopped(level, rules, wanted)
+    let length = moved.length_squared()
+    if length > 1.0e-7 || wanted.length_squared() - length < 1.0e-7 {
+        if p.fall_distance != 0.0 && length >= 1.0 && p.softens(level, rules, moved) { p.fall_distance = 0.0 }
+        p.path = .Some(Path { from: p.at, to: p.at.add(moved), wanted: .Some(wanted) })
+        p.at = p.at.add(moved)
+    }
+    let wall_x = !close(wanted.x, moved.x)
+    let wall_z = !close(wanted.z, moved.z)
+    p.against_wall = wall_x || wall_z
+    p.against_floor_or_ceiling = wanted.y != moved.y
+    p.on_ground = p.against_floor_or_ceiling && wanted.y < 0.0
+    p.find_support(level, rules, moved)
+    p.grazes_wall = p.against_wall && p.grazes(moved)
+    let on = rules.at(level.block(p.on_pos(level, rules, 0.2)))
+    if !p.in_water() { p.soak(level, rules) }
+    if !p.in_water() && moved.y < 0.0 { p.fall_distance = p.fall_distance - moved.y.to_f32().to_f64() }
+    if p.on_ground { p.fall_distance = 0.0 }
+    let lands = p.on_ground
+    if wanted.y.abs() > 0.0 && p.against_floor_or_ceiling || p.against_wall { p.bounce(on, wall_x, wall_z, lands, moved) }
+    let factor = p.speed_factor(level, rules).to_f64()
+    p.velocity = p.velocity.times(factor, 1.0, factor)
+    p.look_for_step(level, rules, (p.at.x - start.x).to_f32(), (p.at.z - start.z).to_f32())
+}
+
+fn is_open<L: minecraft.collision.Level>(level: L, rules: minecraft.movement.Rules, viewer: minecraft.shapes.Viewer, pos: minecraft.phys.Pos) -> bool {
+    rules.shapes.collision(level.block(pos), pos, viewer).shape == minecraft.shapes.EMPTY
+}
+
+fn cross_up(v: minecraft.phys.Vec3) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { x: v.y * 0.0 - v.z * 1.0, y: v.z * 0.0 - v.x * 0.0, z: v.x * 1.0 - v.y * 0.0 } }
+
+fn spanning(a: minecraft.phys.Vec3, b: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+    minecraft.phys.Aabb { x0: a.x.min(b.x), y0: a.y.min(b.y), z0: a.z.min(b.z), x1: a.x.max(b.x), y1: a.y.max(b.y), z1: a.z.max(b.z) }
+}
+
+fn Player.look_for_step<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, dx: f32, dz: f32) {
+    if !p.auto_jump || p.auto_jump_time > 0 || !p.on_ground || p.keys.sneak || p.move_x * p.move_x + p.move_z * p.move_z <= 0.0 { return }
+    if p.jump_factor(level, rules) < 1.0 { return }
+    let begin = p.at
+    let end = begin.add(minecraft.phys.Vec3 { x: dx.to_f64(), y: 0.0, z: dz.to_f64() })
+    let d = minecraft.phys.Vec3 { x: dx.to_f64(), y: 0.0, z: dz.to_f64() }
+    let speed = p.speed()
+    let squared = d.length_squared().to_f32()
+    if squared <= 0.001 {
+        let x = speed * p.move_x
+        let z = speed * p.move_z
+        let turn = (p.yaw * TURN.to_f32()).to_f64()
+        let sin = minecraft.mth.sin(turn)
+        let cos = minecraft.mth.cos(turn)
+        d = minecraft.phys.Vec3 { x: (x * cos - z * sin).to_f64(), y: 0.0, z: (z * cos + x * sin).to_f64() }
+        squared = d.length_squared().to_f32()
+        if squared <= 0.001 { return }
+    }
+    let inverse = 1.0f32 / squared.to_f64().sqrt().to_f32()
+    let ahead = d.scale(inverse.to_f64())
+    let facing = minecraft.phys.direction(p.pitch, p.yaw)
+    if (facing.x * ahead.x + facing.z * ahead.z).to_f32() < -0.15 { return }
+    let viewer = p.viewer()
+    let box = p.box()
+    let ceiling = minecraft.phys.Vec3 { y: box.y1, ..p.at }.block()
+    if !is_open(level, rules, viewer, ceiling) { return }
+    ceiling = ceiling.offset(0, 1, 0)
+    if !is_open(level, rules, viewer, ceiling) { return }
+    let reach = minecraft.mth.max(speed * 7.0, 1.0f32 / inverse)
+    end = end.add(ahead.scale(reach.to_f64()))
+    let width = 0.6f32
+    let area = spanning(begin, end.add(minecraft.phys.Vec3 { x: 0.0, y: p.pose.height().to_f64(), z: 0.0 })).inflate(width.to_f64(), 0.0, width.to_f64())
+    let knee = minecraft.phys.Vec3 { x: 0.0, y: 0.51f32.to_f64(), z: 0.0 }
+    let side = cross_up(ahead).scale((width * 0.5).to_f64())
+    let left = spanning(begin.add(knee).minus(side), end.add(knee).minus(side))
+    let right = spanning(begin.add(knee).add(side), end.add(knee).add(side))
+    for shape in minecraft.collision.touched(level, rules.shapes, viewer, area) {
+        for b in rules.shapes.boxes(shape) {
+            if !b.intersects(left) && !b.intersects(right) { continue }
+            let above = b.center().block().offset(0, 1, 0)
+            let top = b.y1.to_f32()
+            let next = rules.shapes.collision(level.block(above), above, viewer)
+            if next.shape != minecraft.shapes.EMPTY {
+                top = rules.shapes.top(next).to_f32() + above.y.to_f32()
+                if top.to_f64() - p.at.y > 1.2f32.to_f64() { return }
+            }
+            let rise = (top.to_f64() - p.at.y).to_f32()
+            if rise > 0.5 && rise <= 1.2 { p.auto_jump_time = 1 }
+            return
+        }
+    }
+}
+
+fn Player.touch<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, pos: minecraft.phys.Pos, state: minecraft.block.State, precise: bool) {
+    let effect = rules.at(state).effect
+    let hold: Option<minecraft.phys.Vec3> = match effect {
+        .Web => .Some(minecraft.phys.Vec3 { x: 0.25, y: 0.05f32.to_f64(), z: 0.25 }),
+        .BerryBush => .Some(minecraft.phys.Vec3 { x: 0.8f32.to_f64(), y: 0.75, z: 0.8f32.to_f64() }),
+        .PowderSnow => {
+            if rules.at(level.block(p.at.block())).effect is .PowderSnow {
+                .Some(minecraft.phys.Vec3 { x: 0.9f32.to_f64(), y: 1.5, z: 0.9f32.to_f64() })
+            } else {
+                .None
+            }
+        },
+        _ => .None,
+    }
+    if hold is .Some(stuck) && !p.flying {
+        p.fall_distance = 0.0
+        p.stuck = stuck
+    }
+    if effect is .Honey { p.slide_down(pos) }
+    if effect is .BubblesUp | .BubblesDown && precise && !p.flying {
+        let above = level.block(pos.offset(0, 1, 0))
+        let open = rules.shapes.collision(above, pos, minecraft.shapes.Viewer.nobody()).shape == minecraft.shapes.EMPTY && rules.states.fluid(above).kind is .Empty
+        let v = p.velocity.y
+        p.velocity.y = if effect is .BubblesDown {
+            (v - 0.03).max(if open { -0.9 } else { -0.3 })
+        } else if open {
+            (v + 0.1).min(1.8)
+        } else {
+            (v + 0.06).min(0.7)
+        }
+        if !open { p.fall_distance = 0.0 }
+    }
+}
+
+fn Player.slide_down(mut p: Player, pos: minecraft.phys.Pos) {
+    let drag = 0.98f32.to_f64()
+    let falling = p.velocity.y / drag + 0.08
+    if p.on_ground || p.at.y > pos.y.to_f64() + 0.9375 - 1.0e-7 || falling >= -0.08 { return }
+    let dx = (pos.x.to_f64() + 0.5 - p.at.x).abs()
+    let dz = (pos.z.to_f64() + 0.5 - p.at.z).abs()
+    let reach = 0.4375 + (0.6f32 / 2.0).to_f64()
+    if !(dx + 1.0e-7 > reach || dz + 1.0e-7 > reach) { return }
+    let slow = if falling < -0.13 { -0.05 / falling } else { 1.0 }
+    p.velocity = minecraft.phys.Vec3 { x: p.velocity.x * slow, y: (-0.05 - 0.08) * drag, z: p.velocity.z * slow }
+    p.fall_distance = 0.0
+}
+
+fn Player.crosses(p: Player, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, b: minecraft.phys.Aabb) -> bool {
+    let box = box_at(from, p.pose)
+    let start = box.center()
+    let end = start.add(to.minus(from))
+    let wide = b.inflate((box.x1 - box.x0) * 0.5 - 1.0e-7, (box.y1 - box.y0) * 0.5 - 1.0e-7, (box.z1 - box.z0) * 0.5 - 1.0e-7)
+    wide.contains(end) || wide.contains(start) || wide.clip(start, end) is .Some(_)
+}
+
+fn Player.touch_along<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, mut seen: Set<minecraft.phys.Pos>, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, limit: i32) -> i32 {
+    let edge = 1.0e-5f32.to_f64()
+    let box = box_at(to, p.pose).inflate(-edge, -edge, -edge)
+    let far = to.minus(from).length_squared() > 0.9999900000002526 * 0.9999900000002526
+    let last: i32 = 0
+    for step in minecraft.phys.swept(from, to, box) {
+        if step.iteration >= limit { break }
+        last = step.iteration
+        let pos = step.pos
+        let state = level.block(pos)
+        let effect = rules.at(state).effect
+        if effect is .None || seen.contains(pos) { continue }
+        let unit = minecraft.phys.Aabb { x0: pos.x.to_f64(), y0: pos.y.to_f64(), z0: pos.z.to_f64(), x1: (pos.x + 1).to_f64(), y1: (pos.y + 1).to_f64(), z1: (pos.z + 1).to_f64() }
+        if effect is .PowderSnow && p.fall_distance > 2.5 {
+            let inside = false
+            for b in rules.shapes.boxes(rules.shapes.collision(state, pos, p.viewer())) { inside = inside || p.crosses(from, to, b) }
+            if !inside { continue }
+        }
+        let _ = seen.insert(pos)
+        p.touch(level, rules, pos, state, far || box.intersects(unit))
+    }
+    last + 1
+}
+
+fn Player.touch_blocks<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    let paths: Vec<Path> = []
+    if p.path is .Some(path) {
+        paths.push(path)
+        if p.at.minus(path.to).length_squared() > 9.9999994e-11f32.to_f64() { paths.push(Path { from: path.to, to: p.at }) }
+    } else {
+        paths.push(Path { from: p.before, to: p.at })
+    }
+    p.path = .None
+    if p.on_ground && rules.has(level.block(p.on_pos(level, rules, 0.2)), minecraft.movement.SLIME) {
+        let speed = p.velocity.y.abs()
+        if speed < 0.1 && !p.keys.sneak {
+            let slow = 0.4 + speed * 0.2
+            p.velocity = p.velocity.times(slow, 1.0, slow)
+        }
+    }
+    let seen: Set<minecraft.phys.Pos> = Set.new()
+    for path in paths {
+        let d = path.to.minus(path.from)
+        let left: i32 = 16
+        if path.wanted is .Some(wanted) && d.length_squared() > 0.0 {
+            let from = path.from
+            let z_first = wanted.x.abs() < wanted.z.abs()
+            for axis in 0..3i32 {
+                let to = from
+                if axis == 0 {
+                    to.y = from.y + d.y
+                } else if (axis == 1) == z_first {
+                    to.z = from.z + d.z
+                } else {
+                    to.x = from.x + d.x
+                }
+                if (if axis == 0 { d.y } else if (axis == 1) == z_first { d.z } else { d.x }) == 0.0 { continue }
+                left -= p.touch_along(level, rules, mut seen, from, to, left)
+                from = to
+            }
+        } else {
+            left -= p.touch_along(level, rules, mut seen, path.from, path.to, 16)
+        }
+        if left <= 0 { let _ = p.touch_along(level, rules, mut seen, path.to, path.to, 1) }
+    }
+}
+
+fn Player.jump<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    let power = 0.42f32 * p.jump_factor(level, rules)
+    if power <= 1.0e-5 { return }
+    p.velocity.y = power.to_f64().max(p.velocity.y)
+    if !p.sprinting { return }
+    let turn = (p.yaw * TURN.to_f32()).to_f64()
+    p.velocity = p.velocity.add(minecraft.phys.Vec3 { x: (-minecraft.mth.sin(turn)).to_f64() * 0.2, y: 0.0, z: minecraft.mth.cos(turn).to_f64() * 0.2 })
+}
+
+fn Player.jump_or_swim<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    if !p.jumping || p.flying {
+        p.jump_delay = 0
+        return
+    }
+    let depth = if p.in_lava() { p.lava.height } else { p.water.height }
+    let wet = p.in_water() && depth > 0.0
+    let shallow = 0.4f64
+    if wet && (!p.on_ground || depth > shallow) || p.in_lava() && !(p.on_ground && p.lava.height <= shallow) {
+        p.lift(0.04f32.to_f64())
+    } else if (p.on_ground || wet && depth <= shallow) && p.jump_delay == 0 {
+        p.jump(level, rules)
+        p.jump_delay = 10
+    }
+}
+
+fn Player.sink(p: Player, falling: bool, v: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    if p.sprinting { return v }
+    let slow = falling && (v.y - 0.005).abs() >= 0.003 && (v.y - GRAVITY / 16.0).abs() < 0.003
+    minecraft.phys.Vec3 { y: if slow { -0.003 } else { v.y - GRAVITY / 16.0 }, ..v }
+}
+
+fn Player.climb_out<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, old_y: f64) {
+    let v = p.velocity
+    if !p.against_wall { return }
+    let box = p.box().offset(v.x, v.y + 0.6f32.to_f64() - p.at.y + old_y, v.z)
+    if !p.is_free(level, rules, box) { return }
+    let a = minecraft.phys.Vec3 { x: box.x0, y: box.y0, z: box.z0 }.block()
+    let b = minecraft.phys.Vec3 { x: box.x1, y: box.y1, z: box.z1 }.block()
+    for z in a.z..=b.z {
+        for y in a.y..=b.y {
+            for x in a.x..=b.x {
+                if !(rules.states.fluid(level.block(minecraft.phys.Pos { x: x, y: y, z: z })).kind is .Empty) { return }
+            }
+        }
+    }
+    p.velocity.y = 0.3f32.to_f64()
+}
+
+fn Player.swim<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, input: minecraft.phys.Vec3) {
+    let falling = p.velocity.y <= 0.0
+    let old_y = p.at.y
+    let in_water = p.in_water()
+    let slow = (if p.sprinting { 0.9f32 } else { 0.8f32 }).to_f64()
+    p.accelerate(0.02, input)
+    p.go(level, rules)
+    if in_water {
+        if p.against_wall && p.climbs(level, rules) { p.velocity.y = 0.2 }
+        p.velocity = p.sink(falling, p.velocity.times(slow, 0.8f32.to_f64(), slow))
+    } else {
+        p.velocity = if p.lava.height <= 0.4 { p.sink(falling, p.velocity.times(0.5, 0.8f32.to_f64(), 0.5)) } else { p.velocity.scale(0.5) }
+        p.lift(-GRAVITY / 4.0)
+    }
+    p.climb_out(level, rules, old_y)
+}
+
+fn Player.on_ladder(mut p: Player, scaffolding: bool) {
+    p.fall_distance = 0.0
+    let limit = 0.15f32.to_f64()
+    let v = p.velocity
+    let y = v.y.max(-limit)
+    if y < 0.0 && !scaffolding && p.keys.sneak { y = 0.0 }
+    p.velocity = minecraft.phys.Vec3 { x: limited(v.x, limit), y: y, z: limited(v.z, limit) }
+}
+
+fn limited(v: f64, limit: f64) -> f64 { if v < -limit { -limit } else { v.min(limit) } }
+
+fn Player.walk<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, input: minecraft.phys.Vec3) {
+    let below = p.on_pos(level, rules, 0.500001)
+    let grip = if p.on_ground { slowed(rules.at(level.block(below)).friction) } else { 1.0f32 }
+    let speed = p.speed()
+    if !p.on_ground {
+        speed = if p.flying { if p.sprinting { 0.05f32 * 2.0 } else { 0.05f32 } } else if p.sprinting { 0.025999999f32 } else { 0.02f32 }
+    } else if grip.to_f64() > 0.6 {
+        speed = speed * (0.21600002f32 / (grip * grip * grip))
+    }
+    p.accelerate(speed, input)
+    if p.climbs(level, rules) { p.on_ladder(rules.has(level.block(p.at.block()), minecraft.movement.SCAFFOLDING)) }
+    p.go(level, rules)
+    let v = p.velocity
+    if (p.against_wall || p.jumping) && p.climbs(level, rules) { v.y = 0.2 }
+    let y = if level.has_chunk(below.x, below.z) { v.y - GRAVITY } else if p.at.y > level.min_y().to_f64() { -0.1 } else { 0.0 }
+    let drag = (grip * slowed(0.91)).to_f64()
+    p.velocity = minecraft.phys.Vec3 { x: v.x * drag, y: y * slowed(0.98).to_f64(), z: v.z * drag }
+}
+
+fn Player.travel<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    let input = minecraft.phys.Vec3 { x: p.push_x.to_f64(), y: 0.0, z: p.push_z.to_f64() }
+    if p.swimming {
+        let look = (-minecraft.mth.sin((p.pitch * TURN.to_f32()).to_f64())).to_f64()
+        let head = minecraft.phys.Vec3 { y: p.at.y + 1.0 - 0.1, ..p.at }.block()
+        if look <= 0.0 || p.jumping || !(rules.states.fluid(level.block(head)).kind is .Empty) {
+            p.lift((look - p.velocity.y) * (if look < -0.2 { 0.085 } else { 0.06 }))
+        }
+    }
+    let rise = p.velocity.y
+    if (p.in_water() || p.in_lava()) && !p.flying { p.swim(level, rules, input) } else { p.walk(level, rules, input) }
+    if p.flying { p.velocity.y = rise * 0.6 }
+}
+
+fn Player.stifles<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, x: i32, z: i32) -> bool {
+    let b = p.box()
+    let area = minecraft.phys.Aabb { x0: x.to_f64(), y0: b.y0, z0: z.to_f64(), x1: x.to_f64() + 1.0, y1: b.y1, z1: z.to_f64() + 1.0 }.inflate(-1.0e-7, -1.0e-7, -1.0e-7)
+    for shape in minecraft.collision.touched(level, rules.shapes, p.viewer(), area) {
+        if rules.has(level.block(shape.pos), minecraft.movement.SUFFOCATES) { return true }
+    }
+    false
+}
+
+fn Player.leave_wall<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, dx: f64, dz: f64) {
+    let x = p.at.x + dx
+    let z = p.at.z + dz
+    let bx = minecraft.mth.floor(x)
+    let bz = minecraft.mth.floor(z)
+    if !p.stifles(level, rules, bx, bz) { return }
+    let inside_x = x - bx.to_f64()
+    let inside_z = z - bz.to_f64()
+    let edges = [inside_x, 1.0 - inside_x, inside_z, 1.0 - inside_z]
+    let xs = [-1i32, 1, 0, 0]
+    let zs = [0i32, 0, -1, 1]
+    let best = std.u64.MAX
+    let least = minecraft.phys.FAR
+    for i in 0..4u64 {
+        if edges[i] < least && !p.stifles(level, rules, bx + xs[i], bz + zs[i]) {
+            least = edges[i]
+            best = i
+        }
+    }
+    if best == std.u64.MAX { return }
+    if best < 2 { p.velocity.x = 0.1 * xs[best].to_f64() } else { p.velocity.z = 0.1 * zs[best].to_f64() }
+}
+
+fn axis_of(positive: bool, negative: bool) -> f32 { if positive == negative { 0.0 } else if positive { 1.0 } else { -1.0 } }
+
+fn Player.read_keys(mut p: Player, keys: Keys) {
+    p.keys = keys
+    let x = axis_of(keys.left, keys.right)
+    let z = axis_of(keys.forward, keys.backward)
+    let length = (x * x + z * z).to_f64().sqrt().to_f32()
+    p.move_x = if length < 1.0e-4 { 0.0 } else { x / length }
+    p.move_z = if length < 1.0e-4 { 0.0 } else { z / length }
+}
+
+fn Player.can_sprint(p: Player, in_shallows: bool) -> bool { (p.fed || p.may_fly) && (in_shallows || !p.in_water() || p.under_water) }
+
+fn Player.is_slow(p: Player) -> bool { p.crouching || p.pose is .Swimming && !p.in_water() }
+
+fn Player.sprint(mut p: Player, was_sneaking: bool, was_forward: bool) {
+    let forward = p.move_z > 1.0e-5
+    if was_sneaking || p.keys.backward { p.sprint_time = 0 }
+    if !p.sprinting && forward && p.can_sprint(p.flying) && (!p.is_slow() || p.under_water) {
+        if !was_forward {
+            if p.sprint_time > 0 { p.sprinting = true } else { p.sprint_time = SPRINT_WINDOW }
+        }
+        if p.keys.sprint { p.sprinting = true }
+    }
+    if !p.sprinting { return }
+    let stops = if p.swimming {
+        !p.can_sprint(true) || !p.in_water() || !forward && !p.on_ground && !p.keys.sneak
+    } else {
+        !p.can_sprint(p.flying) || !forward || p.against_wall && !p.grazes_wall
+    }
+    if stops { p.sprinting = false }
+}
+
+fn Player.push_input(mut p: Player) {
+    p.jumping = p.keys.jump
+    p.push_x = p.move_x
+    p.push_z = p.move_z
+    if p.move_x * p.move_x + p.move_z * p.move_z == 0.0 { return }
+    let x = p.move_x * 0.98
+    let z = p.move_z * 0.98
+    if p.is_slow() {
+        x = x * 0.3
+        z = z * 0.3
+    }
+    let length = (x * x + z * z).to_f64().sqrt().to_f32()
+    p.push_x = x
+    p.push_z = z
+    if length <= 0.0 { return }
+    x = x * (1.0f32 / length)
+    z = z * (1.0f32 / length)
+    let slope = if z.abs() > x.abs() { x.abs() / z.abs() } else { z.abs() / x.abs() }
+    let square = (1.0f32 + slope * slope).to_f64().sqrt().to_f32()
+    let full = minecraft.mth.min(length * square, 1.0)
+    p.push_x = x * full
+    p.push_z = z * full
+}
+
+fn Player.live<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, keys: Keys) {
+    if p.sprint_time > 0 { p.sprint_time -= 1 }
+    let was_jumping = p.keys.jump
+    let was_sneaking = p.keys.sneak
+    let was_forward = p.move_z > 1.0e-5
+    p.crouching = !p.flying && !p.swimming && p.fits(level, rules, .Crouching) && (p.keys.sneak || !p.fits(level, rules, .Standing))
+    p.read_keys(keys)
+    let jumped_alone = p.auto_jump_time > 0
+    if jumped_alone {
+        p.auto_jump_time -= 1
+        p.keys.jump = true
+    }
+    let reach = 0.6f32.to_f64() * 0.35
+    p.leave_wall(level, rules, -reach, reach)
+    p.leave_wall(level, rules, -reach, -reach)
+    p.leave_wall(level, rules, reach, -reach)
+    p.leave_wall(level, rules, reach, reach)
+    p.sprint(was_sneaking, was_forward)
+    if p.may_fly && !was_jumping && p.keys.jump && !jumped_alone {
+        if p.fly_time == 0 {
+            p.fly_time = 7
+        } else if !p.swimming {
+            p.flying = !p.flying
+            if p.flying && p.on_ground { p.jump(level, rules) }
+            p.fly_time = 0
+        }
+    }
+    if p.in_water() && p.keys.sneak && !p.flying { p.lift((-0.04f32).to_f64()) }
+    if p.flying && p.keys.sneak != p.keys.jump {
+        p.lift(((if p.keys.jump { 1.0f32 } else { -1.0f32 }) * 0.05 * 3.0).to_f64())
+    }
+    if p.fly_time > 0 { p.fly_time -= 1 }
+    if p.flying { p.fall_distance = 0.0 }
+    if p.jump_delay > 0 { p.jump_delay -= 1 }
+    if p.velocity.flat_squared() < 9.0e-6 {
+        p.velocity.x = 0.0
+        p.velocity.z = 0.0
+    }
+    if p.velocity.y.abs() < 0.003 { p.velocity.y = 0.0 }
+    p.push_input()
+    p.jump_or_swim(level, rules)
+    p.travel(level, rules)
+    p.touch_blocks(level, rules)
+    if p.on_ground { p.flying = false }
+}
+
+fn Player.stand<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules) {
+    if !p.fits(level, rules, .Swimming) { return }
+    let wanted = if p.swimming { Pose.Swimming } else if p.keys.sneak && !p.flying { Pose.Crouching } else { Pose.Standing }
+    p.pose = if p.fits(level, rules, wanted) { wanted } else if p.fits(level, rules, .Crouching) { Pose.Crouching } else { Pose.Swimming }
+}
+
+pub fn Player.tick<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, keys: Keys) {
+    p.before = p.at
+    p.under_water = p.water.eyes
+    p.soak(level, rules)
+    if p.flying {
+        p.swimming = false
+    } else if p.swimming {
+        p.swimming = p.sprinting && p.in_water()
+    } else {
+        p.swimming = p.sprinting && p.under_water && minecraft.movement.is_water(rules.states.fluid(level.block(p.at.block())))
+    }
+    if p.in_lava() { p.fall_distance = p.fall_distance * 0.5 }
+    p.fresh = false
+    p.live(level, rules, keys)
+    let edge = 29999999.0f64
+    p.at.x = limited(p.at.x, edge)
+    p.at.z = limited(p.at.z, edge)
+    p.stand(level, rules)
+}

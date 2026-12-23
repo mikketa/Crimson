@@ -1,0 +1,120 @@
+// The movement of the player, in the same order as tools/PlayerOracle.java: what each block does, then random keys for thousands of ticks
+// in the worlds of parity/shapes.blood and on generated terrain. Everything that moves the player is compared after each tick.
+namespace minecraft.player_parity
+
+struct Walk { r: minecraft.random.RandomSource, keys: minecraft.player.Keys, motion: u64 = 0, state: u64 = 0, aims: u64 = 0 }
+
+fn mix_f(h: u64, v: f64) -> u64 { minecraft.parity.mix(h, v.to_bits()) }
+
+fn dump_rules(mut b: std.bytes.Bytes, rules: minecraft.movement.Rules) {
+    let traits: u64 = 0
+    for i in 0..rules.states.len() {
+        let state = rules.states.at(i)
+        let s = rules.at(state)
+        for v in [s.friction, s.speed, s.jump, s.bounce] { traits = minecraft.parity.mix(traits, v.to_bits().to_u64()) }
+        traits = minecraft.parity.mix(traits, if rules.has(state, minecraft.movement.SUFFOCATES) { 1 } else { 0 })
+        if i % 100 == 99 { minecraft.parity.line(mut b, "footing", traits) }
+    }
+    minecraft.parity.line(mut b, "footing", traits)
+}
+
+fn chance(mut r: minecraft.random.RandomSource, percent: i32) -> bool { r.next_int_bounded(100) < percent }
+
+fn Walk.keys(mut w: Walk) {
+    if w.r.next_int_bounded(8) != 0 { return }
+    w.keys = minecraft.player.Keys {
+        forward: chance(mut w.r, 75), backward: chance(mut w.r, 12), left: chance(mut w.r, 20), right: chance(mut w.r, 20)
+        jump: chance(mut w.r, 40), sneak: chance(mut w.r, 25), sprint: chance(mut w.r, 40)
+    }
+}
+
+fn Walk.note(mut w: Walk, p: minecraft.player.Player) {
+    for v in [p.at.x, p.at.y, p.at.z, p.velocity.x, p.velocity.y, p.velocity.z] { w.motion = mix_f(w.motion, v) }
+    let h = mix_f(mix_f(mix_f(w.state, p.fall_distance), p.water.height), p.lava.height)
+    for v in [p.stuck.x, p.stuck.y, p.stuck.z] { h = mix_f(h, v) }
+    let pose: u64 = match p.pose {
+        .Standing => 0,
+        .Crouching => 5,
+        .Swimming => 3,
+    }
+    let flags = [
+        p.on_ground, p.against_wall, p.grazes_wall, p.against_floor_or_ceiling, p.sprinting, p.swimming, p.crouching, p.flying, p.jumping
+        p.under_water, p.water.eyes, p.lava.eyes, p.unsupported,
+    ]
+    for f in flags { pose = pose * 2 + (if f { 1 } else { 0 }) }
+    h = minecraft.parity.mix(h, pose)
+    for v in [p.jump_delay, p.sprint_time, p.fly_time, p.auto_jump_time] { h = minecraft.parity.mix(h, v.to_u32().to_u64()) }
+    for v in [p.push_x, p.push_z] { h = minecraft.parity.mix(h, v.to_bits().to_u64()) }
+    h = mix_f(mix_f(h, p.eye().y), p.box().y1)
+    if p.support is .Some(s) {
+        for v in [s.x, s.y, s.z] { h = minecraft.parity.mix(h, v.to_u32().to_u64()) }
+    }
+    w.state = h
+}
+
+fn dump_walk(mut b: std.bytes.Bytes, level: minecraft.shapes_parity.Cells, mut rules: minecraft.movement.Rules, seed: i64, x: i32, z: i32, floor: i32, height: i32) {
+    let w = Walk { r: minecraft.parity.source(false, seed), keys: minecraft.player.Keys {} }
+    let p = minecraft.player.Player.new(minecraft.phys.Vec3 { x: x.to_f64(), y: floor.to_f64(), z: z.to_f64() })
+    p.auto_jump = seed % 2 == 0
+    p.may_fly = seed % 4 == 3
+    rules.fast_lava = seed % 3 == 1
+    for i in 0..2400u64 {
+        if i % 120 == 0 {
+            let dx = w.r.next_double() * 40.0 - 20.0
+            let dy = w.r.next_int_bounded(height)
+            let dz = w.r.next_double() * 40.0 - 20.0
+            if w.r.next_int_bounded(4) == 0 {
+                dx = (w.r.next_int_bounded(80) - 40).to_f64() / 2.0
+                dz = dx
+            }
+            p.teleport(minecraft.phys.Vec3 { x: x.to_f64() + dx, y: (floor + dy).to_f64(), z: z.to_f64() + dz })
+            p.fed = w.r.next_int_bounded(8) != 0
+            if w.r.next_int_bounded(3) == 0 {
+                let push = if w.r.next_int_bounded(3) == 0 { 3.0f64 } else { 1.0f64 }
+                let vx = w.r.next_double() * 2.0 - 1.0
+                let vy = w.r.next_double() * 4.0 - 3.0
+                let vz = w.r.next_double() * 2.0 - 1.0
+                p.velocity = minecraft.phys.Vec3 { x: vx, y: vy, z: vz }.scale(push)
+            }
+        }
+        w.keys()
+        if w.r.next_int_bounded(4) == 0 {
+            p.yaw = p.yaw + (w.r.next_float() * 60.0 - 30.0)
+            p.pitch = w.r.next_float() * 180.0 - 90.0
+        }
+        if w.r.next_int_bounded(60) == 0 { p.yaw = (w.r.next_int_bounded(8) * 45).to_f32() }
+        p.tick(level, rules, w.keys)
+        w.note(p)
+        if i % 8 == 0 {
+            let eye = p.eye()
+            let aim = eye.add(minecraft.phys.direction(p.pitch, p.yaw).scale(4.5))
+            w.aims = minecraft.shapes_parity.mix_hit(w.aims, minecraft.collision.clip(level, rules.states, rules.shapes, p.viewer(), eye, aim, .Outline, .Ignored))
+        }
+        if i % 40 == 39 {
+            minecraft.parity.line(mut b, "player_motion", w.motion)
+            minecraft.parity.line(mut b, "player_state", w.state)
+            minecraft.parity.line(mut b, "player_aims", w.aims)
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let rules = minecraft.movement.Rules.new(root, minecraft.block.States.new())?
+    dump_rules(mut b, rules)
+    for seed in 0..48i64 {
+        let level = minecraft.shapes_parity.Cells.new(100 + seed, 80 + (seed % 5).to_i32() * 60)
+        dump_walk(mut b, level, mut rules, seed, 0, 0, 1, 34)
+    }
+    let g = minecraft.generator.Generator.load(root, "minecraft:overworld", 7)?
+    let r = minecraft.parity.source(false, 7)
+    for seed in 0..12i64 {
+        let x = r.next_int_bounded(2000) - 1000
+        let z = r.next_int_bounded(2000) - 1000
+        let level = minecraft.shapes_parity.Cells { chunks: [], x: x, z: z, size: 3, repeats: false }
+        for i in 0..9i32 { level.chunks.push(g.fill(x + i % 3, z + i / 3)) }
+        dump_walk(mut b, level, mut rules, 1000 + seed, x * 16 + 24, z * 16 + 24, 20, 90)
+    }
+}

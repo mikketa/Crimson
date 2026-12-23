@@ -291,6 +291,7 @@ public class Oracle {
         FeaturesOracle.dump(Path.of(args[0]).resolveSibling("features.txt"));
         StructuresOracle.dump();
         ShapesOracle.dump(lookup);
+        PlayerOracle.dump(lookup);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

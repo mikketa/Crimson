@@ -56,6 +56,7 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | |
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
+| [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 
 ## Rules
