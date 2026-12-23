@@ -1,5 +1,46 @@
 # Contributing
 
+## Getting started
+
+Install [Blood 0.0.19](https://github.com/anomalyco/blood#get-started), then:
+
+```sh
+git clone https://github.com/mikketa/Crimson
+cd Crimson/port
+blood test
+```
+
+To draw a slice of terrain, extract `data/minecraft/worldgen` from your `26.3.jar`, then:
+
+```sh
+blood build minecraft.main -o crimson
+./crimson slice path/to/data 42 slice.bmp
+```
+
+To compare the port with the game:
+
+```sh
+MC_JAR=path/to/26.3.jar MC_LIBS=path/to/libraries MC_JAVA=path/to/jdk-25 ./tools/parity.sh
+```
+
+> [!TIP]
+> `MC_JAR` and `MC_LIBS` are in the `versions/26.3` and `libraries` folders of your Minecraft installation.
+
+Development builds will have an offline, local-only mode. It will not be included in releases.
+
+## What is ported
+
+| Module | Ported | Missing |
+|---|---|---|
+| [`util/mth`](port/util/mth.blood) | Functions used so far | Everything else |
+| [`levelgen/random`](port/levelgen/random.blood) | Legacy and Xoroshiro generators, positional factories, gaussians | Codecs |
+| [`levelgen/synth`](port/levelgen/synth.blood) | Perlin, simplex, smeared and blended noise, noise stacks, normal noise, Nether variant, End islands | Codecs |
+| [`levelgen/density`](port/levelgen/density.blood) | Every density function, sampled by point or by volume, with caches | Blending with old chunks, structure terrain |
+| [`levelgen/density_json`](port/levelgen/density_json.blood) | Density functions and noises read from your copy of the game | Noises that aren't normalized |
+| [`levelgen/aquifer`](port/levelgen/aquifer.blood) | Underground water and lava levels, barriers, fluid updates | |
+| [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | Surface rules, carvers, features |
+| [`world`](port/world/chunk.blood) | Named blocks, chunks, world generation heightmaps | Block registry, palettes, light |
+
 ## Rules
 
 - **No comments in code.** Only a header at the top of the file, to explain the file. `port/tools/check_comments.py` enforces it.
