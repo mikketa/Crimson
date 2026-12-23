@@ -808,17 +808,18 @@ fn Hall.play(mut h: Hall, mut b: std.bytes.Bytes) needs { std.sys.Fs } {
         let center = h.t.somewhere()
         h.furnish(center)
         h.t.g.world.settle()
-        h.t.g.creative = h.t.roll(4) == 0
-        h.t.player.may_fly = h.t.g.creative
+        let creative = h.t.roll(4) == 0
+        h.t.player.may_fly = creative
         h.t.player.flying = false
-        h.t.g.inventory = minecraft.inventory.Inventory.new()
+        h.t.g.inventory = minecraft.store.Owner.new()
+        h.t.g.inventory.creative = creative
         let tool = h.pick(PICKS)
         if tool != "air" { h.t.g.inventory.put(0, h.t.g.world.items.stack(tool)) }
         for slot in 1..4u64 {
             let name = h.pick(HELD)
             if name == "air" { continue }
             let item = h.t.g.world.items.find(name) ?? 0
-            h.t.g.inventory.put(slot, h.t.g.world.items.stack(name, h.t.g.world.items.limit(item)))
+            h.t.g.inventory.put(slot, h.t.g.world.items.stack(name, h.t.g.world.rules.kinds.of(item).limit))
         }
         let up = 1.0 + h.t.roll(8).to_f64()
         h.t.player.teleport(minecraft.phys.Vec3 { x: center.x.to_f64() + 0.5, y: center.y.to_f64() + up, z: center.z.to_f64() + 0.5 })
