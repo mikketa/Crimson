@@ -133,7 +133,9 @@ fn squared(v: f64) -> f64 { v * v }
 fn ellipse_distance(x: i32, z: i32, center: minecraft.pos.Pos, a: i32, c: i32, angle: f64) -> f64 {
     let dx = (x - center.x).to_f64()
     let dz = (z - center.z).to_f64()
-    squared((dx * angle.cos() - dz * angle.sin()) / a.to_f64()) + squared((dx * angle.sin() + dz * angle.cos()) / c.to_f64()) - 1.0
+    let sine = minecraft.libm.sin(angle)
+    let cosine = minecraft.libm.cos(angle)
+    squared((dx * cosine - dz * sine) / a.to_f64()) + squared((dx * sine + dz * cosine) / c.to_f64()) - 1.0
 }
 
 fn round_radius(mut random: minecraft.random.RandomSource, y: i32, height: i32, width: i32) -> i32 {

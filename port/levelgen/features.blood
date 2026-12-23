@@ -141,8 +141,8 @@ fn Recipes.ore(
     let direction = (random.next_float() * PI).to_f64()
     let spread = size.to_f32() / 8.0
     let max_radius = ceil((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0)
-    let dx = direction.sin() * spread.to_f64()
-    let dz = direction.cos() * spread.to_f64()
+    let dx = minecraft.libm.sin(direction) * spread.to_f64()
+    let dz = minecraft.libm.cos(direction) * spread.to_f64()
     let y0 = (origin.y + random.next_int_bounded(3) - 2).to_f64()
     let y1 = (origin.y + random.next_int_bounded(3) - 2).to_f64()
     let from = Ball { x: origin.x.to_f64() + dx, y: y0, z: origin.z.to_f64() + dz, r: 0.0 }

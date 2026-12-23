@@ -1,0 +1,67 @@
+// Sine, cosine, logarithm and power of a million doubles, in the same order as tools/LibmOracle.java.
+namespace minecraft.libm_parity
+
+fn small(mut r: minecraft.random.RandomSource, bits: i32) -> f64 {
+    let place = 1023 - r.next_int_bounded(bits)
+    std.f64.from_bits(place.to_u64() << 52) * (r.next_double() * 2.0 - 1.0)
+}
+
+fn angle(mut r: minecraft.random.RandomSource, kind: u64) -> f64 {
+    match kind {
+        0 => r.next_double() * 14.0 - 7.0,
+        1 => (r.next_float() * 3.1415927).to_f64(),
+        2 => r.next_double() * 180000.0 - 90000.0,
+        _ => small(mut r, 1000),
+    }
+}
+
+fn base(mut r: minecraft.random.RandomSource, kind: u64) -> f64 {
+    match kind {
+        0 => r.next_double() + 0.000000001,
+        1 => 0.93 + r.next_double() * 0.14,
+        2 => std.f64.from_bits((r.next_int_bounded(2045).to_u64() + 1) << 52) * (r.next_double() + 1.0),
+        _ => (r.next_float() * 100.0).to_f64() + 0.5,
+    }
+}
+
+fn exponent(mut r: minecraft.random.RandomSource, kind: u64) -> f64 {
+    match kind {
+        0 => if r.next_boolean() { 1.3333333333333333 } else { 0.6666666666666666 },
+        1 => small(mut r, 80) * 1000000000000.0,
+        2 => r.next_double() * 6.0 - 3.0,
+        _ => r.next_int_bounded(401).to_f64() * 0.5 - 100.0,
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes) {
+    let r = minecraft.random.RandomSource.xoroshiro(20260303)
+    for i in 0..1024u64 {
+        let sine: u64 = 0
+        let cosine: u64 = 0
+        let logarithm: u64 = 0
+        let power: u64 = 0
+        for _ in 0..256u64 {
+            let a = angle(mut r, i % 4)
+            sine = minecraft.parity.mix(sine, minecraft.libm.sin(a).to_bits())
+            cosine = minecraft.parity.mix(cosine, minecraft.libm.cos(a).to_bits())
+            let x = base(mut r, i % 4)
+            logarithm = minecraft.parity.mix(logarithm, minecraft.libm.log(x).to_bits())
+            power = minecraft.parity.mix(power, minecraft.libm.pow(x, exponent(mut r, i % 4)).to_bits())
+        }
+        minecraft.parity.line(mut b, "math_sin", sine)
+        minecraft.parity.line(mut b, "math_cos", cosine)
+        minecraft.parity.line(mut b, "math_log", logarithm)
+        minecraft.parity.line(mut b, "math_pow", power)
+    }
+    for place in 0..4096u64 {
+        let hash: u64 = 0
+        for _ in 0..64u64 {
+            let x = std.f64.from_bits(0x3FE0000000000000 | (place << 40) | (r.next_long().to_u64() & 0xFFFFFFFFFF))
+            hash = minecraft.parity.mix(hash, minecraft.libm.log(x).to_bits())
+            hash = minecraft.parity.mix(hash, minecraft.libm.pow(x, 1.3333333333333333).to_bits())
+        }
+        let tiny = std.f64.from_bits(place >> 1 << (place % 40))
+        hash = minecraft.parity.mix(hash, minecraft.libm.sin(tiny).to_bits())
+        minecraft.parity.line(mut b, "math_place", hash)
+    }
+}

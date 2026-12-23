@@ -26,8 +26,8 @@ fn find_edge(l: minecraft.level.Level, start: minecraft.pos.Pos, range: i32, ste
 fn dripstone_height(distance: f64, radius: f64, scale: f64, bluntness: f64) -> f64 {
     let d = if distance < bluntness { bluntness } else { distance }
     let r = d / radius * 0.384
-    let first = 0.75 * minecraft.mth.power(r, 1.3333333333333333)
-    let second = minecraft.mth.power(r, 0.6666666666666666)
+    let first = 0.75 * minecraft.libm.pow(r, 1.3333333333333333)
+    let second = minecraft.libm.pow(r, 0.6666666666666666)
     let third = 0.3333333333333333 * minecraft.mth.log(r)
     let height = scale * (first - second - third)
     (if height > 0.0 { height } else { 0.0 }) / 0.384 * radius

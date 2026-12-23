@@ -1,0 +1,230 @@
+// Math.sin, Math.cos, Math.log and Math.pow as HotSpot computes them on x86-64, down to the last bit.
+// Java doesn't call its FdLibm there but code from Intel's math library, whose tables are in libm_tables.blood.
+// The order of operations is that of the machine code, which keeps the rounding error of each sum apart. No result is rounded twice.
+// The logarithm starts from RCPPS, an approximation that each processor family makes its own way: Java itself may differ in the last
+// bit from one machine to another. The steps here are those of the machine that compares the port with Java.
+// sin and cos take angles up to 90000. log and the base of pow must be ordinary positive numbers.
+namespace minecraft.libm
+
+const LIMIT: f64 = 90000.0
+const TINY: u64 = 0x3030
+const STEPS_PER_RADIAN: u64 = 0x40245F306DC9C883
+const STEP_1: u64 = 0x3FB921FB54400000
+const STEP_2: u64 = 0x3D90B4611A600000
+const STEP_3: u64 = 0x3B63198A2E037073
+
+@inline
+fn f(bits: u64) -> f64 { std.f64.from_bits(bits) }
+
+@inline
+fn keep(v: f64, mask: u64) -> f64 { f(v.to_bits() & mask) }
+
+fn wave(x: f64, shift: i64) -> f64 {
+    let half = f(0x3FE0000000000000 | (x.to_bits() & 0x8000000000000000))
+    let steps = (f(STEPS_PER_RADIAN) * x + half).to_i64()
+    let n = steps.to_f64()
+    let row = ((steps + shift) & 63).to_u64() * 4
+    let curve = f(SINES[row])
+    let sine = f(SINES[row + 1])
+    let slope = f(SINES[row + 3])
+    let first = x - f(STEP_1) * n
+    let second = f(STEP_2) * n
+    let r = first - second
+    let error = f(STEP_3) * n - ((first - r) - second)
+    let r2 = r * r
+    let r4 = r2 * r2
+    let odd = (f(0x3F81111111111111) * r2 + f(0xBFC5555555555555)) + (f(0x3EC71DE3A556C734) * first * r + f(0xBF2A01A01A01A01A)) * r4
+    let even = (f(0x3FA5555555555555) * r2 + f(0xBFE0000000000000)) + (f(0x3EFA01A01A01A01A) * first * r + f(0xBF56C16C16C16C17)) * r4
+    let cosine = curve + slope
+    let steep = slope * r
+    let bent = r * curve
+    let middle = steep + sine
+    let high = bent + middle
+    let low = error * (sine * r - cosine) + f(SINES[row + 2])
+    low = low + ((sine - middle) + steep)
+    low = low + ((middle - high) + bent)
+    low = low + odd * (cosine * r * r2)
+    low = low + even * (sine * r2)
+    high + low
+}
+
+pub fn sin(x: f64) -> f64 {
+    assert x.abs() < LIMIT
+    let size = (x.to_bits() >> 48) & 0x7FFF
+    if size >= TINY { return wave(x, 0) }
+    if size < 16 { x * f(0x3FEFFFFFFFFFFFFF) } else { (x * f(0x4360000000000000) - x) * f(0x3C80000000000000) }
+}
+
+pub fn cos(x: f64) -> f64 {
+    assert x.abs() < LIMIT
+    if (x.to_bits() >> 48) & 0x7FFF >= TINY { wave(x, 16) } else { 1.0 - x.abs() }
+}
+
+@inline
+fn mantissa(x: f64) -> f64 { f((x.to_bits() & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000) }
+
+@inline
+fn exponent(x: f64) -> i32 { (x.to_bits() >> 52).to_i32() - 1023 }
+
+fn step(steps: [u16], m: f64, guess: f64) -> u64 {
+    let place = (m.to_bits() >> 40) & 0xFFF
+    let k = guess.to_u64()
+    while k > 0 && place >= steps[k - 1] { k -= 1 }
+    while place < steps[k] { k += 1 }
+    k
+}
+
+pub fn log(x: f64) -> f64 {
+    let m = mantissa(x)
+    let k = step(LOG_STEPS, m, 256.0 / m - 128.0)
+    let c = 0.5 + k.to_f64() / 256.0
+    let head = keep(m, 0xFFFFE00000000000)
+    let r = (m - head) * c + (head * c - 1.0)
+    let n = (exponent(x) * 16).to_f64()
+    let tail = f(LOGS[k * 2 + 1])
+    let whole = f(LOGS[k * 2]) + f(0x3FA62E42FEFA3800) * n
+    let r2 = r * r
+    let odd = (f(0xBFC5555E3D6FB175) * r + f(0x3FC999999999999A)) * r + f(0x3FC2492492492492) * r * r2
+    let even = (f(0x3FD5555555555555) * r + f(0xBFE0000000000000)) + f(0xBFD0000000000000) * r2
+    let high = whole + r
+    let low = (r + (whole - high)) + (n * f(0x3CEEF35793C76730) + tail)
+    low = low + odd * (r2 * r2)
+    low = low + even * r2
+    high + low
+}
+
+const SHIFT: f64 = 26388279066624.0
+const LN_2: u64 = 0x3FE62E42FEFA39EF
+
+@derive(Copy)
+struct Log2 { high: f64, low: f64, size: i32 }
+
+@derive(Copy)
+struct Reduced { head: f64, rest: f64, row: u64, e: i32 }
+
+fn reduce(x: f64) -> Reduced {
+    let m = mantissa(x)
+    let e = exponent(x)
+    let k = step(POW_STEPS, m, std.num.max(740.0 / m - 370.0, 0.0))
+    let c = std.f32.from_bits((0x3F390000 + (k << 14)).to_u32()).to_f64()
+    let split = if near_one(x) { f(m.to_bits() + 0x80000000) } else { m }
+    let head = keep(split, 0xFFFFFFFF << (order(e) + 32))
+    Reduced { head: head * c - 1.4453125, rest: (m - head) * c, row: k * 2, e: e }
+}
+
+@inline
+fn near_one(x: f64) -> bool { x.to_bits() >> 48 == 0x3FEF || x.to_bits() >> 48 == 0x3FF0 }
+
+fn order(v: i32) -> u64 {
+    let n = v.abs().to_u64() + 1
+    let bits: u64 = 0
+    while n >> (bits + 1) != 0 { bits += 1 }
+    bits
+}
+
+fn log2(x: f64) -> Log2 {
+    let m = reduce(x)
+    let r = m.rest + m.head
+    let r2 = r * r
+    let r3 = r * r2
+    let far = (f(0x3F9004F2518775E3) + f(0xBF8365786DC96112) * r) * r3
+    let near = (f(0x3FA76C9BAC8349BB) + f(0xBF9B0301EE241472) * r) * r
+    let cubic = (f(0x3FC4635E486ECECC) + f(0xBFB528DB9F95985A) * r) * r3
+    let linear = (f(0xBF5DABE1161BB241) + f(0xBFD619B6B3841D2A) * r) * r
+    let rest = r2 * r2 * far + (cubic + (m.rest + f(LOGS_2[m.row + 1])))
+    Log2 {
+        high: m.head + f(LOGS_2[m.row]) + m.e.to_f64(), low: r2 * r2 * near + linear + rest, size: order(m.e).to_i32() * 16 - 0x3E00
+    }
+}
+
+@derive(Copy)
+struct Power2 { low: f64, high: f64 }
+
+fn power2(z: f64, index: i32, scale: i32) -> Power2 {
+    let row = (index & 255).to_u64() * 2
+    let lift = (scale.to_i64() << 52).to_u64()
+    let high = f(add(POWERS_2[row], lift))
+    let z2 = z * z
+    let far = z2 * z2 * (f(0x3F83B2AB6FBA4E77) + f(0x3F55D87FE78A6731) * z) * high
+    let near = z2 * (f(0x3FCEBFBDFF82C58F) + f(0x3FAC6B08D704A0C0) * z) * high
+    Power2 { low: far + (f(LN_2) * z * high + f(add(POWERS_2[row + 1], lift))) + near, high: high }
+}
+
+@overflow(wrap)
+fn add(a: u64, b: u64) -> u64 { a + b }
+
+@derive(Copy)
+struct Sum { value: f64, error: f64 }
+
+fn sum(a: f64, b: f64) -> Sum {
+    let value = a + b
+    Sum { value: value, error: (a - value) + b }
+}
+
+fn split_product(head: f64, rest: f64, y: f64, mask: u64) -> f64 {
+    let y_head = keep(y, mask)
+    let product = y_head * head
+    if !(product.abs() < 1200.0) { return if product > 0.0 { std.f64.INFINITY } else { 0.0 } }
+    let rounded = SHIFT + product
+    let index = rounded.to_bits().to_i32()
+    let near = rounded - SHIFT
+    if near.abs() >= 1168.0 { return if near > 0.0 { std.f64.INFINITY } else { 0.0 } }
+    let z = (y * rest + (y - y_head) * head) + (product - near)
+    let scale = index >> 8
+    let half = scale >> 1
+    let p = power2(z, index, half)
+    let factor = f((scale - half + 1023).to_u64() << 52)
+    let result = (p.low + p.high) * factor
+    if result.to_bits() >> 52 != 0 { return result }
+    let lost = -31 - (exponent(p.high) + scale - half + 1023)
+    if lost > 20 { return result }
+    let kept = keep(p.high, 0xFFFFFFFF << (std.num.max(lost, 0) + 32).to_u64())
+    kept * factor + (p.high - kept + p.low) * factor
+}
+
+fn pow_far(l: Log2, y: f64) -> f64 {
+    let whole = sum(l.high, l.low)
+    let head = keep(whole.value, 0xFFFFFFFFF8000000)
+    let rest = (l.low + (l.high - whole.value)) + (whole.value - head)
+    split_product(head, rest, y, 0xFFFFFFFFF8000000)
+}
+
+fn pow_near_one(x: f64, y: f64) -> f64 {
+    let square_factor = f(0xBFD61A0000000000)
+    let line_factor = f(0xBF5DABE100000000)
+    let m = reduce(x)
+    let r = m.rest + m.head
+    let bent = square_factor * m.head * m.head
+    let first = sum(m.e.to_f64() + f(LOGS_2[m.row]), m.head + line_factor * m.head)
+    let second = sum(first.value, bent)
+    let third = sum(second.value, m.rest)
+    let fourth = sum(third.value, line_factor * m.rest)
+    let fifth = sum(fourth.value, f(LOGS_2[m.row + 1]))
+    let error = square_factor * m.rest * (m.head + r) + ((bent + (first.value - second.value)) + first.error)
+    error = error + third.error + fourth.error + fifth.error
+    let r2 = r * r
+    let r3 = r * r2
+    let far = (f(0xBF8365786DC96112) * r + f(0x3F9004F2518775E3)) * r3 * (r2 * r2)
+    let near = (f(0xBF9B0301EE241472) * r + f(0x3FA76C9BAC8349BB)) * r * (r2 * r2)
+    let cubic = (f(0x3FC4635E486ECECB) + f(0xBFB528DB9F95985A) * r) * r3 + error + far
+    let linear = (f(0xBDD61BB2412055CC) + f(0x3EF2531EF8B5787D) * r) * r + near
+    let head = keep(fifth.value, 0xFFFFFFFFF8000000)
+    split_product(head, fifth.value - head + (cubic + linear), y, 0xFFFFFFFF00000000)
+}
+
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 2.0 { return x * x }
+    if y == 0.5 { return x.sqrt() }
+    if near_one(x) && y.abs() >= 4096.0 { return pow_near_one(x, y) }
+    let l = log2(x)
+    let size = l.size + ((y.to_bits() >> 48) & 0x7FF0).to_i32()
+    if size >= 0x270 { return pow_far(l, y) }
+    if size < -0x180 { return 1.0 }
+    if size < 0 { return 1.0 + (l.high * y + y * l.low) * f(LN_2) }
+    let y_head = keep(y, 0xFFFFFFF800000000)
+    let product = y_head * l.high
+    let rounded = SHIFT + product
+    let index = rounded.to_bits().to_i32()
+    let p = power2(y * l.low + (product - (rounded - SHIFT) + (y - y_head) * l.high), index, index >> 8)
+    p.low + p.high
+}
