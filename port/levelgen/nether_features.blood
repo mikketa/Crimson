@@ -1,0 +1,234 @@
+// Ports of net.minecraft.world.level.levelgen.feature: SingleBlockPillarFeature, ProjectedRandomPatchySquare, DeltaFeature,
+// SteppedColumnClusterFeature and BlockPileFeature.
+namespace minecraft.recipes
+
+const DELTA_KEEPS: [str; 7] = ["bedrock", "nether_bricks", "nether_brick_fence", "nether_brick_stairs", "nether_wart", "chest", "spawner"]
+
+@derive(Copy)
+pub struct Pillar { state: u64, replaceable: Option<u64>, up: bool, chance: f32, cap: Option<u64> }
+
+@derive(Copy)
+pub struct Square { state: u64, through: u64, size: u64, drop: i32 }
+
+@derive(Copy)
+pub struct Delta { contents: minecraft.block.State, rim: minecraft.block.State, size: u64, rim_size: u64, kept: u64 }
+
+@derive(Copy)
+pub struct Steps { state: u64, through: u64, replaceable: u64, refused: u64, reach: u64, count: u64, column_reach: u64, height: u64 }
+
+fn Recipes.read_pillar(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Pillar
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let state = r.provider_field(mut l, c, "block")?
+    let replaceable: Option<u64> = .None
+    if c.get_field("can_replace")?.is_some() { replaceable = .Some(r.predicate_field(mut l, c, "can_replace")?) }
+    let cap: Option<u64> = .None
+    if c.get_field("cap_feature")? is .Some(given) { cap = .Some(r.nested(mut l, given)?) }
+    Pillar { state: state, replaceable: replaceable, up: vertical(c.field("direction")?)?, chance: chance_or(c, "chance_to_continue", 1.0)?, cap: cap }
+}
+
+fn Recipes.read_square(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Square
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let state = r.provider_field(mut l, c, "block")?
+    let through = r.predicate_field(mut l, c, "project_through")?
+    let size = r.int_field(c, "size")?
+    Square { state: state, through: through, size: size, drop: whole(c, "max_projection_height")? }
+}
+
+fn Recipes.read_delta(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Delta
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kept = minecraft.block_tags.BlockSet.new(l.terrain.generator.states)
+    for name in DELTA_KEEPS { kept.add(l.terrain.generator.states, l.terrain.generator.states.block(l.terrain.generator.states.intern(name))) }
+    l.traits.sets.push(move kept)
+    let size = r.int_field(c, "size")?
+    let rim_size = r.int_field(c, "rim_size")?
+    Delta {
+        contents: Recipes.state(mut l, c, "contents")?, rim: Recipes.state(mut l, c, "rim")?, size: size, rim_size: rim_size
+        kept: l.traits.sets.len() - 1
+    }
+}
+
+fn Recipes.read_steps(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Steps
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let state = r.provider_field(mut l, c, "block")?
+    let through = r.predicate_field(mut l, c, "continue_through")?
+    let replaceable = r.predicate_field(mut l, c, "can_replace")?
+    let reach = r.int_field(c, "cluster_reach")?
+    let count = r.int_field(c, "column_count")?
+    let column_reach = r.int_field(c, "column_reach")?
+    let height = r.int_field(c, "height")?
+    Steps {
+        state: state, through: through, replaceable: replaceable
+        refused: l.traits.set_of(l.terrain.generator.states, c.field("cannot_place_on")?)?, reach: reach, count: count
+        column_reach: column_reach, height: height
+    }
+}
+
+fn Recipes.pillar(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Pillar, origin: minecraft.pos.Pos) {
+    let step: i32 = if k.up { 1 } else { -1 }
+    let p = origin
+    while true {
+        if k.replaceable is .Some(replaceable) {
+            if !r.allows(l, replaceable, p) { break }
+        }
+        if random.next_float() >= k.chance || !l.inside(p.y) { break }
+        let state = r.provided_state(l, mut random, k.state, p)
+        let _ = l.set(p, state)
+        p = p.above(step)
+    }
+    if k.cap is .Some(cap) { let _ = r.place(mut l, mut random, cap, p.above(-step)) }
+}
+
+fn Recipes.square(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Square, origin: minecraft.pos.Pos) {
+    let size = r.sample(mut random, k.size)
+    let bound = size * size + 1
+    for dx in -size..=size {
+        for dz in -size..=size {
+            if random.next_int_bounded(bound) >= bound - dx.abs() * dz.abs() { continue }
+            let p = origin.offset(dx, 0, dz)
+            let drop = k.drop
+            while r.allows(l, k.through, p.below()) {
+                p = p.below()
+                drop -= 1
+                if drop <= 0 { break }
+            }
+            if r.optional_state(l, mut random, k.state, p) is .Some(state) { let _ = l.set(p, state) }
+        }
+    }
+}
+
+fn Delta.fits(k: Delta, l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    if l.terrain.generator.states.same_block(state, k.contents) || l.traits.has(k.kept, state) { return false }
+    for side in 0..6u64 {
+        if l.is_air(p.plus(minecraft.pos.DIRECTIONS[side])) != (side == 1) { return false }
+    }
+    true
+}
+
+fn Recipes.delta(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Delta, origin: minecraft.pos.Pos) -> bool {
+    let any = false
+    let wide = random.next_double() < 0.9
+    let rim_x = if wide { r.sample(mut random, k.rim_size) } else { 0 }
+    let rim_z = if wide { r.sample(mut random, k.rim_size) } else { 0 }
+    let rimmed = rim_x != 0 && rim_z != 0
+    let rx = r.sample(mut random, k.size)
+    let rz = r.sample(mut random, k.size)
+    for distance in 0..=std.num.max(rx, rz) {
+        let widest = std.num.min(rx, distance)
+        for dx in -widest..=widest {
+            let far = distance - dx.abs()
+            if far > rz { continue }
+            for dz in [far, -far] {
+                let p = origin.offset(dx, 0, dz)
+                if k.fits(l, p) {
+                    if rimmed {
+                        any = true
+                        let _ = l.set(p, k.rim)
+                    }
+                    let inner = p.offset(rim_x, 0, rim_z)
+                    if k.fits(l, inner) {
+                        any = true
+                        let _ = l.set(inner, k.contents)
+                    }
+                }
+                if far == 0 { break }
+            }
+        }
+    }
+    any
+}
+
+fn Recipes.stands(r: Recipes, l: minecraft.level.Level, k: Steps, p: minecraft.pos.Pos) -> bool {
+    if !r.allows(l, k.replaceable, p) { return false }
+    let below = l.get(p.below())
+    !below.is_air() && !l.traits.has(k.refused, below)
+}
+
+fn Recipes.column_base(r: Recipes, l: minecraft.level.Level, k: Steps, start: minecraft.pos.Pos, limit: i32) -> Option<minecraft.pos.Pos> {
+    let lowest = l.terrain.generator.world_min_y
+    let p = start
+    if r.allows(l, k.replaceable, start) {
+        for _ in 0..limit {
+            if p.y <= lowest + 1 { break }
+            if r.stands(l, k, p) { return .Some(p) }
+            p = p.below()
+        }
+        return .None
+    }
+    for _ in 0..limit {
+        if p.y >= lowest + l.terrain.generator.world_height { break }
+        let state = l.get(p)
+        if l.traits.has(k.refused, state) { return .None }
+        if state.is_air() { return .Some(p) }
+        p = p.above()
+    }
+    .None
+}
+
+fn Recipes.raise(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Steps, center: minecraft.pos.Pos, height: i32, reach: i32) -> bool {
+    let any = false
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            let limit = dx.abs() + dz.abs()
+            let .Some(base) = r.column_base(l, k, center.offset(dx, 0, dz), limit) else { continue }
+            let p = base
+            for _ in 0..=height - limit / 2 {
+                if r.allows(l, k.replaceable, p) {
+                    let state = r.provided_state(l, mut random, k.state, p)
+                    let _ = l.set(p, state)
+                    any = true
+                } else if !r.allows(l, k.through, p) { break }
+                p = p.above()
+            }
+        }
+    }
+    any
+}
+
+fn Recipes.steps(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, k: Steps, origin: minecraft.pos.Pos) -> bool {
+    if !r.stands(l, k, origin) { return false }
+    let height = r.sample(mut random, k.height)
+    let reach = std.num.min(height, r.sample(mut random, k.reach))
+    let any = false
+    for _ in 0..r.sample(mut random, k.count) {
+        let dx = random.next_int_bounded(reach * 2 + 1) - reach
+        let _ = random.next_int_bounded(1)
+        let dz = random.next_int_bounded(reach * 2 + 1) - reach
+        let left = height - dx.abs() - dz.abs()
+        if left < 0 { continue }
+        let column_reach = r.sample(mut random, k.column_reach)
+        if r.raise(mut l, mut random, k, origin.offset(dx, 0, dz), left, column_reach) { any = true }
+    }
+    any
+}
+
+fn Recipes.pile(r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: u64, origin: minecraft.pos.Pos) -> bool {
+    if origin.y < l.terrain.generator.world_min_y + 5 { return false }
+    let rx = 2 + random.next_int_bounded(2)
+    let rz = 2 + random.next_int_bounded(2)
+    for dz in -rz..=rz {
+        for dy in 0..2i32 {
+            for dx in -rx..=rx {
+                let near = random.next_float() * 10.0
+                let inside = (dx * dx + dz * dz).to_f32() <= near - random.next_float() * 6.0
+                if !inside && random.next_float().to_f64() >= 0.031 { continue }
+                let p = origin.offset(dx, dy, dz)
+                if !l.is_air(p) { continue }
+                let below = l.get(p.below())
+                let path = l.terrain.generator.states.name(below) == "minecraft:dirt_path"
+                if if path { !random.next_boolean() } else { !l.terrain.generator.states.sturdy(below, .Up, .Full) } { continue }
+                let state = r.provided_state(l, mut random, provider, p)
+                let _ = l.set(p, state)
+            }
+        }
+    }
+    true
+}

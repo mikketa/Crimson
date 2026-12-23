@@ -22,7 +22,9 @@ import net.minecraft.world.level.levelgen.structure.pools.*;
 class StructureBlocksOracle {
     static final List<ResourceKey<LevelStem>> WORLDS = List.of(LevelStem.OVERWORLD, LevelStem.NETHER, LevelStem.END);
     static final List<ResourceKey<Level>> LEVELS = List.of(Level.OVERWORLD, Level.NETHER, Level.END);
-    static final Set<String> PORTED = Set.of();
+    static final Set<String> PORTED = Set.of(
+        "bamboo_in_structure", "flower_plain", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon",
+        "pile_pumpkin", "pile_snow", "sculk_patch_ancient_city");
     static final Map<Long, ProtoChunk> CHUNKS = new LinkedHashMap<>();
 
     static long mix(long hash, long value) { return hash * 31 + value; }

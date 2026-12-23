@@ -17,6 +17,18 @@ pub enum Extra {
     Greenery(Greenery)
     Roots(Roots)
     Spread(Spread)
+    Pillar(Pillar)
+    Square(Square)
+    Delta(Delta)
+    Steps(Steps)
+    Pile(u64)
+    Chorus(Chorus)
+    Island(minecraft.block.State)
+    Towers(Towers)
+    Gateway(Gateway)
+    Platform
+    Podium(bool)
+    VoidPlatform
 }
 
 fn Recipes.extra(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.json.Cursor) -> u64
@@ -42,6 +54,18 @@ fn Recipes.extra(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std
         "minecraft:waterlogged_vegetation_patch" => .Greenery(r.read_greenery(mut l, c, true)?),
         "minecraft:root_system" => .Roots(r.read_roots(mut l, c)?),
         "minecraft:random_neighbor_spread" => .Spread(r.read_spread(mut l, c)?),
+        "minecraft:single_block_pillar" => .Pillar(r.read_pillar(mut l, c)?),
+        "minecraft:projected_random_patchy_square" => .Square(r.read_square(mut l, c)?),
+        "minecraft:delta_feature" => .Delta(r.read_delta(mut l, c)?),
+        "minecraft:stepped_column_cluster" => .Steps(r.read_steps(mut l, c)?),
+        "minecraft:block_pile" => .Pile(r.provider_field(mut l, c, "state_provider")?),
+        "minecraft:chorus_plant" => .Chorus(read_chorus(mut l)?),
+        "minecraft:end_island" => .Island(l.terrain.generator.states.intern("end_stone")),
+        "minecraft:end_spike" => .Towers(read_towers(c)?),
+        "minecraft:end_gateway" => .Gateway(read_gateway(c)?),
+        "minecraft:end_platform" => .Platform,
+        "minecraft:end_podium" => .Podium(c.bool_or("active", false)?),
+        "minecraft:void_start_platform" => .VoidPlatform,
         _ => fail unsupported("feature $kind"),
     }
     r.extras.push(move found)
@@ -65,6 +89,18 @@ fn Recipes.grow_extra(r: Recipes, mut l: minecraft.level.Level, mut random: mine
         .Greenery(g) => return r.greenery(mut l, mut random, g, origin),
         .Roots(k) => return r.root_system(mut l, mut random, k, origin),
         .Spread(k) => r.neighbor_spread(mut l, mut random, k, origin),
+        .Pillar(k) => r.pillar(mut l, mut random, k, origin),
+        .Square(k) => r.square(mut l, mut random, k, origin),
+        .Delta(k) => return r.delta(mut l, mut random, k, origin),
+        .Steps(k) => return r.steps(mut l, mut random, k, origin),
+        .Pile(provider) => return r.pile(mut l, mut random, provider, origin),
+        .Chorus(k) => return k.place(mut l, mut random, origin),
+        .Island(stone) => end_island(mut l, mut random, stone, origin),
+        .Towers(k) => k.place(mut l, mut random, origin),
+        .Gateway(k) => k.place(mut l, origin),
+        .Platform => end_platform(mut l, origin),
+        .Podium(active) => end_podium(mut l, active, origin),
+        .VoidPlatform => void_platform(mut l, origin),
     }
     true
 }

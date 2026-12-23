@@ -1,0 +1,252 @@
+// Ports of net.minecraft.world.level.levelgen.feature: ChorusPlantFeature with ChorusFlowerBlock.generatePlant, EndIslandFeature,
+// EndSpikeFeature, EndGatewayFeature, EndPlatformFeature, EndPodiumFeature and VoidStartPlatformFeature.
+namespace minecraft.recipes
+
+const HALF_TURN: f64 = 3.141592653589793
+const CHORUS_REACH: i32 = 8
+
+@derive(Copy)
+pub struct Chorus { plant: minecraft.block.State, flower: minecraft.block.State, ground: u64 }
+
+@derive(Copy)
+pub struct Tower { x: i32, z: i32, radius: i32, height: i32, guarded: bool }
+
+pub struct Towers { fixed: Vec<Tower>, invulnerable: bool, target: Option<minecraft.pos.Pos> }
+
+@derive(Copy)
+pub struct Gateway { exit: Option<minecraft.pos.Pos>, exact: bool }
+
+fn read_chorus(mut l: minecraft.level.Level) -> Chorus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let ground = l.traits.tag(l.terrain.generator.states, "supports_chorus_plant")?
+    let s: view minecraft.block.States = l.terrain.generator.states
+    Chorus { plant: s.intern("chorus_plant"), flower: s.with(s.intern("chorus_flower"), "age", "5"), ground: ground }
+}
+
+fn read_towers(c: std.json.Cursor) -> Towers fails { std.json.Bad } {
+    let towers = Towers { fixed: [], invulnerable: c.bool_or("crystal_invulnerable", false)?, target: .None }
+    if c.get_field("crystal_beam_target")? is .Some(target) { towers.target = .Some(vector(target)?) }
+    let entries = c.field("spikes")?
+    while entries.next_elem()? is .Some(entry) {
+        towers.fixed.push(Tower {
+            x: entry.i64_or("centerX", 0)?.to_i32(), z: entry.i64_or("centerZ", 0)?.to_i32(), radius: entry.i64_or("radius", 0)?.to_i32()
+            height: entry.i64_or("height", 0)?.to_i32(), guarded: entry.bool_or("guarded", false)?
+        })
+    }
+    towers
+}
+
+fn read_gateway(c: std.json.Cursor) -> Gateway fails { std.json.Bad } {
+    let exit: Option<minecraft.pos.Pos> = .None
+    if c.get_field("exit")? is .Some(given) { exit = .Some(vector(given)?) }
+    Gateway { exit: exit, exact: c.field("exact")?.as_bool()? }
+}
+
+fn Chorus.join(k: Chorus, mut l: minecraft.level.Level, p: minecraft.pos.Pos) {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let state = k.plant
+    for side in 0..6u64 {
+        let beside = l.get(p.plus(minecraft.pos.DIRECTIONS[side]))
+        let joined = s.same_block(beside, k.plant) || s.same_block(beside, k.flower) || (side == 0 && l.traits.has(k.ground, beside))
+        state = s.with(state, SIDE_NAMES[side], if joined { "true" } else { "false" })
+    }
+    let _ = l.set(p, state)
+}
+
+fn alone(l: minecraft.level.Level, p: minecraft.pos.Pos, except: u64) -> bool {
+    for side in ACROSS {
+        if side != except && !l.is_air(p.plus(minecraft.pos.DIRECTIONS[side])) { return false }
+    }
+    true
+}
+
+fn Chorus.grow(k: Chorus, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, from: minecraft.pos.Pos, start: minecraft.pos.Pos, depth: i32) {
+    let height = random.next_int_bounded(4) + 1 + (if depth == 0 { 1 } else { 0 })
+    for i in 1..=height {
+        if !alone(l, from.above(i), 6) { return }
+        k.join(mut l, from.above(i))
+        k.join(mut l, from.above(i - 1))
+    }
+    let top = from.above(height)
+    let branched = false
+    if depth < 4 {
+        for _ in 0..random.next_int_bounded(4) + (if depth == 0 { 1 } else { 0 }) {
+            let side = ACROSS[random.next_int_bounded(4).to_u64()]
+            let p = top.plus(minecraft.pos.DIRECTIONS[side])
+            if (p.x - start.x).abs() >= CHORUS_REACH || (p.z - start.z).abs() >= CHORUS_REACH { continue }
+            if !l.is_air(p) || !l.is_air(p.below()) || !alone(l, p, side ^ 1) { continue }
+            branched = true
+            k.join(mut l, p)
+            k.join(mut l, top)
+            k.grow(mut l, mut random, p, start, depth + 1)
+        }
+    }
+    if !branched { let _ = l.set(top, k.flower) }
+}
+
+fn Chorus.place(k: Chorus, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) -> bool {
+    if !l.is_air(origin) || !l.traits.has(k.ground, l.get(origin.below())) { return false }
+    k.join(mut l, origin)
+    k.grow(mut l, mut random, origin, origin, 0)
+    true
+}
+
+fn end_island(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, stone: minecraft.block.State, origin: minecraft.pos.Pos) {
+    let size = random.next_int_bounded(3).to_f32() + 4.0
+    let down: i32 = 0
+    while size > 0.5 {
+        let low = minecraft.mth.floor((-size).to_f64())
+        let high = ceil(size)
+        for dx in low..=high {
+            for dz in low..=high {
+                if (dx * dx + dz * dz).to_f32() <= (size + 1.0) * (size + 1.0) { let _ = l.set(origin.offset(dx, -down, dz), stone) }
+            }
+        }
+        size -= random.next_int_bounded(2).to_f32() + 0.5
+        down += 1
+    }
+}
+
+pub fn towers_of(seed: i64) -> Vec<Tower> {
+    let first = minecraft.random.RandomSource.legacy(seed)
+    let random = minecraft.random.RandomSource.legacy(first.next_long() & 65535)
+    let sizes: Vec<i32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    shuffle(mut sizes, mut random)
+    let towers: Vec<Tower> = []
+    for i in 0..10u64 {
+        let angle = 2.0 * (-HALF_TURN + HALF_TURN / 10.0 * i.to_f64())
+        towers.push(Tower {
+            x: minecraft.mth.floor(42.0 * minecraft.libm.cos(angle)), z: minecraft.mth.floor(42.0 * minecraft.libm.sin(angle))
+            radius: 2 + sizes[i] / 3, height: 76 + sizes[i] * 3, guarded: sizes[i] == 1 || sizes[i] == 2
+        })
+    }
+    towers
+}
+
+fn Tower.cage(t: Tower, mut l: minecraft.level.Level) {
+    let bars = l.terrain.generator.states.intern("iron_bars")
+    for dx in -2..=2i32 {
+        for dz in -2..=2i32 {
+            for dy in 0..=3i32 {
+                let along_x = dx.abs() == 2 || dy == 3
+                let along_z = dz.abs() == 2 || dy == 3
+                if !along_x && !along_z { continue }
+                let s: view minecraft.block.States = l.terrain.generator.states
+                let state = bars
+                let sides = [("north", along_x && dz != -2), ("south", along_x && dz != 2), ("west", along_z && dx != -2), ("east", along_z && dx != 2)]
+                for side in sides { state = s.with(state, side.0, if side.1 { "true" } else { "false" }) }
+                let _ = l.set(minecraft.pos.at(t.x + dx, t.height + dy, t.z + dz), state)
+            }
+        }
+    }
+}
+
+fn Towers.build(k: Towers, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tower) {
+    let obsidian = l.terrain.generator.states.intern("obsidian")
+    for dz in -t.radius..=t.radius {
+        for y in l.terrain.generator.world_min_y..=t.height + 10 {
+            for dx in -t.radius..=t.radius {
+                let p = minecraft.pos.at(t.x + dx, y, t.z + dz)
+                if dx * dx + dz * dz <= t.radius * t.radius + 1 && y < t.height { let _ = l.set(p, obsidian) } else if y > 65 {
+                    let _ = l.set(p, minecraft.block.AIR)
+                }
+            }
+        }
+    }
+    if t.guarded { t.cage(mut l) }
+    let p = minecraft.pos.at(t.x, t.height + 1, t.z)
+    l.add_entity(p, minecraft.block_entity.crystal(p, random.next_float() * 360.0, k.invulnerable, k.target))
+    let _ = l.set(p.below(), l.terrain.generator.states.intern("bedrock"))
+    let _ = l.set(p, l.terrain.generator.states.intern("fire"))
+}
+
+fn Towers.place(k: Towers, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, origin: minecraft.pos.Pos) {
+    let towers = if k.fixed.is_empty() { towers_of(l.seed) } else { k.fixed.clone() }
+    for t in towers {
+        if t.x >> 4 == origin.x >> 4 && t.z >> 4 == origin.z >> 4 { k.build(mut l, mut random, t) }
+    }
+}
+
+fn Gateway.place(k: Gateway, mut l: minecraft.level.Level, origin: minecraft.pos.Pos) {
+    let bedrock = l.terrain.generator.states.intern("bedrock")
+    let gateway = l.terrain.generator.states.intern("end_gateway")
+    for dz in -1..=1i32 {
+        for dy in -2..=2i32 {
+            for dx in -1..=1i32 {
+                let p = origin.offset(dx, dy, dz)
+                let centered = dx == 0 && dz == 0
+                if centered && dy == 0 {
+                    let _ = l.set(p, gateway)
+                    if k.exit is .Some(exit) {
+                        if l.block_entity(p) is .Some(kind) {
+                            if kind == "minecraft:end_gateway" { l.fill_entity(p, minecraft.block_entity.gateway(p, exit, k.exact)) }
+                        }
+                    }
+                    continue
+                }
+                let solid = (dy.abs() == 2 && centered) || (dy.abs() == 1 && (dx == 0 || dz == 0))
+                let _ = l.set(p, if solid { bedrock } else { minecraft.block.AIR })
+            }
+        }
+    }
+}
+
+fn end_platform(mut l: minecraft.level.Level, origin: minecraft.pos.Pos) {
+    let obsidian = l.terrain.generator.states.intern("obsidian")
+    for dz in -2..=2i32 {
+        for dx in -2..=2i32 {
+            for dy in -1..3i32 {
+                let p = origin.offset(dx, dy, dz)
+                let state = if dy == -1 { obsidian } else { minecraft.block.AIR }
+                if l.get(p) != state { let _ = l.set(p, state) }
+            }
+        }
+    }
+}
+
+fn replace_with(mut l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    if l.terrain.generator.states.same_block(l.get(p), state) { return }
+    if !l.is_air(p) { let _ = l.set(p, minecraft.block.AIR) }
+    let _ = l.set(p, state)
+}
+
+fn end_podium(mut l: minecraft.level.Level, active: bool, origin: minecraft.pos.Pos) {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let bedrock = s.intern("bedrock")
+    let stone = s.intern("end_stone")
+    let portal = s.intern("end_portal")
+    let torch = s.intern("wall_torch")
+    for dz in -4..=4i32 {
+        for dy in -1..=32i32 {
+            for dx in -4..=4i32 {
+                let p = origin.offset(dx, dy, dz)
+                let distance = (dx * dx + dy * dy + dz * dz).to_f64()
+                let inside = distance < 6.25
+                if !inside && distance >= 12.25 { continue }
+                if if dy == 0 { !inside } else { dy < 0 && inside } {
+                    let _ = l.set(p, bedrock)
+                    continue
+                }
+                let state = if dy < 0 { stone } else if dy == 0 && active { portal } else { minecraft.block.AIR }
+                if active { replace_with(mut l, p, state) } else { let _ = l.set(p, state) }
+            }
+        }
+    }
+    for up in 0..4i32 { let _ = l.set(origin.above(up), bedrock) }
+    for side in ACROSS {
+        let state = l.terrain.generator.states.with(torch, "facing", SIDE_NAMES[side])
+        let _ = l.set(origin.above(2).plus(minecraft.pos.DIRECTIONS[side]), state)
+    }
+}
+
+fn void_platform(mut l: minecraft.level.Level, origin: minecraft.pos.Pos) {
+    let chunk_x = origin.x >> 4
+    let chunk_z = origin.z >> 4
+    if std.num.max(chunk_x.abs(), chunk_z.abs()) > 1 { return }
+    let cobblestone = l.terrain.generator.states.intern("cobblestone")
+    for z in chunk_z * 16..chunk_z * 16 + 16 {
+        for x in chunk_x * 16..chunk_x * 16 + 16 {
+            if std.num.max((x - 8).abs(), (z - 8).abs()) > 16 { continue }
+            let _ = l.set(minecraft.pos.at(x, origin.y + 3, z), if x == 8 && z == 8 { cobblestone } else { minecraft.block.STONE })
+        }
+    }
+}

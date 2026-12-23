@@ -39,10 +39,22 @@ class MoreFeaturesOracle {
             hash = FeaturesOracle.mix(hash, Block.stateById(id).getBlock() instanceof DoublePlantBlock ? 1 : 0);
             if (id % 32 == 31) Oracle.line("attaches", hash);
         }
+        Class<?> type = Class.forName(EndSpikeFeature.class.getName() + "$SpikeCacheLoader");
+        Constructor<?> constructor = type.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Method load = type.getDeclaredMethod("load", Long.class);
+        load.setAccessible(true);
+        Object loader = constructor.newInstance();
         Method decay = SculkBlock.class.getDeclaredMethod("getDecayPenalty", SculkSpreader.class, BlockPos.class, BlockPos.class, int.class);
         decay.setAccessible(true);
         RandomSource random = new LegacyRandomSource(26);
         for (int i = 0; i < 64; i++) {
+            hash = 0;
+            for (Object found : (List<?>) load.invoke(loader, new LegacyRandomSource(random.nextLong()).nextLong() & 65535L)) {
+                EndSpikeFeature.EndSpike s = (EndSpikeFeature.EndSpike) found;
+                for (long v : new long[]{s.getCenterX(), s.getCenterZ(), s.getRadius(), s.getHeight(), s.isGuarded() ? 1 : 0}) hash = FeaturesOracle.mix(hash, v);
+            }
+            Oracle.line("towers", hash);
             hash = 0;
             for (int amount = 1; amount <= 500; amount++) {
                 int x = random.nextInt(31) - 15;

@@ -20,6 +20,11 @@ fn dump_states(mut b: std.bytes.Bytes, l: minecraft.level.Level) {
     }
     let random = minecraft.random.RandomSource.legacy(26)
     for _ in 0..64i32 {
+        let towers: u64 = 0
+        for t in minecraft.recipes.towers_of(random.next_long()) {
+            towers = mix(mix(mix(mix(mix(towers, t.x), t.z), t.radius), t.height), if t.guarded { 1 } else { 0 })
+        }
+        minecraft.parity.line(mut b, "towers", towers)
         let decay: u64 = 0
         for amount in 1..=500i32 {
             let x = random.next_int_bounded(31) - 15
