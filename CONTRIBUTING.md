@@ -39,7 +39,34 @@ MC_JAR=path/to/26.3.jar MC_LIBS=path/to/libraries MC_JAVA=path/to/jdk-25 ./tools
 > [!TIP]
 > `MC_JAR` and `MC_LIBS` are in the `versions/26.3` and `libraries` folders of your Minecraft installation.
 
-Development builds will have an offline, local-only mode. It will not be included in releases.
+## Walking in the world
+
+The [`window`](window/main.blood) package opens a window with SDL3. It is apart from `port`, whose tests and comparisons work without SDL3. You need SDL3, a graphics card with Vulkan, and `glslc` to compile the shaders. From the root of the repository, with `assets/minecraft` and `data/minecraft` extracted from your `26.3.jar`:
+
+```sh
+./window/tools/build.sh build
+./build/crimson-window offline path/to/assets path/to/data build/shaders --seed 42
+```
+
+The keys are the game's defaults: `W` `A` `S` `D`, `Space`, left `Shift`, left `Ctrl`, `F3` for details and `F11` for full screen. `Escape` frees the mouse. Run `./build/crimson-window` alone to see every option, such as `--dimension`, `--chunks`, `--time` or `--fly`.
+
+To draw one picture without opening a window:
+
+```sh
+./build/crimson-window offline path/to/assets path/to/data build/shaders --seed 42 --chunks 6 --shot view.bmp
+```
+
+To check that our shaders give the same pixels as the client's own:
+
+```sh
+./window/tools/compare_shaders.sh build path/to/assets path/to/data path/to/26.3.jar
+```
+
+> [!WARNING]
+> `offline` plays without checking the Minecraft account. It is a local mode for developers and never opens a connection. Releases must be built with `./window/tools/build.sh FOLDER --published`, which makes the program refuse it. Signing in isn't ported yet, so a released build can't play. Never remove or bypass this refusal.
+
+> [!CAUTION]
+> Pictures drawn by Crimson contain Mojang's textures: don't commit them.
 
 ## What is ported
 
@@ -70,7 +97,13 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
 | [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps, PNG reader | Animated textures, other atlases |
-| [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Shaders, other blend radii than the default |
+| [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Other blend radii than the default |
+| [`client/camera`](port/client/camera.blood) | First-person camera, field of view, projection, view bobbing, mouse, tick timer | Third person, nausea, spyglass, hurt tilt |
+| [`client/environment`](port/client/environment.blood) | Environment attributes of dimensions, biomes and timelines that the picture needs | Weather, other attributes |
+| [`client/fog`](port/client/fog.blood) | Fog color and distances, light colors | Weather, night vision, blindness, darkness |
+| [`client/sky`](port/client/sky.blood) | Sky, sunrise, sun, moon, stars, End sky | Clouds, End flashes |
+| [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
+| [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky and the light, offline mode for developers | Account, menus, sounds, trees and plants, clouds, entities, block entities, animated textures |
 
 ## Rules
 
