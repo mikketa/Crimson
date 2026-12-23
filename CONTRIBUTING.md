@@ -10,11 +10,17 @@ cd Crimson/port
 blood test
 ```
 
-To draw a slice of terrain, extract `data/minecraft/worldgen` from your `26.3.jar`, then:
+To draw a slice of terrain, extract `data/minecraft` from your `26.3.jar`, then:
 
 ```sh
 blood build minecraft.main -o crimson
 ./crimson slice path/to/data 42 slice.bmp
+```
+
+To save a world that the game can open, in a new folder:
+
+```sh
+./crimson world path/to/data 42 path/to/saves/crimson
 ```
 
 To compare the port with the game:
@@ -38,8 +44,13 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/density`](port/levelgen/density.blood) | Every density function, sampled by point or by volume, with caches | Blending with old chunks, structure terrain |
 | [`levelgen/density_json`](port/levelgen/density_json.blood) | Density functions and noises read from your copy of the game | Noises that aren't normalized |
 | [`levelgen/aquifer`](port/levelgen/aquifer.blood) | Underground water and lava levels, barriers, fluid updates | |
-| [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | Surface rules, carvers, features |
-| [`world`](port/world/chunk.blood) | Named blocks, chunks, world generation heightmaps | Block registry, palettes, light |
+| [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | |
+| [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
+| [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
+| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the Overworld before features | Structures, features, Nether, End |
+| [`world/biome`](port/world/biome.blood) | Overworld biome map, temperatures | Nether, End |
+| [`world`](port/world/chunk.blood) | Named blocks, chunks, world generation heightmaps | Block properties, light |
+| [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 
 ## Rules
 
