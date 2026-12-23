@@ -1,0 +1,653 @@
+// Everything about sounds, in the same order as tools/sound/SoundOracle.java. Called by tools/sound.sh, with a part and its own arguments.
+namespace minecraft.sound_parity
+
+fn decode(mut b: std.bytes.Bytes, objects: str, list: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for hash in std.sys.Fs.read_text(list)?.lines() {
+        if hash == "" { continue }
+        let d = minecraft.vorbis.Decoder.open(std.sys.Fs.read("$objects/${hash[0..2]}/$hash")?)?
+        let samples: Vec<i16> = []
+        let sum: u64 = 0
+        let count: u64 = 0
+        while d.next(mut samples)? {
+            for s in samples { sum = minecraft.parity.mix(sum, s.to_u16().to_u64()) }
+            count += samples.len()
+            samples.clear()
+        }
+        b.push_str("decode $hash ${d.channels} ${d.rate} $count $sum\n")
+    }
+}
+
+fn names_of(l: minecraft.sound_library.Library) -> Vec<str> {
+    let out = l.events.keys()
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+fn library(mut b: std.bytes.Bytes, assets: str, index: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let l = minecraft.sound_library.Library.load(assets, index)?
+    for name in names_of(l) {
+        b.push_str("event $name ${l.weight(name)}")
+        for seed in 0..12i64 {
+            let random = minecraft.random.RandomSource.legacy(seed * 7919)
+            if l.pick(name, mut random) is .Some(c) {
+                b.push_str(" ${c.name},${c.volume.to_bits()},${c.pitch.to_bits()},${c.stream},${c.reach}")
+            } else {
+                b.push_str(" -")
+            }
+            b.push_str(" ${random.next_int()}")
+        }
+        b.push_byte('\n')
+    }
+}
+
+fn mix_f(h: u64, v: f32) -> u64 { minecraft.parity.mix(h, v.to_bits().to_u64()) }
+
+fn mix_channels(start: u64, e: minecraft.sound_engine.Engine) -> u64 {
+    let h = start
+    for c in e.channels {
+        h = minecraft.parity.mix(h, c.id)
+        h = minecraft.parity.mix(h, minecraft.random.java_hash(c.name).to_u32().to_u64())
+        let bits: u64 = (if c.stream { 16 } else { 0 }) + (if c.repeats { 8 } else { 0 }) + (if c.relative { 4 } else { 0 })
+        let state: u64 = match c.state {
+            .Playing => 1,
+            .Paused => 2,
+            .Stopped => 3,
+        }
+        h = minecraft.parity.mix(h, bits + state)
+        h = mix_f(mix_f(mix_f(h, c.volume), c.pitch), c.reach ?? -1.0)
+        for v in c.at { h = mix_f(h, v) }
+    }
+    h
+}
+
+const SOURCES: [minecraft.sound_engine.Source; 11] = [
+    .Master, .Music, .Records, .Weather, .Blocks, .Hostile, .Neutral, .Players, .Ambient, .Voice, .Ui,
+]
+
+fn made(mut r: minecraft.random.RandomSource, names: Vec<str>, camera: minecraft.phys.Vec3, bodies: [i32; 3], scene: minecraft.sound_engine.Scene) -> minecraft.sound_engine.Instance {
+    let event = names[r.next_int_bounded(names.len().to_i32()).to_u64()].clone()
+    let kind = r.next_int_bounded(6)
+    let source = SOURCES[r.next_int_bounded(11).to_u64()]
+    let volume: f32 = if r.next_int_bounded(10) == 0 { 0.0 } else { r.next_float() * 3.0 }
+    let pitch = r.next_float() * 3.0
+    let x = r.next_double() * 200.0 - 100.0
+    let y = r.next_double() * 200.0 - 100.0
+    let z = r.next_double() * 200.0 - 100.0
+    let at = minecraft.phys.Vec3 { x: x, y: y, z: z }
+    let seed = r.next_long()
+    let looping = r.next_int_bounded(4) == 0
+    let delay = r.next_int_bounded(3) * 7
+    let random = minecraft.random.RandomSource.legacy(seed)
+    match kind {
+        0 => minecraft.sound_engine.placed(event, source, volume, pitch, at, seed),
+        1 => minecraft.sound_engine.Instance { looping: looping, delay: delay, ..minecraft.sound_engine.placed(event, source, volume, pitch, at, seed) },
+        2 => minecraft.sound_engine.Instance { random: .Some(random), ..minecraft.sound_engine.music(event) },
+        3 => minecraft.sound_engine.Instance { random: .Some(random), ..minecraft.sound_engine.ambience(event, pitch, volume) },
+        4 => {
+            let body = bodies[(delay / 7).to_u64()]
+            minecraft.sound_engine.following(event, source, volume, pitch, body, scene.bodies.lookup(body) ?? minecraft.phys.ZERO, seed)
+        },
+        _ => minecraft.sound_engine.Instance { random: .Some(random), ..minecraft.sound_engine.from_the_sky(event, source, camera, volume * 30.0, pitch * 100.0) },
+    }
+}
+
+fn act(
+    mut e: minecraft.sound_engine.Engine, mut r: minecraft.random.RandomSource, op: i32, names: Vec<str>, mut known: Vec<(u64, str)>
+    mut bodies: [i32; 3], mut scene: minecraft.sound_engine.Scene, start: u64,
+) -> u64 {
+    let hash = start
+    if op < 7 || op == 23 {
+        let i = made(mut r, names, scene.camera, bodies, scene)
+        let event = i.event.clone()
+        let out = e.play(move i)
+        known.push((out.0, event))
+        let code: u64 = match out.1 {
+            .Started => 0,
+            .Silent => 1,
+            .Refused => 2,
+        }
+        return minecraft.parity.mix(hash, code)
+    }
+    if op < 9 {
+        let i = made(mut r, names, scene.camera, bodies, scene)
+        let event = i.event.clone()
+        known.push((e.play_delayed(move i, r.next_int_bounded(30)), event))
+    } else if op == 9 {
+        let i = made(mut r, names, scene.camera, bodies, scene)
+        if !(i.motion is .Still) {
+            let event = i.event.clone()
+            known.push((e.play_soon(move i), event))
+        }
+    } else if op == 10 && !known.is_empty() {
+        let back = r.next_int_bounded(std.num.min(known.len().to_i32(), 20)).to_u64()
+        e.stop(known[known.len() - 1 - back].0)
+    } else if op == 11 {
+        let source = SOURCES[r.next_int_bounded(11).to_u64()]
+        e.set_volume(source, if r.next_int_bounded(4) == 0 { 0.0 } else { r.next_float() })
+    } else if op == 12 {
+        let source = SOURCES[r.next_int_bounded(11).to_u64()]
+        e.set_gain(source, r.next_float() * 1.4 - 0.2)
+    } else if op == 13 {
+        if r.next_boolean() { e.pause_except([.Music, .Ui]) } else { e.resume() }
+    } else if op == 14 {
+        let name = if known.is_empty() { names[0].clone() } else { known[known.len() - 1].1.clone() }
+        let source = SOURCES[r.next_int_bounded(11).to_u64()]
+        match r.next_int_bounded(3) {
+            0 => e.stop_event(name),
+            1 => e.stop_event(name, .Some(source)),
+            _ => e.stop_source(source),
+        }
+    } else if op == 15 && r.next_int_bounded(60) == 0 {
+        e.stop_all()
+    } else if op == 16 {
+        let i = r.next_int_bounded(3).to_u64()
+        let x = r.next_double() * 1000.0
+        let y = r.next_double() * 1000.0
+        let to = minecraft.phys.Vec3 { x: x, y: y, z: r.next_double() * 1000.0 }
+        if r.next_int_bounded(12) == 0 {
+            let _ = scene.bodies.remove(bodies[i])
+            bodies[i] += 3
+        }
+        let _ = scene.bodies.put(bodies[i], to)
+        scene.camera = to.scale(0.5)
+    }
+    hash
+}
+
+fn engine(mut b: std.bytes.Bytes, assets: str, index: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let names: Vec<str> = []
+    for run in 0..8i64 {
+        let e = minecraft.sound_engine.Engine.new(minecraft.sound_library.Library.load(assets, index)?, run)
+        if names.is_empty() {
+            names = names_of(e.library)
+            names.push("no.such.event")
+        }
+        let r = minecraft.random.RandomSource.legacy(run * 31 + 5)
+        let scene = minecraft.sound_engine.Scene { bodies: Map.new() }
+        let bodies: [i32; 3] = [0, 1, 2]
+        for i in bodies { let _ = scene.bodies.put(i, minecraft.phys.ZERO) }
+        let known: Vec<(u64, str)> = []
+        let hash: u64 = 0
+        for step in 0..6000u64 {
+            let op = r.next_int_bounded(if run == 0 { 6 } else { 24 })
+            hash = act(mut e, mut r, op, names, mut known, mut bodies, mut scene, hash)
+            let ending = r.next_int_bounded(if run == 0 { 400 } else { 6 }).to_u64()
+            if ending < e.channels.len() { if e.channels[ending].state == .Playing { e.channels[ending].state = .Stopped } }
+            hash = mix_channels(hash, e)
+            if r.next_int_bounded(if run == 0 { 20 } else { 2 }) == 0 {
+                e.tick(scene, r.next_int_bounded(12) == 0)
+                hash = mix_channels(hash, e)
+            }
+            for i in (if known.len() > 12 { known.len() - 12 } else { 0 })..known.len() { hash = minecraft.parity.mix(hash, if e.is_active(known[i].0) { 1 } else { 0 }) }
+            if step % 50 == 49 { b.push_str("engine $run ${e.channels.len()} $hash\n") }
+        }
+    }
+}
+
+@overflow(wrap)
+fn noise(x: i32, y: i32, z: i32) -> i32 {
+    let h = x * 73428767 ^ y * 912931 ^ z * 42317861
+    h ^ (h.to_u32() >> 13).to_i32()
+}
+
+struct Venue { states: minecraft.block.States, dark: bool, columns: bool }
+
+impl minecraft.collision.Level for Venue {
+    fn block(v: Venue, p: minecraft.phys.Pos) -> minecraft.block.State {
+        let h = noise(p.x, p.y, p.z)
+        if !v.columns || minecraft.mth.floor_mod(h, 9) != 0 { return minecraft.block.AIR }
+        v.states.with(v.states.intern("bubble_column"), "drag", if h & 64 != 0 { "true" } else { "false" })
+    }
+    fn has_chunk(v: Venue, x: i32, z: i32) -> bool { true }
+    fn min_y(v: Venue) -> i32 { -64 }
+}
+
+fn Venue.light(v: Venue, x: i32, y: i32, z: i32) -> (i32, i32) {
+    let h = noise(x, y, z)
+    (if v.dark { 0 } else { h & 15 }, if (h >> 5) & 7 == 0 { (h >> 8) & 15 } else { 0 })
+}
+
+fn biome_at(x: i32, y: i32, z: i32, count: u64) -> u64 {
+    let place = minecraft.mth.floor_div(x, 5) * 7 + minecraft.mth.floor_div(y, 4) * 3 + minecraft.mth.floor_div(z, 6) * 11
+    minecraft.mth.floor_mod(place, count.to_i32()).to_u64()
+}
+
+fn theme_at(known: minecraft.sound_places.Places, at: minecraft.phys.Vec3, count: u64, fight: bool, creative: bool, underwater: bool) -> Option<minecraft.sound_places.Theme> {
+    if fight { return .Some(minecraft.music.dragon()) }
+    let q = at.block()
+    known.theme(biome_at(q.x >> 2, q.y >> 2, q.z >> 2, count), creative, underwater)
+}
+
+fn places(mut b: std.bytes.Bytes, args: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let biomes: Vec<str> = []
+    for i in 4..args.len() { biomes.push(args[i].clone()) }
+    let names: [str; 3] = ["overworld", "the_nether", "the_end"]
+    let v = Venue { states: minecraft.block.States.new(), dark: true, columns: false }
+    for dimension in 0..3u64 {
+        let known = minecraft.sound_places.Places.load(args[3], names[dimension], biomes)?
+        let e = minecraft.sound_engine.Engine.new(minecraft.sound_library.Library.load(args[1], args[2])?, dimension.to_i64())
+        let music = minecraft.music.Music.new(dimension.to_i64() + 77)
+        let ambience = minecraft.ambience.Ambience.new()
+        let level = minecraft.random.RandomSource.legacy(0)
+        let r = minecraft.random.RandomSource.legacy(dimension.to_i64() * 13 + 3)
+        let scene = minecraft.sound_engine.Scene { bodies: Map.new() }
+        let p = minecraft.player.Player.new(minecraft.phys.ZERO)
+        let creative = false
+        let boss = false
+        let loading = false
+        let hash: u64 = 0
+        v.dark = true
+        v.columns = false
+        for tick in 0..60000u64 {
+            let before = p.at
+            let to = p.at
+            if r.next_int_bounded(150) == 0 {
+                let x = r.next_double() * 400.0 - 200.0
+                let y = r.next_double() * 200.0 - 20.0
+                to = minecraft.phys.Vec3 { x: x, y: y, z: r.next_double() * 400.0 - 200.0 }
+            }
+            if r.next_int_bounded(80) == 0 { scene.underwater = r.next_boolean() }
+            if r.next_int_bounded(60) == 0 { v.columns = r.next_int_bounded(3) == 0 }
+            if r.next_int_bounded(6000) == 0 { v.dark = r.next_int_bounded(3) != 0 }
+            if r.next_int_bounded(3000) == 0 { creative = r.next_boolean() }
+            if r.next_int_bounded(5000) == 0 { boss = r.next_int_bounded(3) == 0 }
+            if r.next_int_bounded(5000) == 0 { loading = r.next_int_bounded(4) == 0 }
+            let frequency: Option<minecraft.music.Frequency> = .None
+            if r.next_int_bounded(12000) == 0 {
+                frequency = .Some(match r.next_int_bounded(3) {
+                    0 => .Default,
+                    1 => .Frequent,
+                    _ => .Constant,
+                })
+            }
+            let fight = boss && dimension == 2
+            if frequency is .Some(own) { music.set_frequency(own, theme_at(known, p.eye(), biomes.len(), fight, creative, ambience.underwater)) }
+            let ending = r.next_int_bounded(900).to_u64()
+            p.teleport(to)
+            let feet = p.at.block()
+            let around = minecraft.ambience.Surroundings {
+                before: before, at: p.at, eye: p.eye().y, underwater: scene.underwater, column: minecraft.ambience.column(v, v.states, p.box())
+            }
+            let sounds = known.sounds(biome_at(feet.x >> 2, feet.y >> 2, feet.z >> 2, biomes.len()))
+            ambience.tick(mut e, around, sounds, { x, y, z => v.light(x, y, z) }, mut level)
+            let eye = p.eye().block()
+            let volume = known.volume(biome_at(eye.x >> 2, eye.y >> 2, eye.z >> 2, biomes.len()))
+            music.tick(mut e, theme_at(known, p.eye(), biomes.len(), fight, creative, scene.underwater), volume, loading)
+            if ending < e.channels.len() { e.channels[ending].state = .Stopped }
+            e.tick(scene)
+            hash = mix_channels(hash, e)
+            hash = minecraft.parity.mix(mix_f(hash, ambience.moodiness), music.wait.to_u32().to_u64())
+            if tick % 200 == 199 { b.push_str("places $dimension ${e.ids} ${e.channels.len()} $hash\n") }
+        }
+    }
+}
+
+struct Tally { hash: u64 = 0, count: u64 = 0 }
+
+fn Tally.add(mut t: Tally, mut heard: Vec<minecraft.sound_engine.Instance>) {
+    for i in move std.mem.replace(mut heard, []) {
+        let follows = i.motion is .Follows { .. }
+        let seed: i64 = 0
+        if i.random is .Some(random) {
+            let own = random
+            seed = own.next_long()
+        }
+        t.hash = minecraft.parity.mix(minecraft.parity.mix(t.hash, minecraft.random.java_hash(i.event).to_u32().to_u64()), i.source.index())
+        t.hash = mix_f(mix_f(t.hash, i.volume), i.pitch)
+        for v in [i.at.x, i.at.y, i.at.z] { t.hash = minecraft.parity.mix(t.hash, v.to_bits()) }
+        t.hash = minecraft.parity.mix(minecraft.parity.mix(t.hash, if follows { 1 } else { 0 }), seed.to_u64())
+        t.count += 1
+    }
+}
+
+const AT: minecraft.pos.Pos = minecraft.pos.Pos { x: 3, y: 70, z: -5 }
+
+fn flipped(s: minecraft.block.States, state: minecraft.block.State, property: str) -> minecraft.block.State {
+    s.with(state, property, if (s.get(state, property) ?? "") == "true" { "false" } else { "true" })
+}
+
+fn alter(mut heard: Vec<minecraft.sound_engine.Instance>, s: minecraft.block.States, state: minecraft.block.State, mut r: minecraft.random.RandomSource) {
+    let name = s.name(state)
+    let new = state
+    if name.ends_with("door") || name.ends_with("fence_gate") { new = flipped(s, state, "open") }
+    if name.ends_with(":lever") || name.ends_with("_button") { new = flipped(s, state, "powered") }
+    if name.ends_with("_pressure_plate") {
+        new = if s.get(state, "power") is .Some(power) { s.with(state, "power", if power == "0" { "1" } else { "0" }) } else { flipped(s, state, "powered") }
+    }
+    if name.ends_with(":comparator") { new = s.with(state, "mode", if (s.get(state, "mode") ?? "") == "compare" { "subtract" } else { "compare" }) }
+    if name.ends_with("candle") || name.ends_with("candle_cake") { new = s.with(state, "lit", "false") }
+    if name.ends_with(":tripwire_hook") {
+        for k in 0..4i32 {
+            let after = s.with(s.with(state, "attached", if k & 1 != 0 { "true" } else { "false" }), "powered", if k & 2 != 0 { "true" } else { "false" })
+            minecraft.sound_events.changed(mut heard, s, state, after, AT, mut r)
+        }
+    }
+    if name.ends_with(":big_dripleaf") {
+        for ends in ["partial", "none"] {
+            minecraft.sound_events.changed(mut heard, s, s.with(state, "tilt", "full"), s.with(state, "tilt", ends), AT, mut r)
+        }
+        return
+    }
+    if new != state { minecraft.sound_events.changed(mut heard, s, state, new, AT, mut r) }
+}
+
+fn blocks(mut b: std.bytes.Bytes) {
+    let s = minecraft.block.States.new()
+    let kinds = minecraft.sound_blocks.Kinds.new(s)
+    let r = minecraft.random.RandomSource.legacy(41)
+    let t = Tally {}
+    let heard: Vec<minecraft.sound_engine.Instance> = []
+    for i in 0..s.len() {
+        let state = s.at(i)
+        let kind = kinds.of(state)
+        for event in kind.events { t.hash = minecraft.parity.mix(t.hash, minecraft.random.java_hash(event).to_u32().to_u64()) }
+        minecraft.sound_events.broken(mut heard, kinds, state, AT, mut r)
+        minecraft.sound_events.struck(mut heard, kinds, state, AT)
+        minecraft.sound_events.placed(mut heard, kinds, state, AT, mut r)
+        alter(mut heard, s, state, mut r)
+        t.add(mut heard)
+        if i + 1 == s.len() || !s.same_block(state, s.at(i + 1)) { b.push_str("block ${s.name(state).replace("minecraft:", "")} ${t.count} ${t.hash}\n") }
+    }
+    for id in 1000..1600i32 {
+        if id == 1010 || id == 1011 || id == 1504 { continue }
+        for data in 0..3i32 {
+            let own = minecraft.random.RandomSource.legacy((id * 3 + data).to_i64())
+            minecraft.sound_events.level_event(mut heard, id, AT, data, mut own)
+        }
+        t.add(mut heard)
+        b.push_str("event $id ${t.count} ${t.hash}\n")
+    }
+}
+
+fn chance(mut r: minecraft.random.RandomSource, percent: i32) -> bool { r.next_int_bounded(100) < percent }
+
+fn walk(mut b: std.bytes.Bytes, mut t: Tally, mut rules: minecraft.movement.Rules, kinds: minecraft.sound_blocks.Kinds, root: str, seed: i64)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let level = minecraft.shapes_parity.Cells.new(100 + seed, 80 + (seed % 5).to_i32() * 60)
+    if seed % 2 == 1 { carpet(mut level, rules.states, mut minecraft.random.RandomSource.legacy(seed)) }
+    rules.fast_lava = seed % 3 == 1
+    let r = minecraft.parity.source(false, seed)
+    let tones = minecraft.random.RandomSource.legacy(seed + 900)
+    let steps = minecraft.sound_steps.Steps.new(mut minecraft.block_tags.Tags.new(root), rules.states)?
+    let heard: Vec<minecraft.sound_engine.Instance> = []
+    let p = minecraft.player.Player.new(minecraft.phys.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    p.auto_jump = seed % 2 == 0
+    p.may_fly = seed % 4 == 3
+    let keys = minecraft.player.Keys {}
+    for i in 0..2400u64 {
+        if i % 120 == 0 {
+            let dx = r.next_double() * 40.0 - 20.0
+            let dy = r.next_int_bounded(34)
+            p.teleport(minecraft.phys.Vec3 { x: dx, y: (1 + dy).to_f64(), z: r.next_double() * 40.0 - 20.0 })
+            if r.next_int_bounded(3) == 0 {
+                let vx = r.next_double() * 2.0 - 1.0
+                let vy = r.next_double() * 4.0 - 3.0
+                p.velocity = minecraft.phys.Vec3 { x: vx, y: vy, z: r.next_double() * 2.0 - 1.0 }
+            }
+        }
+        if r.next_int_bounded(8) == 0 {
+            keys = minecraft.player.Keys {
+                forward: chance(mut r, 75), backward: chance(mut r, 12), left: chance(mut r, 20), right: chance(mut r, 20)
+                jump: chance(mut r, 40), sneak: chance(mut r, 25), sprint: chance(mut r, 40)
+            }
+        }
+        if r.next_int_bounded(4) == 0 {
+            p.yaw = p.yaw + (r.next_float() * 60.0 - 30.0)
+            p.pitch = r.next_float() * 180.0 - 90.0
+        }
+        p.tick(level, rules, keys)
+        let _ = steps.tick(p, level, rules, kinds, mut tones, mut heard)
+        t.add(mut heard)
+        if i % 40 == 39 { b.push_str("steps $seed $i ${t.count} ${t.hash}\n") }
+    }
+}
+
+struct Scenery { states: minecraft.block.States, mode: i32, palette: Vec<Vec<minecraft.block.State>>, ground: Vec<Vec<minecraft.block.State>> }
+
+fn all_states(s: minecraft.block.States, names: [str]) -> Vec<Vec<minecraft.block.State>> {
+    let out: Vec<Vec<minecraft.block.State>> = []
+    for name in names {
+        let block: view minecraft.block.Block = s.blocks[s.block(s.intern(name))]
+        let own: Vec<minecraft.block.State> = []
+        for id in block.first..block.first + s.kinds[block.kind].traits.len() { own.push(s.at(id)) }
+        out.push(move own)
+    }
+    out
+}
+
+fn any(list: Vec<Vec<minecraft.block.State>>, which: i32, state: i32) -> minecraft.block.State {
+    let i = (which % list.len().to_i32()).to_u64()
+    list[i][(state % list[i].len().to_i32()).to_u64()]
+}
+
+const FLOOR: [str; 12] = [
+    "amethyst_block", "budding_amethyst", "stone", "hay_block", "honey_block", "red_bed", "slime_block", "powder_snow", "pointed_dripstone"
+    "shelf_mushroom", "straw_bed", "grass_block",
+]
+const COVER: [str; 12] = [
+    "air", "white_carpet", "moss_carpet", "snow", "vine", "glow_lichen", "leaf_litter", "nether_sprouts", "air", "lily_pad", "rail", "cave_air",
+]
+
+fn put(mut c: minecraft.shapes_parity.Cells, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let n = ((x >> 4) + (z >> 4) * 2).to_u64()
+    let i = c.chunks[n].index(x & 15, y, z & 15)
+    c.chunks[n].blocks[i] = state
+}
+
+fn carpet(mut level: minecraft.shapes_parity.Cells, s: minecraft.block.States, mut r: minecraft.random.RandomSource) {
+    let floor = all_states(s, FLOOR)
+    let cover = all_states(s, COVER)
+    for x in 0..32i32 {
+        for z in 0..32i32 {
+            put(mut level, x, 3, z, any(floor, (x >> 2) + (z >> 2) * 3, r.next_int_bounded(1 << 20)))
+            let which = r.next_int_bounded(12)
+            put(mut level, x, 4, z, any(cover, which, r.next_int_bounded(1 << 20)))
+            for y in 5..26i32 { put(mut level, x, y, z, minecraft.block.AIR) }
+        }
+    }
+}
+
+impl minecraft.sound_nature.Land for Scenery {
+    fn state(s: Scenery, pos: minecraft.phys.Pos) -> minecraft.block.State {
+        let h = (noise(pos.x, pos.y, pos.z).to_u32() >> 4).to_i32()
+        if s.mode == 0 { return any(s.palette, h, h >> 8) }
+        if s.mode == 1 { return if pos.y >= s.height(.OceanFloorWg, pos.x, pos.z) { minecraft.block.AIR } else { any(s.ground, h, h >> 8) } }
+        if pos.y >= 60 { minecraft.block.AIR } else { s.states.intern(if h & 63 == 0 { "stone" } else { "sand" }) }
+    }
+    fn height(s: Scenery, kind: minecraft.level.Heightmap, x: i32, z: i32) -> i32 {
+        if s.mode == 2 { return 60 }
+        let k: i32 = match kind {
+            .WorldSurfaceWg => 0,
+            .WorldSurface => 1,
+            .OceanFloorWg => 1,
+            .OceanFloor => 3,
+            .MotionBlocking => 4,
+            .MotionBlockingNoLeaves => 5,
+        }
+        56 + (noise(x >> 1, k, z >> 1) & 15)
+    }
+    fn rains(s: Scenery, pos: minecraft.phys.Pos) -> bool { noise(pos.x >> 3, 5, pos.z >> 3) & 3 != 0 }
+}
+
+const PLANTS: [str; 9] = [
+    "firefly_bush", "open_eyeblossom", "closed_eyeblossom", "pale_hanging_moss", "sand", "red_sand", "dead_bush", "short_dry_grass", "tall_dry_grass",
+]
+const LIT: [str; 18] = [
+    "fire", "soul_fire", "campfire", "soul_campfire", "furnace", "blast_furnace", "smoker", "nether_portal", "respawn_anchor", "bubble_column"
+    "candle", "white_candle", "candle_cake", "red_candle_cake", "dried_ghast", "potent_sulfur", "water", "lava",
+]
+
+struct Chosen { land: Scenery, at: minecraft.phys.Pos, state: minecraft.block.State }
+
+impl minecraft.sound_nature.Land for Chosen {
+    fn state(c: Chosen, pos: minecraft.phys.Pos) -> minecraft.block.State { if pos == c.at { c.state } else { c.land.state(pos) } }
+    fn height(c: Chosen, kind: minecraft.level.Heightmap, x: i32, z: i32) -> i32 { c.land.height(kind, x, z) }
+    fn rains(c: Chosen, pos: minecraft.phys.Pos) -> bool { c.land.rains(pos) }
+}
+
+@overflow(wrap)
+fn packed(p: minecraft.phys.Pos) -> u64 {
+    ((p.x.to_i64() & 0x3FFFFFF) << 38 | (p.z.to_i64() & 0x3FFFFFF) << 12 | p.y.to_i64() & 0xFFF).to_u64()
+}
+
+fn nature(mut b: std.bytes.Bytes, root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let s = minecraft.block.States.new()
+    let n = minecraft.sound_nature.Nature.new(mut minecraft.block_tags.Tags.new(root), s)?
+    let palette = all_states(s, ["fire", "air", "water", "lava", "soul_sand", "pale_moss_block", "pale_oak_log", "pale_oak_leaves", "stone", "air", "air", "cave_air"])
+    let ground = all_states(s, ["sand", "red_sand", "terracotta", "red_terracotta", "sand", "red_sand", "soul_sand", "soul_soil", "stone"])
+    let c = Chosen { land: Scenery { states: s.clone(), mode: 0, palette: move palette, ground: move ground }, at: minecraft.phys.Pos { x: 0, y: 0, z: 0 }, state: minecraft.block.AIR }
+    let plants = all_states(s, PLANTS)
+    let lit = all_states(s, LIT)
+    let level = minecraft.random.RandomSource.legacy(77)
+    let r = minecraft.random.RandomSource.legacy(5)
+    let ears = minecraft.sound_nature.Ears { heard: [], fireflies: true }
+    let t = Tally {}
+    for i in 0..600000i64 {
+        c.land.mode = (i % 3).to_i32()
+        let from_lit = i % 3 == 0 && i % 2 == 0
+        let which = r.next_int_bounded(1 << 20)
+        c.state = any(if from_lit { lit } else { plants }, which, r.next_int_bounded(1 << 20))
+        if i % 3 == 2 { c.state = s.intern("sand") }
+        let x = r.next_int_bounded(400) - 200
+        let y = if i % 3 == 2 { 59 } else { 54 + r.next_int_bounded(18) }
+        c.at = minecraft.phys.Pos { x: x, y: y, z: r.next_int_bounded(400) - 200 }
+        n.stir(c, s, c.at, mut ears, mut minecraft.random.RandomSource.legacy(i * 7919), mut level)
+        t.add(mut ears.heard)
+        if i % 5000 == 4999 { b.push_str("stir $i ${t.count} ${t.hash}\n") }
+    }
+    for i in 0..5i32 {
+        let hash: u64 = 0
+        let seen: Set<u64> = Set.new()
+        for k in 0..1334u64 {
+            let p = packed(minecraft.sound_nature.near(minecraft.phys.Pos { x: i * 50 - 99, y: 64, z: 7 - i * 31 }, if k % 2 == 0 { 16 } else { 32 }, mut level))
+            if seen.insert(p) { hash = minecraft.parity.mix(hash, p) }
+        }
+        b.push_str("near $i $hash\n")
+    }
+    c.land.mode = 1
+    let particles = minecraft.sound_nature.Particles.All
+    let radius = 0i32
+    let camera = minecraft.phys.ZERO
+    let strength = 0.0f32
+    for i in 0..6000i64 {
+        if i % 200 == 0 {
+            particles = match r.next_int_bounded(3) {
+                0 => .All,
+                1 => .Decreased,
+                _ => .Minimal,
+            }
+            radius = 3 + r.next_int_bounded(8)
+            let x = r.next_double() * 900.0 - 450.0
+            let y = 50.0 + r.next_double() * 30.0
+            camera = minecraft.phys.Vec3 { x: x, y: y, z: r.next_double() * 900.0 - 450.0 }
+            strength = r.next_float()
+        }
+        n.rain(c.land, 0, camera, strength, i * 3, mut ears, mut level, radius, particles)
+        t.add(mut ears.heard)
+        if i % 100 == 99 { b.push_str("rain $i ${t.count} ${t.hash}\n") }
+    }
+}
+
+fn somewhere(mut r: minecraft.random.RandomSource) -> minecraft.phys.Vec3 {
+    let x = r.next_double() * 40.0 - 20.0
+    let y = r.next_double() * 16.0 - 8.0
+    minecraft.phys.Vec3 { x: x, y: y, z: r.next_double() * 40.0 - 20.0 }
+}
+
+fn flat(v: minecraft.phys.Vec3) -> [f32; 3] { [v.x.to_f32(), v.y.to_f32(), v.z.to_f32()] }
+
+fn word(bytes: Vec<u8>, at: u64) -> u32 { bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24 }
+
+const FRAMES: u64 = 800
+
+fn started(mut r: minecraft.random.RandomSource, songs: Vec<str>, noises: Vec<str>, id: u64) -> minecraft.sound_engine.Channel {
+    let stream = r.next_int_bounded(6) == 0
+    let name = if stream { songs[r.next_int_bounded(songs.len().to_i32()).to_u64()].clone() } else { noises[r.next_int_bounded(noises.len().to_i32()).to_u64()].clone() }
+    let repeats = r.next_int_bounded(4) == 0
+    let volume = r.next_float() * 0.1
+    let pitch: f32 = if r.next_int_bounded(3) == 0 { 1.0 } else { 0.5f32 + r.next_float() * 1.5 }
+    let at = somewhere(mut r)
+    let reach: Option<f32> = if r.next_int_bounded(4) == 0 { .None } else { .Some(8.0f32 + r.next_float() * 24.0) }
+    let relative = r.next_int_bounded(4) == 0
+    if relative && r.next_boolean() { at = minecraft.phys.ZERO }
+    minecraft.sound_engine.Channel {
+        id: id, name: name, stream: stream, repeats: repeats, state: .Playing, volume: volume, pitch: pitch, reach: reach, at: flat(at), relative: relative
+    }
+}
+
+fn mixer(mut b: std.bytes.Bytes, assets: str, index: str, game: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let theirs = std.sys.Fs.read(game)?
+    let e = minecraft.sound_engine.Engine.new(minecraft.sound_library.Library.load(assets, index)?, 0)
+    let songs: Vec<str> = []
+    let noises: Vec<str> = []
+    let names = e.library.files.keys()
+    names.sort()
+    for name in names {
+        if name.starts_with("music/") { songs.push(name.clone()) } else if !name.starts_with("records/") { noises.push(name.clone()) }
+    }
+    let m = minecraft.mixer.Mixer.new()
+    let r = minecraft.random.RandomSource.legacy(12)
+    let l = minecraft.mixer.Listener.facing(minecraft.phys.ZERO, 0.0, 0.0)
+    let size = FRAMES * 8 + 4
+    let worst: f32 = 0.0
+    let squares: f64 = 0.0
+    let loudest: f32 = 0.0
+    let ends = 0u64
+    let wrong = 0u64
+    let started_so_far = 0u64
+    for turn in 0..theirs.len() / size {
+        if turn % 40 == 0 {
+            let at = somewhere(mut r)
+            let pitch = r.next_float() * 180.0 - 90.0
+            l = minecraft.mixer.Listener.facing(at, pitch, r.next_float() * 360.0)
+        }
+        if r.next_int_bounded(3) == 0 && e.channels.len() < 10 {
+            started_so_far += 1
+            e.channels.push(started(mut r, songs, noises, started_so_far))
+        }
+        for c in mut e.channels {
+            let act = r.next_int_bounded(60)
+            if act == 0 { c.volume = r.next_float() * 0.1 }
+            if act == 1 { c.at = flat(somewhere(mut r)) }
+            if act == 2 { c.pitch = 0.5f32 + r.next_float() * 1.5 }
+            if act == 3 && c.state == .Playing { c.state = .Paused } else if act > 40 && c.state == .Paused { c.state = .Playing }
+            if act == 4 { c.state = .Stopped }
+        }
+        e.channels.retain { c => c.state != .Stopped }
+        let ours = m.render(mut e, l, FRAMES)
+        for i in 0..FRAMES * 2 {
+            let sample = f32.from_bits(word(theirs, turn * size + i * 4))
+            let off = (sample - ours[i]).abs()
+            loudest = std.num.max(loudest, sample.abs())
+            worst = std.num.max(worst, off)
+            squares += (off * off).to_f64()
+        }
+        let stopped = 0u32
+        for c in e.channels { if c.state == .Stopped { stopped = stopped * 31 + c.id.to_u32() } }
+        if stopped != 0 { ends += 1 }
+        if stopped != word(theirs, turn * size + FRAMES * 8) { wrong += 1 }
+        e.channels.retain { c => c.state != .Stopped }
+        if turn % 100 == 99 { b.push_str("mixer $turn worst $worst loudest $loudest ends $ends wrong $wrong\n") }
+    }
+    let samples = theirs.len() / size * FRAMES * 2
+    b.push_str("mixer samples $samples worst $worst mean ${(squares / samples.to_f64()).sqrt()} loudest $loudest ends $ends wrong $wrong\n")
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let b = std.bytes.Bytes.new()
+    if args[0] == "decode" { decode(mut b, args[1], args[2])? }
+    if args[0] == "library" { library(mut b, args[1], args[2])? }
+    if args[0] == "engine" { engine(mut b, args[1], args[2])? }
+    if args[0] == "places" { places(mut b, args)? }
+    if args[0] == "mixer" { mixer(mut b, args[1], args[2], args[3])? }
+    if args[0] == "blocks" { blocks(mut b) }
+    if args[0] == "steps" {
+        let rules = minecraft.movement.Rules.new(args[1], minecraft.block.States.new())?
+        let kinds = minecraft.sound_blocks.Kinds.new(rules.states)
+        let t = Tally {}
+        for seed in 0..32i64 { walk(mut b, mut t, mut rules, kinds, args[1], seed)? }
+    }
+    if args[0] == "nature" { nature(mut b, args[1])? }
+    std.sys.Stdio.write_out(b)?
+}
