@@ -134,12 +134,17 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
-| [`play`](port/play/play.blood) | A player who breaks, places and uses blocks: aim, speed and pauses of breaking, hotbar and 36 slots, picking a block | Armor, menus, crafting |
+| [`play`](port/play/play.blood) | A player who breaks, places and uses blocks: aim, speed and pauses of breaking, hotbar and 36 slots, picking a block | See `play/menus` for armor, menus and crafting |
 | [`play/living`](port/play/living.blood) | Block changes with their flags, neighbor updates in order, heightmaps, light, waiting ticks of blocks and fluids | Random ticks, what entities do |
 | [`play/placing`](port/play/placing.blood) | The state that each block takes from the face, the look and its neighbors, and where it can't go | Tripwire hooks, block entities of placed items |
 | [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
 | [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
 | [`play/loot`](port/play/loot.blood) | Block loot, tools and their wear, experience | Enchantments, explosions, item components |
+| [`play/menus/item_stack`](port/play/menus/item_stack.blood) | Stacks with all their components, how they compare and stack, bundles, NBT | What most components do. They are kept as they were |
+| [`play/menus/crafting`](port/play/menus/crafting.blood) | Every crafting, smelting, blasting, smoking, campfire and stonecutting recipe, with what is left in the grid | Brewing, the smithing table, extending a map |
+| [`play/menus/menu`](port/play/menus/menu.blood) | Every kind of click in the menus of the player, the crafting table, chests, barrels, shulker boxes and furnaces | Drawing, the recipe book, statistics, using them in a world |
+| [`play/menus/store`](port/play/menus/store.blood) | The player's inventory with armor, containers, furnaces tick by tick and their experience | Chest loot at the first opening |
+| [`play/menus/hopper`](port/play/menus/hopper.blood) | Hoppers between two containers, and items they pick up | Finding the containers and the items around them |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | |
 | [`world/resave`](port/world/resave.blood) | Reading a whole saved world and writing it back: every field is kept, known or not, a stop at any moment damages nothing, and `session.lock` keeps others out | Worlds of other versions |
 | [`world/reopened`](port/world/reopened.blood) | Finishing the missing and unfinished chunks of a saved world, whatever their status | Flat worlds, worlds with their own biomes or terrain settings, chunks from older versions |
