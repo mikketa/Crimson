@@ -3,6 +3,8 @@
 // --fly to be allowed to fly, already in the air when --at says where,
 // --bare for the terrain without trees, ores nor structures,
 // --at X,Y,Z and --look YAW,PITCH to choose where to start, --size WIDTH,HEIGHT.
+// --world FOLDER plays in a saved world, made with --seed and --preset when the folder is missing or empty, and keeps what changes there. An existing
+// world has its own seed, time, mode and player: --time, --creative, --at and --look then replace what was saved, and --items adds to it.
 // --shot FILE.bmp draws one picture without any window, once everything around is built, after walking forward for --walk TICKS.
 // --items NAME=COUNT,NAME... puts these blocks and tools in the inventory, from the left of the bar; --creative builds without using them up.
 // --do "STEP; STEP..." plays before that picture: press, release or click with left, middle or right, slot N, wait TICKS, look YAW,PITCH, go X,Y,Z,
@@ -19,9 +21,12 @@ pub struct Launch {
     shaders: str
     seed: i64 = 0
     dimension: str = "minecraft:overworld"
+    place: Option<str> = .None
+    world: Option<str> = .None
+    looks: bool = false
     preset: str = "minecraft:normal"
     chunks: i32 = 12
-    time: i64 = 1000
+    time: Option<i64> = .None
     fly: bool = false
     at: Option<minecraft.phys.Vec3> = .None
     yaw: f32 = 0.0
@@ -101,7 +106,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             }
             continue
         }
-        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade", "--bar", "--items", "--do"]
+        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade", "--bar", "--items", "--do", "--world"]
         if !(own.any { o => o == name }) {
             rest.push(name)
             continue
@@ -112,7 +117,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
         match name {
             "--seed" => { l.seed = whole(value, std.i64.MIN, std.i64.MAX)? },
             "--chunks" => { l.chunks = whole(value, 2, 32)?.to_i32() },
-            "--time" => { l.time = whole(value, 0, 1_000_000_000_000)? },
+            "--time" => { l.time = .Some(whole(value, 0, 1_000_000_000_000)?) },
             "--walk" => { l.walk = whole(value, 0, 24000)?.to_i32() },
             "--fade" => { l.fade = std.num.parse_f32(value)? },
             "--bar" => { for name in value.split(",") { if l.bar.len() < 9 { l.bar.push(name.clone()) } } },
@@ -123,6 +128,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
                     l.items.push((words[0].clone(), if words.len() > 1 { whole(words[1], 1, 64)?.to_i32() } else { 1 }))
                 }
             },
+            "--world" => { l.world = .Some(value) },
             "--shot" => { l.shot = .Some(value) },
             "--at" => {
                 let v = numbers(value, 3)?
@@ -130,6 +136,7 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             },
             "--look" => {
                 let v = numbers(value, 2)?
+                l.looks = true
                 l.yaw = v[0].to_f32()
                 l.pitch = std.num.clamp(v[1].to_f32(), -90.0, 90.0)
             },
@@ -148,6 +155,10 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
     l.shaders = plain[2].clone()
     l.preset = preset
     l.bare = bare
-    if dimensions.len() == 1 { l.dimension = dimensions[0].clone() }
+    if dimensions.len() == 1 {
+        l.dimension = dimensions[0].clone()
+        l.place = .Some(dimensions[0].clone())
+    }
+    if bare && l.world.is_some() { fail minecraft.density_json.Unsupported { what: "a saved world without decorations" } }
     l
 }

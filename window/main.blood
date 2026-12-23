@@ -3,7 +3,7 @@
 // `offline` plays alone in generated terrain without a Minecraft account: it is for developers, and refused by a released build (window/edition.blood).
 namespace window
 
-const USAGE: str = "usage:\n  crimson-window offline ASSETS DATA SHADERS [--seed N] [--dimension NAME] [--preset NAME] [--chunks N] [--time TICKS] [--fly] [--bare]\n    [--at X,Y,Z] [--look YAW,PITCH] [--size WIDTH,HEIGHT] [--details] [--items NAME=COUNT,NAME...] [--creative]\n    [--shot FILE.bmp [--walk TICKS] [--do STEPS] [--bar NAME,NAME...] [--fade SHARE]]\n"
+const USAGE: str = "usage:\n  crimson-window offline ASSETS DATA SHADERS [--seed N] [--dimension NAME] [--preset NAME] [--chunks N] [--time TICKS] [--fly] [--bare]\n    [--at X,Y,Z] [--look YAW,PITCH] [--size WIDTH,HEIGHT] [--details] [--items NAME=COUNT,NAME...] [--creative]\n    [--world FOLDER]\n    [--shot FILE.bmp [--walk TICKS] [--do STEPS] [--bar NAME,NAME...] [--fade SHARE]]\n"
 const REFUSED: str = "The offline mode is for developers: a released build needs a Minecraft account, and signing in isn't ported yet.\n"
 
 pub struct Refused {}
@@ -25,6 +25,17 @@ pub fn main()
     }
     let launch = window.launch.Launch.read(args.slice(1, args.len()))?
     provide { window.sdl.Sdl, std.Unsafe, std.tasks.PoolTasks } {
-        for line in window.play.run(move launch)? { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))? }
+        let lines = try { window.play.run(move launch)? } catch {
+            minecraft.world_folder.Refused { what } => {
+                std.sys.Stdio.write_out(std.bytes.of_str("This world can't be played: $what\n"))?
+                fail Refused {}
+            },
+            minecraft.density_json.Unsupported { what } => {
+                std.sys.Stdio.write_out(std.bytes.of_str("Not supported: $what\n"))?
+                fail Refused {}
+            },
+            _ => ?,
+        }
+        for line in lines { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))? }
     }
 }

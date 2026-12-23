@@ -3,7 +3,8 @@
 // those three away have all their trees, plants, ores and structures, and will never change again.
 // Moving is telling a new center, which interrupts what isn't needed any more. What is too far is forgotten, on both sides by the same rule,
 // except that minecraft.explorer keeps every chunk it touched, packed, and gives it back as it was when the player returns.
-// What the player changes stays in window.world: here the world is only as it was generated.
+// What the player changes stays in window.world: here the world is only as it was generated, or as it was saved. A saved world changes here only by the
+// letters of window.source, which are read after a new center, since a chunk that leaves the window is sent just before the center that dropped it.
 // With `bare`, chunks stop at the terrain step.
 namespace window.builder
 
@@ -20,19 +21,20 @@ pub struct Supply { wanted: std.sync.Channel<minecraft.explorer.Spot>, columns: 
 pub struct Job { at: minecraft.sections.Place, around: minecraft.surroundings.Surroundings }
 
 pub enum News {
-    Ground { x: i32, z: i32, column: minecraft.terrain.Column },
+    Ground { x: i32, z: i32, column: minecraft.terrain.Column, life: Option<minecraft.reopened.Life> },
     Built { at: minecraft.sections.Place, section: minecraft.mesh.Section, props: minecraft.props.Props },
     Empty { at: minecraft.sections.Place },
     Peopled { crowd: minecraft.crowd.Crowd, animals: Vec<minecraft.nbt.Compound> },
     Rested { jobs: u64 },
+    Stopped { why: str },
 }
 
-pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items, mesher: minecraft.mesh.Mesher, shop: minecraft.props.Shop }
+pub struct Crew { wardrobe: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items, mesher: minecraft.mesh.Mesher, shop: minecraft.props.Shop }
 
-struct Slot { column: minecraft.terrain.Column, lit: bool }
+struct Slot { column: minecraft.terrain.Column, lit: bool, animals: Vec<minecraft.nbt.Compound> = [] }
 
 struct Builder {
-    explorer: minecraft.explorer.Explorer
+    source: window.source.Source
     asked: Map<u64, bool>
     light: minecraft.light.Light
     slots: Vec<Slot>
@@ -46,6 +48,7 @@ struct Builder {
     jobs: u64
     seed: i64
     herded: Map<u64, bool>
+    stopped: bool
 }
 
 pub fn key(x: i32, z: i32) -> u64 { x.to_u32().to_u64() | z.to_u32().to_u64() << 32 }
@@ -86,13 +89,13 @@ fn Builder.next(b: Builder) -> Option<Center> {
     best
 }
 
-fn Builder.ask(mut b: Builder, from: Supply, s: minecraft.explorer.Spot) {
-    if b.explorer.known(s.x, s.z) || b.asked.contains(key(s.x, s.z)) { return }
+fn Builder.ask(mut b: Builder, from: Supply, s: minecraft.explorer.Spot) needs { std.sys.Fs } {
+    if b.asked.contains(key(s.x, s.z)) || b.source.known(s.x, s.z) { return }
     b.asked.insert(key(s.x, s.z), true)
     let _ = from.wanted.send(s)
 }
 
-fn Builder.look_ahead(mut b: Builder, from: Supply) {
+fn Builder.look_ahead(mut b: Builder, from: Supply) needs { std.sys.Fs } {
     for reach in 0..=b.radius + AHEAD {
         for dz in -reach..=reach {
             let stride = if dz.abs() == reach { 1 } else { reach * 2 }
@@ -106,30 +109,36 @@ fn Builder.look_ahead(mut b: Builder, from: Supply) {
     }
 }
 
-fn Builder.supply(mut b: Builder, x: i32, z: i32, from: Supply, centers: std.sync.Channel<Center>) -> bool {
-    let needs = b.explorer.needs(x, z, 0)
+fn Builder.supply(mut b: Builder, x: i32, z: i32, from: Supply, centers: std.sync.Channel<Center>) -> bool needs { std.sys.Fs } {
+    let needs = b.source.needs(x, z)
     for s in needs { b.ask(from, s) }
     loop {
         while from.columns.try_recv() is .Ok(column) { b.receive(move column) }
         b.look_ahead(from)
         if centers.len() != 0 || centers.is_closed() { return false }
-        if (needs.all { s => b.explorer.known(s.x, s.z) }) { return true }
+        let ready = true
+        for s in needs { ready = ready && b.source.known(s.x, s.z) }
+        if ready { return true }
         b.receive(from.columns.recv() catch { std.sync.ChannelClosed { .. } => return false })
     }
 }
 
-fn Builder.receive(mut b: Builder, move column: minecraft.terrain.Column) {
+fn Builder.receive(mut b: Builder, move column: minecraft.terrain.Column) needs { std.sys.Fs } {
     let _ = b.asked.remove(key(column.chunk.x, column.chunk.z))
-    b.explorer.receive(move column)
+    b.source.receive(move column)
 }
 
-fn Builder.ground(mut b: Builder, x: i32, z: i32, news: std.sync.Channel<News>) -> bool {
-    let from = b.explorer.slot(x, z)
-    let made: view minecraft.level.Slot = b.explorer.decorator.level.slots[from]
-    let column = minecraft.terrain.Column { chunk: made.chunk.clone(), biomes: made.biomes.clone() }
+fn Builder.ground(mut b: Builder, x: i32, z: i32, news: std.sync.Channel<News>) -> bool needs { std.sys.Fs } {
+    let from = b.source.slot(x, z)
+    let level = b.source.level()
+    let column = minecraft.terrain.Column { chunk: level.slots[from].chunk.clone(), biomes: level.slots[from].biomes.clone() }
     b.light.load(column.chunk)
-    if news.send(News.Ground { x: x, z: z, column: column.clone() }).is_err() { return false }
-    let slot = Slot { column: move column, lit: false }
+    let life: Option<minecraft.reopened.Life> = .None
+    if b.source.is_saved() { life = b.source.life(x, z) }
+    let animals: Vec<minecraft.nbt.Compound> = []
+    if life is .Some(own) { animals = own.animals.clone() }
+    if news.send(News.Ground { x: x, z: z, column: column.clone(), life: move life }).is_err() { return false }
+    let slot = Slot { column: move column, lit: false, animals: move animals }
     let at = b.free.pop() ?? b.slots.len()
     if at == b.slots.len() { b.slots.push(move slot) } else { b.slots[at] = move slot }
     b.places.insert(key(x, z), at)
@@ -148,23 +157,25 @@ fn is_empty(c: minecraft.chunk.Chunk, section: i32) -> bool {
     true
 }
 
-fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> Vec<minecraft.nbt.Compound> {
-    if !b.explorer.bare && !b.herded.contains(key(at.x, at.z)) {
+fn Builder.gather(mut b: Builder, at: Center) -> Vec<minecraft.nbt.Compound> {
+    if !b.source.is_saved() && !b.source.walked[0].bare && !b.herded.contains(key(at.x, at.z)) {
         b.herded.insert(key(at.x, at.z), true)
-        for dz in -1..2i32 { for dx in -1..2i32 { let _ = b.explorer.slot(at.x + dx, at.z + dz) } }
+        for dz in -1..2i32 { for dx in -1..2i32 { let _ = b.source.slot(at.x + dx, at.z + dz) } }
         let light: view minecraft.light.Light = b.light
-        crew.spawner.populate(mut b.explorer.decorator.level, b.seed, at.x, at.z, { x, y, z => light.brightness(x, y, z, 0) })
+        b.source.spawners[0].populate(mut b.source.walked[0].decorator.level, b.seed, at.x, at.z, { x, y, z => light.brightness(x, y, z, 0) })
     }
     let out: Vec<minecraft.nbt.Compound> = []
-    let slot = b.explorer.slot(at.x, at.z)
-    let level: view minecraft.level.Level = b.explorer.decorator.level
+    let own = b.places.lookup(key(at.x, at.z)) ?? return out
+    let slot = if b.source.is_saved() { 0 } else { b.source.slot(at.x, at.z) }
+    let level = b.source.level()
     let states: view minecraft.block.States = level.terrain.generator.states
-    for found in level.slots[slot].entities {
+    let all = if b.source.is_saved() { b.slots[own].animals.clone() } else { level.slots[slot].entities.clone() }
+    for found in all {
         let e = found.clone()
         e.put("OnGround", .Byte(1))
         if minecraft.mobs.word(e, "id", "") == "chest_minecart" {
             let p = minecraft.mobs.position(e)
-            let c: view minecraft.chunk.Chunk = level.slots[slot].chunk
+            let c: view minecraft.chunk.Chunk = b.slots[own].column.chunk
             let under = c.blocks[c.index(minecraft.mth.floor(p[0]) & 15, minecraft.mth.floor(p[1]), minecraft.mth.floor(p[2]) & 15)]
             if states.name(under) == "minecraft:rail" { e.put("rail", minecraft.nbt.Tag.text(states.get(under, "shape") ?? "")) }
         }
@@ -175,7 +186,7 @@ fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> Vec<minecraft.nbt.C
 
 fn Builder.crowd(b: Builder, at: Center, animals: Vec<minecraft.nbt.Compound>, crew: Crew) -> minecraft.crowd.Crowd {
     let out = minecraft.crowd.Crowd.new(at.x, at.z)
-    let states: view minecraft.block.States = b.explorer.decorator.level.terrain.generator.states
+    let states: view minecraft.block.States = b.source.level().terrain.generator.states
     for e in animals {
         out.add(crew.wardrobe, crew.items, e, false, { x, y, z => b.light.sky_light(x, y, z) << 20 | b.light.block_light(x, y, z) << 4 }) { x, y, z =>
             let c: view minecraft.chunk.Chunk = b.slots[b.places.lookup(key(x >> 4, z >> 4)) ?? return false].column.chunk
@@ -185,14 +196,21 @@ fn Builder.crowd(b: Builder, at: Center, animals: Vec<minecraft.nbt.Compound>, c
     out
 }
 
-fn Builder.build(mut b: Builder, at: Center, crew: Crew, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool {
-    b.explorer.trim(at.x, at.z)
+fn Builder.build(mut b: Builder, at: Center, crew: Crew, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool needs { std.sys.Fs } {
+    if !b.source.is_saved() { b.source.walked[0].trim(at.x, at.z) }
     for reach in 0..=BORDER {
         for dz in -reach..=reach {
             for dx in -reach..=reach {
                 if b.places.contains(key(at.x + dx, at.z + dz)) { continue }
                 if !b.supply(at.x + dx, at.z + dz, from, centers) { return !centers.is_closed() }
-                while b.explorer.step(at.x + dx, at.z + dz) {
+                if b.source.is_saved() {
+                    if b.source.finish(at.x + dx, at.z + dz) is .Some(why) {
+                        b.stopped = true
+                        return news.send(News.Stopped { why: why }).is_ok()
+                    }
+                    if centers.len() != 0 || centers.is_closed() { return !centers.is_closed() }
+                }
+                while !b.source.is_saved() && b.source.walked[0].step(at.x + dx, at.z + dz) {
                     if centers.len() != 0 || centers.is_closed() { return !centers.is_closed() }
                 }
                 if !b.ground(at.x + dx, at.z + dz, news) { return false }
@@ -229,7 +247,7 @@ fn Builder.build(mut b: Builder, at: Center, crew: Crew, from: Supply, centers: 
         if jobs.send(Job { at: place, around: move around }).is_err() { return false }
     }
     b.jobs += 1
-    let animals = b.gather(at, crew)
+    let animals = b.gather(at)
     let crowd = b.crowd(at, animals, crew)
     if news.send(News.Peopled { crowd: move crowd, animals: move animals }).is_err() { return false }
     b.built.insert(key(at.x, at.z), at)
@@ -245,20 +263,24 @@ pub fn generate(terrains: std.sync.Channel<minecraft.terrain.Terrain>, to: Suppl
 }
 
 pub fn build(
-    explorers: std.sync.Channel<minecraft.explorer.Explorer>, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64, radius: i32, has_sky: bool, crew: Crew
-) {
-    let explorer = explorers.recv() catch { std.sync.ChannelClosed { .. } => return }
+    sources: std.sync.Channel<window.source.Source>, post: window.source.Post, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64, radius: i32, has_sky: bool, crew: Crew
+) needs { std.sys.Fs, std.sys.Clock } {
+    let source = sources.recv() catch { std.sync.ChannelClosed { .. } => return }
     let center = centers.recv() catch { std.sync.ChannelClosed { .. } => return }
-    let g: view minecraft.generator.Generator = explorer.decorator.level.terrain.generator
+    let g: view minecraft.generator.Generator = source.level().terrain.generator
     let light = minecraft.light.Light.new(g.states, g.world_min_y, g.world_height, has_sky)
     let b = Builder {
-        explorer: move explorer, asked: Map.new(), light: move light, slots: [], places: Map.new(), free: [], built: Map.new(), center: center, radius: radius
-        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: !has_sky, jobs: 0, seed: seed, herded: Map.new()
+        source: move source, asked: Map.new(), light: move light, slots: [], places: Map.new(), free: [], built: Map.new(), center: center, radius: radius
+        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: !has_sky, jobs: 0, seed: seed, herded: Map.new(), stopped: false
     }
     loop {
         while centers.try_recv() is .Ok(to) { b.follow(to) }
+        if b.source.is_saved() {
+            b.source.answer(post)
+            b.source.breathe((std.sys.Clock.wall().ns / 1_000_000_000).to_u32())
+        }
         if centers.is_closed() { return }
-        if b.next() is .Some(at) {
+        if !b.stopped && b.next() is .Some(at) {
             if !b.build(at, crew, from, centers, news, jobs) { return }
             continue
         }

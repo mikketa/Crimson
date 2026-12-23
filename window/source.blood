@@ -1,0 +1,139 @@
+// Where the builder takes finished chunks: from minecraft.explorer in a world that nobody keeps, or from minecraft.reopened in a saved one.
+// Both give the same kind of level. A saved world also gives back what somebody changed, with the ticks that wait and the animals of each chunk.
+// The window sends `Letter`s: chunks that changed and left, or that a save wants, then `Keep` with the other files to write in the same save.
+// Everything is compressed and written here, away from the frames. An answer comes back for each `Keep`, with what went wrong if anything did.
+// A save that fails leaves the folder as it was, and the next one writes the same chunks again.
+namespace window.source
+
+const SPARE: u64 = 2000
+
+pub enum Letter {
+    Changed(minecraft.reopened.Lived),
+    Keep { files: Vec<(str, minecraft.nbt.Compound)>, seconds: u32, time: i64 },
+}
+
+pub struct Post { letters: std.sync.Channel<Letter>, answers: std.sync.Channel<Option<str>> }
+
+pub struct Source {
+    walked: Vec<minecraft.explorer.Explorer>
+    spawners: Vec<minecraft.spawn.Spawner>
+    saved: Vec<minecraft.reopened.Reopened>
+    folder: str
+    room: u64
+    trouble: Option<str> = .None
+}
+
+pub fn room_for(chunks: i32) -> u64 {
+    let side = (chunks * 2 + 27).to_u64()
+    side * side + SPARE
+}
+
+pub fn Source.level(s: Source) -> view minecraft.level.Level from { s } {
+    if s.saved.is_empty() { s.walked[0].decorator.level } else { s.saved[0].decorator.level }
+}
+
+pub fn Source.is_saved(s: Source) -> bool { !s.saved.is_empty() }
+
+pub fn Source.known(mut s: Source, x: i32, z: i32) -> bool needs { std.sys.Fs } {
+    if s.saved.is_empty() { return s.walked[0].known(x, z) }
+    if s.saved[0].has(x, z) { return true }
+    try { !s.saved[0].is_new(x, z)? } catch { _ => true }
+}
+
+pub fn Source.needs(mut s: Source, x: i32, z: i32) -> Vec<minecraft.explorer.Spot> needs { std.sys.Fs } {
+    if s.saved.is_empty() { return s.walked[0].needs(x, z, 0) }
+    let out: Vec<minecraft.explorer.Spot> = []
+    for dz in -2..3i32 { for dx in -2..3i32 { if !s.known(x + dx, z + dz) { out.push(minecraft.explorer.Spot { x: x + dx, z: z + dz }) } } }
+    out
+}
+
+pub fn Source.receive(mut s: Source, move column: minecraft.terrain.Column) needs { std.sys.Fs } {
+    if s.saved.is_empty() { s.walked[0].receive(move column) } else { let _ = s.joined(move column) }
+}
+
+fn Source.joined(mut s: Source, move column: minecraft.terrain.Column) -> bool needs { std.sys.Fs } {
+    try {
+        s.saved[0].receive(move column)?
+        true
+    } catch { _ => false }
+}
+
+fn Source.back(mut s: Source, move own: minecraft.reopened.Lived) -> bool needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused } {
+    s.saved[0].take_back(move own)?
+    true
+}
+
+pub fn Source.finish(mut s: Source, x: i32, z: i32) -> Option<str> needs { std.sys.Fs } {
+    try {
+        s.saved[0].finish_one(x, z)?
+        .None
+    } catch {
+        minecraft.world_folder.Refused { what } => .Some(what),
+        std.sys.IoError { .. } => .Some("the world can't be read around chunk $x $z"),
+    }
+}
+
+pub fn Source.life(mut s: Source, x: i32, z: i32) -> Option<minecraft.reopened.Life> needs { std.sys.Fs } {
+    (try s.saved[0].life(x, z)).ok() ?? .None
+}
+
+pub fn Source.slot(mut s: Source, x: i32, z: i32) -> u64 {
+    if s.saved.is_empty() { s.walked[0].slot(x, z) } else { s.saved[0].decorator.level.slot(x, z) }
+}
+
+fn Source.write(mut s: Source, files: Vec<(str, minecraft.nbt.Compound)>, seconds: u32)
+    needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused }
+{
+    let changes = minecraft.world_folder.Changes.new()
+    let _ = s.saved[0].save(mut changes, seconds)?
+    s.saved[0].search_again(mut changes, seconds)?
+    for (path, tag) in files {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        changes.add_compressed(path, tag)?
+    }
+    changes.commit()?
+    s.saved[0].rest()
+}
+
+fn Source.keep(mut s: Source, files: Vec<(str, minecraft.nbt.Compound)>, seconds: u32) -> Option<str> needs { std.sys.Fs } {
+    let found = s.attempt(files, seconds)
+    if found.is_some() { let _ = try minecraft.world_folder.clear(s.folder) }
+    found
+}
+
+fn Source.attempt(mut s: Source, files: Vec<(str, minecraft.nbt.Compound)>, seconds: u32) -> Option<str> needs { std.sys.Fs } {
+    try {
+        s.write(files, seconds)?
+        .None
+    } catch {
+        minecraft.world_folder.Refused { what } => .Some(what),
+        std.sys.IoError { .. } => .Some("the world can't be written: is the disk full?"),
+    }
+}
+
+pub fn Source.answer(mut s: Source, post: Post) needs { std.sys.Fs } {
+    while post.letters.try_recv() is .Ok(letter) {
+        match move letter {
+            .Changed(own) => {
+                let x = own.x
+                let z = own.z
+                let done: Option<bool> = try s.back(move own)
+                if done.is_none() { s.trouble = .Some("chunk $x $z can't be kept") }
+            },
+            .Keep { files, seconds, time } => {
+                s.saved[0].time = time
+                let found = s.keep(files, seconds)
+                let _ = post.answers.send(if found.is_some() { found } else { s.trouble.clone() })
+                s.trouble = .None
+            },
+        }
+    }
+}
+
+pub fn Source.breathe(mut s: Source, seconds: u32) needs { std.sys.Fs } {
+    let count = if s.saved.is_empty() { 0 } else { s.saved[0].known.len() }
+    if count > s.room && s.keep([], seconds) is .Some(why) {
+        s.trouble = .Some(why)
+        s.room = count + SPARE
+    }
+}

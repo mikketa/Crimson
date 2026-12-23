@@ -1,14 +1,19 @@
 // The world that the player stands in and changes: the chunks that the builder sent, alive in minecraft.play.
 // Chunks wait in line and enter from the nearest, a few per frame, because their light is computed here too. A chunk is lit once its eight
 // neighbors are there. One that the player changed, or where something still has to happen, is put aside whole when it gets too far,
-// and comes back as it was: what the builder sends in its place is ignored.
+// and comes back as it was: what the builder sends in its place is ignored. In a saved world it goes to the builder instead, which gives it back.
+// A saved chunk first sleeps, with its ticks and the blocks that must still take their shape, and wakes once its neighbors are there and lit.
 // `stale` lists the sections to draw again, by the game's rule: those within one block of a change, and those whose light was written.
 // Sections drawn from here once are always drawn from here, since the builder knows nothing of what changed.
-// Dropped items go straight to the inventory, because entities that lie on the ground aren't ported.
+// Items that drop near the player go straight to the inventory, because entities that lie on the ground aren't ported. Further ones are lost.
 namespace window.world
+
+const NEAR: f64 = 8.0
 
 @derive(Copy)
 pub struct Hands { attacks: i32 = 0, uses: i32 = 0, picks: i32 = 0, attacking: bool = false, using: bool = false }
+
+struct Guest { column: minecraft.terrain.Column, life: Option<minecraft.reopened.Life> }
 
 struct Kept { chunk: minecraft.chunk.Chunk, biomes: Vec<u32>, blocks: Vec<minecraft.ticks.Due>, fluids: Vec<minecraft.ticks.Due>, left: i64 }
 
@@ -19,7 +24,9 @@ pub struct World {
     low: i32
     zoom: u64
     dim_sky: bool
-    waiting: Vec<minecraft.terrain.Column>
+    waiting: Vec<Guest>
+    saved: bool
+    asleep: Map<u64, minecraft.stored_chunk.Stored>
     unlit: Map<u64, bool>
     edited: Map<u64, bool>
     kept: Map<u64, Kept>
@@ -30,9 +37,9 @@ pub struct World {
     moved: Vec<u64>
 }
 
-pub fn World.new(move play: minecraft.play.Play, low: i32, zoom: u64, dim_sky: bool) -> World {
+pub fn World.new(move play: minecraft.play.Play, low: i32, zoom: u64, dim_sky: bool, saved: bool) -> World {
     World {
-        play: move play, low: low, zoom: zoom, dim_sky: dim_sky, waiting: [], unlit: Map.new(), edited: Map.new(), kept: Map.new(), stale: [], ours: Set.new(), touched: Set.new(), herds: [], moved: []
+        play: move play, low: low, zoom: zoom, dim_sky: dim_sky, waiting: [], saved: saved, asleep: Map.new(), unlit: Map.new(), edited: Map.new(), kept: Map.new(), stale: [], ours: Set.new(), touched: Set.new(), herds: [], moved: []
     }
 }
 
@@ -40,11 +47,11 @@ fn World.slot(w: World, x: i32, z: i32) -> u64 { w.play.world.level.slot(x, z) }
 
 fn World.has(w: World, x: i32, z: i32) -> bool { w.slot(x, z) != minecraft.level.UNLOADED }
 
-pub fn World.put(mut w: World, move column: minecraft.terrain.Column) {
+pub fn World.put(mut w: World, move column: minecraft.terrain.Column, move life: Option<minecraft.reopened.Life>) {
     let x = column.chunk.x
     let z = column.chunk.z
-    if w.has(x, z) || (w.waiting.any { c => c.chunk.x == x && c.chunk.z == z }) { return }
-    w.waiting.push(move column)
+    if w.has(x, z) || (w.waiting.any { c => c.column.chunk.x == x && c.column.chunk.z == z }) { return }
+    w.waiting.push(Guest { column: move column, life: move life })
 }
 
 fn World.surrounded(w: World, x: i32, z: i32) -> bool {
@@ -58,8 +65,8 @@ fn World.nearest(w: World, center: window.builder.Center) -> u64 {
     let best: u64 = 0
     let least = std.i32.MAX
     for i in 0..w.waiting.len() {
-        let dx = w.waiting[i].chunk.x - center.x
-        let dz = w.waiting[i].chunk.z - center.z
+        let dx = w.waiting[i].column.chunk.x - center.x
+        let dz = w.waiting[i].column.chunk.z - center.z
         if dx * dx + dz * dz >= least { continue }
         least = dx * dx + dz * dz
         best = i
@@ -67,13 +74,18 @@ fn World.nearest(w: World, center: window.builder.Center) -> u64 {
     best
 }
 
-fn World.enter(mut w: World, move column: minecraft.terrain.Column) {
+fn World.enter(mut w: World, move guest: Guest) {
+    let Guest { column, life } = move guest
     let k = window.builder.key(column.chunk.x, column.chunk.z)
     w.unlit.insert(k, true)
     let .Some(kept) = w.kept.remove(k) else {
         let minecraft.terrain.Column { chunk, biomes } = move column
         w.play.world.add(move chunk, move biomes)
         w.play.world.unlit.clear()
+        if life is .Some(own) {
+            w.play.world.furnish(own.stored)
+            w.asleep.insert(k, own.stored.clone())
+        }
         return
     }
     let Kept { chunk, biomes, blocks, fluids, left } = move kept
@@ -98,26 +110,69 @@ pub fn World.advance(mut w: World, center: window.builder.Center, most: u64) {
         w.play.world.unlit.push((x, z))
     }
     w.play.world.settle()
+    w.wake()
 }
 
-pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) {
+fn World.wake(mut w: World) {
+    for k in w.asleep.keys() {
+        if !w.is_clear(k.to_u32().to_i32(), (k >> 32).to_u32().to_i32()) { continue }
+        let .Some(own) = w.asleep.remove(k) else { continue }
+        let shape = minecraft.stored_chunk.Shape { min_y: w.low, height: w.play.world.level.terrain.generator.world_height }
+        let saved = minecraft.waking.wake(shape, own, w.play.world.time)
+        if saved.updates.is_empty() && saved.block_ticks.is_empty() && saved.fluid_ticks.is_empty() { continue }
+        w.edited.insert(k, true)
+        w.play.world.light.watch(true)
+        w.play.world.wake(saved)
+        w.play.world.settle()
+        w.play.world.light.watch(false)
+    }
+    w.notice()
+}
+
+pub fn World.unsaved(mut w: World) -> Vec<minecraft.reopened.Lived> {
+    let out: Vec<minecraft.reopened.Lived> = []
+    for i in 0..w.play.world.level.slots.len() {
+        let x = w.play.world.level.slots[i].chunk.x
+        let z = w.play.world.level.slots[i].chunk.z
+        let k = window.builder.key(x, z)
+        let blocks = w.play.world.blocks.leave(x, z)
+        let fluids = w.play.world.fluids.leave(x, z)
+        if w.edited.contains(k) || !blocks.is_empty() || !fluids.is_empty() {
+            out.push(w.play.world.pack(w.play.world.level.slots[i], blocks, fluids, w.asleep.lookup(k)))
+        }
+        for due in blocks { let _ = w.play.world.blocks.ask(due) }
+        for due in fluids { let _ = w.play.world.fluids.ask(due) }
+    }
+    w.edited = Map.new()
+    out
+}
+
+pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) -> Vec<minecraft.reopened.Lived> {
+    let left: Vec<minecraft.reopened.Lived> = []
     let gone: Vec<(i32, i32)> = []
     for s in w.play.world.level.slots { if window.builder.far(center, s.chunk.x, s.chunk.z, reach) { gone.push((s.chunk.x, s.chunk.z)) } }
     for (x, z) in gone {
-        let minecraft.level.Slot { chunk, biomes, .. } = w.play.world.level.take(x, z) ?? continue
+        let slot = w.play.world.level.take(x, z) ?? continue
         let k = window.builder.key(x, z)
         w.play.world.light.unload(x, z)
         let _ = w.unlit.remove(k)
         let blocks = w.play.world.blocks.leave(x, z)
         let fluids = w.play.world.fluids.leave(x, z)
-        if w.edited.contains(k) || !blocks.is_empty() || !fluids.is_empty() {
+        let asleep = w.asleep.remove(k)
+        if !w.edited.contains(k) && blocks.is_empty() && fluids.is_empty() { continue }
+        if w.saved {
+            left.push(w.play.world.pack(slot, blocks, fluids, asleep))
+            let _ = w.edited.remove(k)
+        } else {
+            let minecraft.level.Slot { chunk, biomes, .. } = move slot
             w.kept.insert(k, Kept { chunk: move chunk, biomes: move biomes, blocks: move blocks, fluids: move fluids, left: w.play.world.time })
         }
     }
-    w.waiting.retain { c => !window.builder.far(center, c.chunk.x, c.chunk.z, reach) }
+    w.waiting.retain { c => !window.builder.far(center, c.column.chunk.x, c.column.chunk.z, reach) }
     w.herds.retain { h => !window.builder.far(center, h.x, h.z, reach) }
     w.stale.retain { p => !window.builder.far(center, p.x, p.z, reach) }
     w.moved.retain { k => !window.builder.far(center, k.to_u32().to_i32(), (k >> 32).to_u32().to_i32(), reach) }
+    left
 }
 
 fn spot(x: i32, y: i32, z: i32) -> u64 { (x & 0x3FF_FFFF).to_u64() | (z & 0x3FF_FFFF).to_u64() << 26 | (y & 0xFFF).to_u64() << 52 }
@@ -160,21 +215,25 @@ pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) ->
     w.play.world.light.watch(true)
     w.play.tick(player, hands.attacking, hands.using)
     w.play.world.light.watch(false)
-    for p in std.mem.replace(mut w.play.world.changed, []) {
-        w.edited.insert(window.builder.key(p.x >> 4, p.z >> 4), true)
-        for y in p.y - 1 >> 4..=p.y + 1 >> 4 { for z in p.z - 1 >> 4..=p.z + 1 >> 4 { for x in p.x - 1 >> 4..=p.x + 1 >> 4 { w.mark(x, y, z) } } }
-    }
-    for p in w.play.world.light.take_touched() { w.mark(p.x, p.y, p.z) }
+    w.notice()
     let lifted: Option<f64> = .None
     for event in std.mem.replace(mut w.play.world.events, []) {
         match event {
-            .Dropped(drop) => { let _ = w.play.pick_up(drop.stack) },
+            .Dropped(drop) => { if drop.at.minus(player.at).length_squared() <= NEAR * NEAR { let _ = w.play.pick_up(drop.stack) } },
             .Thrown(stack) => { let _ = w.play.pick_up(stack) },
             .Lifted { to } => { lifted = .Some(to) },
             _ => {},
         }
     }
     lifted
+}
+
+fn World.notice(mut w: World) {
+    for p in std.mem.replace(mut w.play.world.changed, []) {
+        w.edited.insert(window.builder.key(p.x >> 4, p.z >> 4), true)
+        for y in p.y - 1 >> 4..=p.y + 1 >> 4 { for z in p.z - 1 >> 4..=p.z + 1 >> 4 { for x in p.x - 1 >> 4..=p.x + 1 >> 4 { w.mark(x, y, z) } } }
+    }
+    for p in w.play.world.light.take_touched() { w.mark(p.x, p.y, p.z) }
 }
 
 pub fn World.is_clear(w: World, x: i32, z: i32) -> bool {
