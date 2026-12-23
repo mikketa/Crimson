@@ -5,6 +5,7 @@
 // Light comes after features in the game, so block light is always 0 here.
 // In a world that goes on, a neighbor can be past features: `changes` lists what is written into a lit one, and a frozen one, which is finished,
 // takes nothing except ores: like the game's, they write straight into its sections.
+// With `keeps_lost`, block entities whose block went away are collected in `lost`.
 namespace minecraft.level
 
 pub const UNLOADED: u64 = std.u64.MAX
@@ -65,6 +66,8 @@ pub struct Level {
     changes: Vec<Change> = []
     watched: bool = false
     journal: Vec<Written> = []
+    keeps_lost: bool = false
+    lost: Vec<minecraft.nbt.Compound> = []
 }
 
 pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
@@ -259,7 +262,7 @@ fn Level.follow_entity(mut l: Level, slot: u64, p: minecraft.pos.Pos, old: minec
         if known is .Some(c) && !minecraft.block_entity.is_placeholder(c) { return }
         l.slots[slot].block_entities.insert(place_in(p), minecraft.block_entity.placeholder(p))
     } else if l.entity_blocks.contains(old) {
-        let _ = l.slots[slot].block_entities.remove(place_in(p))
+        if l.slots[slot].block_entities.remove(place_in(p)) is .Some(c) && l.keeps_lost { l.lost.push(c) }
     }
 }
 

@@ -28,6 +28,9 @@ pub struct Reopened {
     lit: Map<u64, bool>
     started: Map<u64, bool>
     mobs: Map<u64, minecraft.nbt.Compound>
+    moved: Map<u64, Vec<minecraft.pos.Pos>>
+    written: Map<u64, bool>
+    written_homes: Map<u64, bool>
     time: i64
 }
 
@@ -56,7 +59,7 @@ pub fn Reopened.open(root: str, folder: str, d: minecraft.dimension.Dimension, s
         decorator: move decorator, light: move light, spawner: move spawner, names: move names
         shape: minecraft.stored_chunk.Shape { min_y: d.min_y, height: d.height }, regions: Map.new(), homes: Map.new()
         folder: minecraft.save.region_folder(folder, d.id), home: minecraft.save.region_folder(folder, d.id, "entities")
-        known: Map.new(), first: Map.new(), touched: Map.new(), lit: Map.new(), started: Map.new(), mobs: Map.new(), time: time
+        known: Map.new(), first: Map.new(), touched: Map.new(), lit: Map.new(), started: Map.new(), mobs: Map.new(), moved: Map.new(), written: Map.new(), written_homes: Map.new(), time: time
     }
 }
 
@@ -429,7 +432,6 @@ pub fn Reopened.save(mut r: Reopened, mut changes: minecraft.world_folder.Change
     for k in r.lit.keys() { if !r.touched.contains(k) { places.push(k) } }
     for k in r.started.keys() { if !r.touched.contains(k) && !r.lit.contains(k) { places.push(k) } }
     places.sort()
-    let written: Map<u64, bool> = Map.new()
     for k in places {
         let x = (k >> 32).to_u32().to_i32()
         let z = (k & 0xFFFF_FFFF).to_u32().to_i32()
@@ -437,10 +439,9 @@ pub fn Reopened.save(mut r: Reopened, mut changes: minecraft.world_folder.Change
         let own = r.region(x, z, false)?
         own.put(x, z, minecraft.nbt.write(.Compound(move tag)), seconds)
         r.regions.insert(key(x >> 5, z >> 5), move own)
-        written.insert(key(x >> 5, z >> 5), true)
+        r.written.insert(key(x >> 5, z >> 5), true)
     }
     let count = places.len()
-    let homes: Map<u64, bool> = Map.new()
     for k in r.mobs.keys() {
         let x = (k >> 32).to_u32().to_i32()
         let z = (k & 0xFFFF_FFFF).to_u32().to_i32()
@@ -449,9 +450,9 @@ pub fn Reopened.save(mut r: Reopened, mut changes: minecraft.world_folder.Change
         let own = r.region(x, z, true)?
         own.put(x, z, minecraft.nbt.write(.Compound(move all)), seconds)
         r.homes.insert(key(x >> 5, z >> 5), move own)
-        homes.insert(key(x >> 5, z >> 5), true)
+        r.written_homes.insert(key(x >> 5, z >> 5), true)
     }
-    for k in homes.keys() { if r.homes.get_view(k) is .Some(own) { changes.add_region(own)? } }
-    for k in written.keys() { if r.regions.get_view(k) is .Some(own) { changes.add_region(own)? } }
+    for k in r.written_homes.keys() { if r.homes.get_view(k) is .Some(own) { changes.add_region(own)? } }
+    for k in r.written.keys() { if r.regions.get_view(k) is .Some(own) { changes.add_region(own)? } }
     count
 }

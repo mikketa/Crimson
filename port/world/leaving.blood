@@ -1,0 +1,63 @@
+// The way back of arrival.blood: what a living chunk is when it is saved, with the ticks that still wait and its block entities.
+// `furnish` gives a chunk that entered its block entities, `pack` takes everything again. The delay of a tick is counted from now.
+// A block entity whose block became another kind starts empty again, like the game's, and one that was never filled is made here.
+// A chunk that didn't wake yet still has all it was saved with, given in `asleep`: its own ticks come before those that others asked for there.
+namespace minecraft.living
+
+pub fn World.furnish(mut w: World, s: minecraft.stored_chunk.Stored) {
+    let slot = w.level.slot(s.x, s.z)
+    if slot == minecraft.level.UNLOADED { return }
+    for c in s.block_entities { w.level.slots[slot].block_entities.insert(minecraft.level.place_in(minecraft.waking.place(s.x, s.z, c)), c.clone()) }
+}
+
+fn World.waiting(w: World, all: Vec<minecraft.ticks.Due>, fluid: bool) -> Vec<minecraft.stored_chunk.Due> {
+    let fluids: [str; 5] = ["minecraft:empty", "minecraft:water", "minecraft:flowing_water", "minecraft:lava", "minecraft:flowing_lava"]
+    let sorted = all.clone()
+    sorted.sort_by { a, b => a.order.cmp(b.order) }
+    let out: Vec<minecraft.stored_chunk.Due> = []
+    for due in sorted {
+        out.push(minecraft.stored_chunk.Due {
+            kind: if fluid { fluids[due.kind].clone() } else { w.level.terrain.generator.states.blocks[due.kind].name.clone() }
+            at: due.at, delay: (due.when - w.time).to_i32(), priority: due.rank, more: minecraft.nbt.Compound.new()
+        })
+    }
+    out
+}
+
+fn World.contents(w: World, slot: minecraft.level.Slot) -> Vec<minecraft.nbt.Compound> {
+    let states: view minecraft.block.States = w.level.terrain.generator.states
+    let out: Vec<minecraft.nbt.Compound> = []
+    let places = slot.block_entities.keys()
+    places.sort()
+    for at in places {
+        let .Some(c) = slot.block_entities.get_view(at) else { continue }
+        let p = minecraft.waking.place(slot.chunk.x, slot.chunk.z, c)
+        let kind = minecraft.block_entity.kind_of(states.name(slot.chunk.get(p.x & 15, p.y, p.z & 15)))
+        let own = c.clone()
+        if minecraft.block_entity.is_placeholder(c) && kind.is_none() { continue }
+        if kind is .Some(id) && !minecraft.block_entity.is_placeholder(c) && minecraft.density_json.qualified(minecraft.block_entity.id_of(c)) != id {
+            own = minecraft.block_entity.empty(id, p)
+        }
+        out.push(minecraft.block_entity.promoted(own, slot.chunk, states))
+    }
+    out
+}
+
+pub fn World.pack(
+    w: World, slot: minecraft.level.Slot, blocks: Vec<minecraft.ticks.Due>, fluids: Vec<minecraft.ticks.Due>, asleep: Option<minecraft.stored_chunk.Stored>,
+) -> minecraft.reopened.Lived {
+    let block_ticks: Vec<minecraft.stored_chunk.Due> = []
+    let fluid_ticks: Vec<minecraft.stored_chunk.Due> = []
+    let updates: Vec<Vec<u16>> = []
+    if asleep is .Some(s) {
+        block_ticks = s.block_ticks.clone()
+        fluid_ticks = s.fluid_ticks.clone()
+        updates = s.updates.clone()
+    }
+    for due in w.waiting(blocks, false) { block_ticks.push(due.clone()) }
+    for due in w.waiting(fluids, true) { fluid_ticks.push(due.clone()) }
+    minecraft.reopened.Lived {
+        x: slot.chunk.x, z: slot.chunk.z, blocks: slot.chunk.blocks.clone(), heights: slot.heights.clone(), block_entities: w.contents(slot)
+        block_ticks: move block_ticks, fluid_ticks: move fluid_ticks, updates: move updates
+    }
+}

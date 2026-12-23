@@ -186,6 +186,17 @@ fn settings_tag(root: str, preset: str, seed: i64) -> minecraft.nbt.Tag
     .Compound(move t)
 }
 
+pub fn start_world(root: str, preset: str, seed: i64, folder: str, millis: i64)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let settings = settings_tag(root, preset, seed)?
+    prepare(folder)?
+    let name = std.path.file_name(std.sys.Fs.resolve(folder)?)?
+    std.sys.Fs.make_dir_all(std.path.join(folder, "data/minecraft"))?
+    write_compressed(std.path.join(folder, "data/minecraft/world_gen_settings.dat"), settings)?
+    write_compressed(std.path.join(folder, "level.dat"), level_tag(name, millis))?
+}
+
 pub fn write_compressed(path: str, t: minecraft.nbt.Tag) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write_atomic(path, std.compress.gzip.compress(minecraft.nbt.write(t)))?
 }
