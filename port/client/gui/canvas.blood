@@ -145,7 +145,10 @@ pub fn Canvas.stratum(mut c: Canvas) { c.pieces.push(Piece { kind: .Stratum }) }
 
 pub fn Canvas.blur(mut c: Canvas) { c.pieces.push(Piece { kind: .Blur }) }
 
-pub fn Canvas.panorama(mut c: Canvas) { c.pieces.push(Piece { kind: .Panorama, x1: c.width, y1: c.height }) }
+pub fn Canvas.panorama(mut c: Canvas) {
+    c.pieces.push(Piece { kind: .Panorama, x1: c.width, y1: c.height })
+    c.blit("gui/title/background/panorama_overlay", 0, 0, c.width, c.height, Cutout { w: 16, h: 128, whole_w: 16, whole_h: 128 })
+}
 
 fn Canvas.clip(c: Canvas) -> Option<minecraft.font.Rect> { if c.clips.is_empty() { .None } else { .Some(c.clips[c.clips.len() - 1]) } }
 

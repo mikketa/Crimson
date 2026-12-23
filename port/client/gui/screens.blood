@@ -1,0 +1,702 @@
+// The screens of the game and what their buttons do: Screen, Gui.setScreen, OptionsScreen, OptionsSubScreen and the screens under them.
+// `Gui` holds the open screens, the last one on top. The window passes it the mouse, the keys and the time, asks it for a canvas, then answers its `requests`.
+// A button whose key is not in `able` leads to something that our game does not have yet: it is drawn inactive and never answers.
+// Not ported: the narrator, warnings about graphics cards, screens of Realms, servers, friends, skins, chat, packs, accessibility, telemetry and credits.
+namespace minecraft.screens
+
+@derive(Copy, Eq)
+pub enum Page { Options, Video, Sounds, Controls, Mouse, Keys, Language }
+
+pub enum Request {
+    Click
+    Setting { index: u64 }
+    Language { code: str }
+    Save
+}
+
+const DONE: u32 = 1
+const OPEN_SOUNDS: u32 = 2
+const OPEN_VIDEO: u32 = 3
+const OPEN_CONTROLS: u32 = 4
+const OPEN_LANGUAGE: u32 = 5
+const OPEN_MOUSE: u32 = 6
+const OPEN_KEYS: u32 = 7
+const RESET_KEYS: u32 = 8
+const CHANGE_KEY: u32 = 9
+const RESET_KEY: u32 = 10
+const NOWHERE: u32 = 11
+
+const HEADING: minecraft.text.Style = minecraft.text.Style { underlined: .On, bold: .On }
+const SEARCH: minecraft.text.Style = minecraft.text.Style { color: 0xAAAAAA, italic: .On }
+
+pub struct View {
+    page: Page
+    screen: minecraft.widget.Screen
+    layout: minecraft.layout.Layout
+    frame: minecraft.layout.Page
+    list: Option<u64> = .None
+    search: u64 = 0
+    head: u64 = 0
+    note: Option<u64> = .None
+    reset: u64 = 0
+    picked: Option<u64> = .None
+    shown: Vec<str> = []
+}
+
+pub struct Gui {
+    views: Vec<View> = []
+    width: i32
+    height: i32
+    pixels_w: i32
+    pixels_h: i32
+    now: i64 = 0
+    input: minecraft.widget.Input = .Nothing
+    clipboard: Vec<u16> = []
+    in_world: bool = false
+    settings: minecraft.settings.Settings
+    keys: minecraft.keys.Keys
+    languages: Vec<minecraft.language.Info>
+    language: str
+    able: Vec<str> = []
+    all: bool = false
+    by_mouse: bool = false
+    requests: Vec<Request> = []
+}
+
+pub fn Gui.new(pixels_w: i32, pixels_h: i32, move languages: Vec<minecraft.language.Info>, language: str) -> Gui {
+    let g = Gui {
+        width: 0, height: 0, pixels_w: pixels_w, pixels_h: pixels_h, settings: minecraft.settings.Settings.new(), keys: minecraft.keys.Keys.new(), languages: move languages, language: language.clone()
+    }
+    g.measure()
+    g
+}
+
+fn Gui.measure(mut g: Gui) {
+    let scale = minecraft.canvas.gui_scale(g.pixels_w, g.pixels_h, g.settings.whole(minecraft.settings.GUI_SCALE), false)
+    g.width = minecraft.canvas.scaled_size(g.pixels_w, scale)
+    g.height = minecraft.canvas.scaled_size(g.pixels_h, scale)
+    g.settings.largest_scale = minecraft.canvas.gui_scale(g.pixels_w, g.pixels_h, 0, false)
+}
+
+fn Gui.can(g: Gui, key: str) -> bool {
+    if g.all { return true }
+    for k in g.able { if k == key { return true } }
+    false
+}
+
+fn Gui.button(g: Gui, mut s: minecraft.widget.Screen, look: minecraft.canvas.Look, key: str, id: u32, w: i32) -> u64 {
+    s.make(minecraft.widget.Node { kind: .Button, id: id, w: w, h: 20, text: look.words.text(key), locked: id == NOWHERE || !g.can(key) })
+}
+
+fn label(mut s: minecraft.widget.Screen, look: minecraft.canvas.Look, move t: minecraft.text.Text) -> u64 {
+    let n = s.make(minecraft.widget.Node { kind: .Label, text: move t, active: false })
+    s.measure(n, look)
+    n
+}
+
+fn heading(mut s: minecraft.widget.Screen, look: minecraft.canvas.Look, move t: minecraft.text.Text) -> u64 {
+    let n = s.make(minecraft.widget.Node { kind: .Lines, text: move t, pad: 4, centered: true, fill: .Focused })
+    s.measure(n, look)
+    n
+}
+
+fn add_list(mut s: minecraft.widget.Screen, frame: minecraft.layout.Page, row_w: i32, row_h: i32, selects: bool = false) -> u64 {
+    let h = frame.height(s)
+    s.make(minecraft.widget.Node { kind: .List, w: s.width, h: h, y: frame.top, row_w: row_w, row_h: row_h, selects: selects })
+}
+
+fn View.list_header(mut v: View, look: minecraft.canvas.Look, list: u64, key: str) {
+    let pad: i32 = if v.screen.nodes[list].children.is_empty() { 0 } else { 18 }
+    let e = v.screen.enter(list, minecraft.widget.Node { kind: .Entry, look: .Header, pad: pad }, pad + 18)
+    let n = heading(mut v.screen, look, look.words.text(key).styled(HEADING))
+    v.screen.nodes[e].children = [n]
+}
+
+fn View.list_row(mut v: View, list: u64, nodes: [u64]) {
+    let e = v.screen.enter(list, minecraft.widget.Node { kind: .Entry, look: .Options }, 25)
+    v.screen.nodes[e].children = nodes.to_vec()
+}
+
+fn Gui.list_big(g: Gui, mut v: View, look: minecraft.canvas.Look, list: u64, i: u64) {
+    let n = v.screen.make(g.settings.widget(i, 310, look.words))
+    v.list_row(list, [n])
+}
+
+fn Gui.list_small(g: Gui, mut v: View, look: minecraft.canvas.Look, list: u64, options: [u64]) {
+    let at: u64 = 0
+    while at < options.len() {
+        let row: Vec<u64> = [v.screen.make(g.settings.widget(options[at], 150, look.words))]
+        if at + 1 < options.len() { row.push(v.screen.make(g.settings.widget(options[at + 1], 150, look.words))) }
+        v.list_row(list, row)
+        at += 2
+    }
+}
+
+fn View.head_title(mut v: View, look: minecraft.canvas.Look, key: str) {
+    let n = label(mut v.screen, look, look.words.text(key))
+    let i = v.layout.leaf(n)
+    v.layout.put(v.frame.header, i, 0, 0, minecraft.layout.MIDDLE)
+}
+
+fn Gui.build_options(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let head = v.layout.grid(0, 8)
+    v.layout.put(v.frame.header, head, 0, 0, minecraft.layout.MIDDLE)
+    let title = label(mut v.screen, look, look.words.text("options.title"))
+    v.layout.below(head, v.layout.leaf(title), minecraft.layout.Set { ax: 0.5 })
+    let row = v.layout.grid(8, 0)
+    v.layout.below(head, row)
+    let fov = v.screen.make(g.settings.widget(minecraft.settings.FOV, 150, look.words))
+    let online = g.button(mut v.screen, look, "options.online", NOWHERE, 150)
+    v.layout.beside(row, v.layout.leaf(fov))
+    v.layout.beside(row, v.layout.leaf(online))
+    let grid = v.layout.grid()
+    v.layout.put(v.frame.contents, grid, 0, 0, minecraft.layout.MIDDLE)
+    let nodes: Vec<u64> = [title, fov, online]
+    let buttons: [(str, u32); 10] = [
+        ("options.skinCustomisation", NOWHERE), ("options.sounds", OPEN_SOUNDS), ("options.video", OPEN_VIDEO), ("options.controls", OPEN_CONTROLS)
+        ("options.language", OPEN_LANGUAGE), ("options.chat", NOWHERE), ("options.resourcepack", NOWHERE), ("options.accessibility", NOWHERE)
+        ("options.telemetry", NOWHERE), ("options.credits_and_attribution", NOWHERE)
+    ]
+    for (key, id) in buttons {
+        let n = g.button(mut v.screen, look, key, id, 150)
+        if key == "options.telemetry" { v.screen.nodes[n].tip = .Some(look.words.text("options.telemetry.disabled")) }
+        v.layout.flow(grid, v.layout.leaf(n), 2, minecraft.layout.Set { left: 4, right: 4, bottom: 4, ax: 0.5 })
+        nodes.push(n)
+    }
+    let done = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 200, h: 20, text: look.words.text("gui.done") })
+    v.layout.put(v.frame.footer, v.layout.leaf(done), 0, 0, minecraft.layout.MIDDLE)
+    nodes.push(done)
+    for n in nodes { v.screen.add(n) }
+}
+
+fn Gui.build_list(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let title: str = match v.page {
+        .Video => "options.videoTitle",
+        .Sounds => "options.sounds.title",
+        .Controls => "controls.title",
+        _ => "options.mouse_settings.title",
+    }
+    if v.page == .Video {
+        v.head = v.layout.grid(0, 2)
+        v.layout.put(v.frame.header, v.head, 0, 0, minecraft.layout.MIDDLE)
+        let n = label(mut v.screen, look, look.words.text(title))
+        v.layout.below(v.head, v.layout.leaf(n), minecraft.layout.MIDDLE)
+        v.screen.add(n)
+        if g.restarts() { v.warn(look) }
+    } else {
+        v.head_title(look, title)
+        v.screen.add(v.screen.nodes.len() - 1)
+    }
+    let list = add_list(mut v.screen, v.frame, 310, 25)
+    v.list = .Some(list)
+    v.screen.add(list)
+    v.layout.put(v.frame.contents, v.layout.leaf(list), 0, 0, minecraft.layout.MIDDLE)
+    match v.page {
+        .Video => {
+            v.list_header(look, list, "options.video.display.header")
+            g.list_big(mut v, look, list, minecraft.settings.VIDEO_MODE)
+            g.list_small(mut v, look, list, [
+                minecraft.settings.FRAME_LIMIT, minecraft.settings.VSYNC, minecraft.settings.IDLE_FRAMES, minecraft.settings.GUI_SCALE
+                minecraft.settings.FULLSCREEN, minecraft.settings.EXCLUSIVE, minecraft.settings.GAMMA, minecraft.settings.GRAPHICS_API
+            ])
+            v.list_header(look, list, "options.video.quality.header")
+            g.list_big(mut v, look, list, minecraft.settings.PRESET)
+            g.list_small(mut v, look, list, [
+                minecraft.settings.BLEND, minecraft.settings.RENDER_DISTANCE, minecraft.settings.PRIORITY, minecraft.settings.SIMULATION_DISTANCE
+                minecraft.settings.SMOOTH_LIGHT, minecraft.settings.CLOUDS, minecraft.settings.PARTICLES, minecraft.settings.MIPMAPS
+                minecraft.settings.ENTITY_SHADOWS, minecraft.settings.ENTITY_DISTANCE, minecraft.settings.MENU_BLUR, minecraft.settings.CLOUD_RANGE
+                minecraft.settings.CUTOUT_LEAVES, minecraft.settings.TRANSPARENCY, minecraft.settings.FILTERING, minecraft.settings.ANISOTROPY
+                minecraft.settings.WEATHER_RADIUS
+            ])
+            v.list_header(look, list, "options.video.preferences.header")
+            g.list_small(mut v, look, list, [
+                minecraft.settings.AUTOSAVE, minecraft.settings.VIGNETTE, minecraft.settings.ATTACK_INDICATOR, minecraft.settings.CHUNK_FADE
+            ])
+        },
+        .Sounds => {
+            let volumes: Vec<u64> = []
+            for i in 1..11u64 { volumes.push(minecraft.settings.VOLUMES + i) }
+            g.list_big(mut v, look, list, minecraft.settings.VOLUMES)
+            g.list_small(mut v, look, list, volumes)
+            g.list_big(mut v, look, list, minecraft.settings.DEVICE)
+            g.list_small(mut v, look, list, [minecraft.settings.SUBTITLES, minecraft.settings.DIRECTIONAL])
+            g.list_small(mut v, look, list, [minecraft.settings.MUSIC_FREQUENCY, minecraft.settings.MUSIC_TOAST])
+        },
+        .Controls => {
+            let mouse = g.button(mut v.screen, look, "options.mouse_settings", OPEN_MOUSE, 150)
+            let keys = g.button(mut v.screen, look, "controls.keybinds", OPEN_KEYS, 150)
+            v.list_row(list, [mouse, keys])
+            g.list_small(mut v, look, list, [
+                minecraft.settings.SNEAK, minecraft.settings.SPRINT, minecraft.settings.ATTACK, minecraft.settings.USE, minecraft.settings.AUTO_JUMP
+                minecraft.settings.SPRINT_WINDOW, minecraft.settings.QUIT_SHORTCUTS, minecraft.settings.OPERATOR_ITEMS
+            ])
+        },
+        _ => g.list_small(mut v, look, list, [
+            minecraft.settings.SENSITIVITY, minecraft.settings.WHEEL, minecraft.settings.DISCRETE, minecraft.settings.INVERT_X, minecraft.settings.INVERT_Y
+            minecraft.settings.CURSORS
+        ]),
+    }
+    v.done_button(look, 200)
+}
+
+fn View.done_button(mut v: View, look: minecraft.canvas.Look, w: i32) {
+    let done = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: w, h: 20, text: look.words.text("gui.done") })
+    v.layout.put(v.frame.footer, v.layout.leaf(done), 0, 0, minecraft.layout.MIDDLE)
+    v.screen.add(done)
+}
+
+fn Gui.restarts(g: Gui) -> bool { g.settings.values[minecraft.settings.GRAPHICS_API] != g.settings.started_api }
+
+fn View.warn(mut v: View, look: minecraft.canvas.Look) {
+    let n = label(mut v.screen, look, look.words.text("options.restartRequired").styled(minecraft.text.Style { color: 0xDF5050 }))
+    v.layout.below(v.head, v.layout.leaf(n), minecraft.layout.MIDDLE)
+    v.screen.add(n)
+    v.note = .Some(n)
+}
+
+fn Gui.build_keys(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    v.head_title(look, "controls.keybinds.title")
+    v.screen.add(v.screen.nodes.len() - 1)
+    let list = add_list(mut v.screen, v.frame, 340, 20)
+    v.list = .Some(list)
+    v.screen.add(list)
+    v.layout.put(v.frame.contents, v.layout.leaf(list), 0, 0, minecraft.layout.MIDDLE)
+    let last: Option<u64> = .None
+    for i in g.keys.sorted(look.words) {
+        let b: view minecraft.keys.Bind = g.keys.binds[i]
+        if last != .Some(b.category) {
+            last = .Some(b.category)
+            let e = v.screen.enter(list, minecraft.widget.Node { kind: .Entry, look: .KeyGroup }, 20)
+            let n = heading(mut v.screen, look, look.words.text("key.category.minecraft.${minecraft.keys.CATEGORIES[b.category]}").styled(HEADING))
+            v.screen.nodes[e].children = [n]
+        }
+        let e = v.screen.enter(list, minecraft.widget.Node { kind: .Entry, look: .KeyName, id: i.to_u32(), text: look.words.text(b.name) }, 20)
+        let change = v.screen.make(minecraft.widget.Node { kind: .Button, id: CHANGE_KEY, w: 75, h: 20, parent: e })
+        let reset = v.screen.make(minecraft.widget.Node { kind: .Button, id: RESET_KEY, w: 50, h: 20, parent: e, text: look.words.text("controls.reset") })
+        v.screen.nodes[e].children = [change, reset]
+    }
+    refresh_keys(g.keys, mut v, look)
+    let row = v.layout.grid(8, 0)
+    v.layout.put(v.frame.footer, row, 0, 0, minecraft.layout.MIDDLE)
+    v.reset = v.screen.make(minecraft.widget.Node { kind: .Button, id: RESET_KEYS, w: 150, h: 20, text: look.words.text("controls.resetAll") })
+    let done = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 150, h: 20, text: look.words.text("gui.done") })
+    for n in [v.reset, done] {
+        v.layout.beside(row, v.layout.leaf(n))
+        v.screen.add(n)
+    }
+}
+
+fn refresh_keys(keys: minecraft.keys.Keys, mut v: View, look: minecraft.canvas.Look) {
+    let .Some(list) = v.list else { return }
+    let entries = v.screen.nodes[list].children.clone()
+    for e in entries {
+        if v.screen.nodes[e].look != .KeyName { continue }
+        let i = v.screen.nodes[e].id.to_u64()
+        let b: view minecraft.keys.Bind = keys.binds[i]
+        let change = v.screen.nodes[e].children[0]
+        let reset = v.screen.nodes[e].children[1]
+        v.screen.nodes[reset].active = b.now != b.first
+        let others = minecraft.text.Text.empty()
+        let clashes = keys.clashes(i)
+        for k in 0..clashes.len() {
+            if k > 0 { others.add(minecraft.text.Text.of(", ")) }
+            others.add(look.words.text(keys.binds[clashes[k]].name))
+        }
+        v.screen.nodes[e].held = !clashes.is_empty()
+        v.screen.nodes[change].tip = if clashes.is_empty() { .None } else { .Some(look.words.with_text("controls.keybinds.duplicateKeybinds", move others)) }
+        let t = keys.label(b.now, look.words)
+        if !clashes.is_empty() { t = around("[ ", move t, " ]", minecraft.text.WHITE) }
+        if v.picked == .Some(i) { t = around("> ", move t, " <", minecraft.text.Style { color: 0xFFFFFF, underlined: .On }) }
+        v.screen.nodes[change].text = move t
+    }
+}
+
+fn around(before: str, move t: minecraft.text.Text, after: str, style: minecraft.text.Style) -> minecraft.text.Text {
+    let out = minecraft.text.Text.of(before, minecraft.text.YELLOW)
+    out.add(t.recolored(style))
+    out.add(minecraft.text.Text.of(after, minecraft.text.YELLOW))
+    out
+}
+
+fn Gui.build_language(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    let head = v.layout.grid(0, 4)
+    v.layout.put(v.frame.header, head, 0, 0, minecraft.layout.MIDDLE)
+    let title = label(mut v.screen, look, look.words.text("options.language.title"))
+    v.layout.below(head, v.layout.leaf(title), minecraft.layout.Set { ax: 0.5 })
+    v.screen.add(title)
+    let edit = minecraft.edit.Edit { since: g.now, hint: .Some(look.words.text("gui.language.search").styled(SEARCH)) }
+    v.search = v.screen.make(minecraft.widget.Node { kind: .Edit, w: 200, h: 15, edit: move edit })
+    v.layout.below(head, v.layout.leaf(v.search), minecraft.layout.Set { ax: 0.5 })
+    v.screen.add(v.search)
+    let list = add_list(mut v.screen, v.frame, 270, 18, true)
+    v.screen.nodes[list].y = 33
+    v.screen.nodes[list].h = v.screen.height - 33 - 53
+    v.list = .Some(list)
+    v.layout.put(v.frame.contents, v.layout.leaf(list), 0, 0, minecraft.layout.MIDDLE)
+    v.screen.add(list)
+    for i in 0..g.languages.len() {
+        let e = add_language(g.languages, mut v, list, i)
+        if g.languages[i].code == g.language { v.screen.select(list, .Some(e)) }
+    }
+    if v.screen.nodes[list].selected is .Some(e) { v.screen.center_on(list, e) }
+    let foot = v.layout.grid(0, 8)
+    v.layout.put(v.frame.footer, foot, 0, 0, minecraft.layout.MIDDLE)
+    let warning = label(mut v.screen, look, look.words.text("options.languageAccuracyWarning").styled(minecraft.text.Style { color: 0xBABABA }))
+    v.layout.below(foot, v.layout.leaf(warning), minecraft.layout.Set { ax: 0.5 })
+    v.screen.add(warning)
+    let row = v.layout.grid(8, 0)
+    v.layout.below(foot, row, minecraft.layout.Set { ax: 0.5 })
+    let font = g.button(mut v.screen, look, "options.font", NOWHERE, 150)
+    let done = v.screen.make(minecraft.widget.Node { kind: .Button, id: DONE, w: 150, h: 20, text: look.words.text("gui.done") })
+    for n in [font, done] {
+        v.layout.beside(row, v.layout.leaf(n))
+        v.screen.add(n)
+    }
+}
+
+fn add_language(languages: [minecraft.language.Info], mut v: View, list: u64, i: u64) -> u64 {
+    let l: view minecraft.language.Info = languages[i]
+    v.screen.enter(list, minecraft.widget.Node { kind: .Item, look: .Language, id: i.to_u32(), text: minecraft.text.Text.of("${l.name} (${l.country})") }, 18)
+}
+
+fn lower(units: [u16]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for u in units {
+        let by: u16 = if u >= 65 && u <= 90 || u >= 0xC0 && u <= 0xDE && u != 0xD7 || u >= 0x391 && u <= 0x3A9 || u >= 0x410 && u <= 0x42F { 32 } else if u >= 0x400 && u <= 0x40F { 80 } else if u >= 0x100 && u < 0x139 || u >= 0x14A && u < 0x178 {
+            if u % 2 == 0 && u != 0x130 && u != 0x138 { 1 } else { 0 }
+        } else if u >= 0x139 && u < 0x149 || u >= 0x179 && u < 0x17F { u % 2 } else if u >= 0x531 && u <= 0x556 { 48 } else { 0 }
+        out.push(u + by)
+    }
+    out
+}
+
+pub fn finds(name: str, wanted: [u16]) -> bool {
+    let a = lower(minecraft.text.units(name))
+    let b = lower(wanted)
+    if b.len() > a.len() { return false }
+    for i in 0..a.len() - b.len() + 1 { if a[i..i + b.len()] == b[0..b.len()] { return true } }
+    false
+}
+
+fn filter_languages(languages: [minecraft.language.Info], mut v: View) {
+    let .Some(list) = v.list else { return }
+    let wanted = v.screen.nodes[v.search].edit.value.clone()
+    v.screen.nodes[list].children = []
+    v.screen.nodes[list].selected = .None
+    for i in 0..languages.len() { if finds(languages[i].name, wanted) || finds(languages[i].country, wanted) { let _ = add_language(languages, mut v, list, i) } }
+    v.screen.scroll_to(list, v.screen.nodes[list].scroll)
+}
+
+fn frame_of(page: Page) -> (i32, i32) {
+    match page {
+        .Options => (61, 33),
+        .Language => (36, 53),
+        _ => (33, 33),
+    }
+}
+
+fn Gui.make(g: Gui, page: Page) -> View {
+    let layout = minecraft.layout.Layout {}
+    let (top, bottom) = frame_of(page)
+    let frame = layout.page(top, bottom)
+    let s = minecraft.widget.Screen.new(g.width, g.height)
+    s.input = g.input
+    s.now = g.now
+    s.in_world = g.in_world
+    View { page: page, screen: move s, layout: move layout, frame: frame }
+}
+
+fn Gui.build(g: Gui, mut v: View, look: minecraft.canvas.Look) {
+    match v.page {
+        .Options => g.build_options(mut v, look),
+        .Video | .Sounds | .Controls | .Mouse => g.build_list(mut v, look),
+        .Keys => g.build_keys(mut v, look),
+        .Language => g.build_language(mut v, look),
+    }
+    v.screen.guard()
+    v.arrange()
+}
+
+fn View.arrange(mut v: View) {
+    v.frame.arrange(mut v.layout, mut v.screen)
+    if v.list is .Some(list) { v.screen.fit_list(list, v.screen.width, v.frame.height(v.screen), 0, v.frame.top) }
+}
+
+fn View.fit(mut v: View, width: i32, height: i32, now: i64, input: minecraft.widget.Input) {
+    v.screen.width = width
+    v.screen.height = height
+    v.screen.now = now
+    v.screen.input = input
+    v.arrange()
+}
+
+fn Gui.leave(mut g: Gui, look: minecraft.canvas.Look) {
+    if g.views.is_empty() {
+        g.input = .Nothing
+        return
+    }
+    let top = g.views.len() - 1
+    if !g.by_mouse { g.views[top].screen.clear_focus(look) }
+    g.requests.push(.Save)
+}
+
+pub fn Gui.open(mut g: Gui, page: Page, look: minecraft.canvas.Look) {
+    g.leave(look)
+    let v = g.make(page)
+    g.build(mut v, look)
+    if page == .Language { v.screen.focus_on(v.search, look) } else { v.screen.focus_first(look) }
+    g.views.push(move v)
+}
+
+pub fn Gui.close(mut g: Gui, look: minecraft.canvas.Look) {
+    if g.views.is_empty() { return }
+    g.leave(look)
+    g.views.truncate(g.views.len() - 1)
+    if g.views.is_empty() { return }
+    let top = g.views.len() - 1
+    g.views[top].fit(g.width, g.height, g.now, g.input)
+}
+
+pub fn Gui.resize(mut g: Gui, pixels_w: i32, pixels_h: i32) {
+    g.pixels_w = pixels_w
+    g.pixels_h = pixels_h
+    g.measure()
+    if g.views.is_empty() { return }
+    let top = g.views.len() - 1
+    g.views[top].fit(g.width, g.height, g.now, g.input)
+}
+
+fn Gui.finish(mut g: Gui, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    if g.views[top].page == .Options {
+        g.close(look)
+        return
+    }
+    if g.views[top].page == .Language {
+        if g.views[top].list is .Some(list) {
+            if g.views[top].screen.nodes[list].selected is .Some(e) {
+                let code = g.languages[g.views[top].screen.nodes[e].id.to_u64()].code.clone()
+                if code != g.language {
+                    g.language = code.clone()
+                    g.requests.push(.Language { code: code })
+                }
+            }
+        }
+    } else if g.views[top].list is .Some(list) {
+        let entries = g.views[top].screen.nodes[list].children.clone()
+        for e in entries {
+            let kids = g.views[top].screen.nodes[e].children.clone()
+            for n in kids { g.settings.apply(mut g.views[top].screen, n, look.words) }
+        }
+    }
+    g.close(look)
+}
+
+fn Gui.press(mut g: Gui, node: u64, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let parent = g.views[top].screen.nodes[node].parent
+    match g.views[top].screen.nodes[node].id {
+        DONE => g.finish(look),
+        OPEN_SOUNDS => g.open(.Sounds, look),
+        OPEN_VIDEO => g.open(.Video, look),
+        OPEN_CONTROLS => g.open(.Controls, look),
+        OPEN_LANGUAGE => g.open(.Language, look),
+        OPEN_MOUSE => g.open(.Mouse, look),
+        OPEN_KEYS => g.open(.Keys, look),
+        RESET_KEYS => {
+            for b in mut g.keys.binds { b.now = b.first }
+            refresh_keys(g.keys, mut g.views[top], look)
+        },
+        CHANGE_KEY => {
+            g.views[top].picked = .Some(g.views[top].screen.nodes[parent].id.to_u64())
+            refresh_keys(g.keys, mut g.views[top], look)
+        },
+        RESET_KEY => {
+            let i = g.views[top].screen.nodes[parent].id.to_u64()
+            g.keys.binds[i].now = g.keys.binds[i].first
+            refresh_keys(g.keys, mut g.views[top], look)
+        },
+        _ => {},
+    }
+}
+
+fn Gui.react(mut g: Gui, e: minecraft.widget.Event, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    match e {
+        .Sound => g.requests.push(.Click),
+        .Pressed { node, shift: _ } => g.press(node, look),
+        .Closed => { if g.views[top].page == .Language { g.close(look) } else { g.finish(look) } },
+        .Typed { node: _ } => { if g.views[top].page == .Language { filter_languages(g.languages, mut g.views[top]) } },
+        .Picked { node, x: _, y: _, double } => {
+            if g.views[top].page == .Language {
+                if g.views[top].list is .Some(list) { g.views[top].screen.select(list, .Some(node)) }
+                if double { g.finish(look) }
+            }
+        },
+        .Confirmed { node, key: _ } => {
+            if g.views[top].page == .Language {
+                if g.views[top].list is .Some(list) { g.views[top].screen.select(list, .Some(node)) }
+                g.finish(look)
+            }
+        },
+        _ => g.settings.answer(mut g.views[top].screen, e, look.words),
+    }
+}
+
+fn Gui.report(mut g: Gui) {
+    let scaled = false
+    for i in g.settings.changed {
+        if i == minecraft.settings.GUI_SCALE { scaled = true }
+        g.requests.push(.Setting { index: i })
+    }
+    g.settings.changed = []
+    if scaled { g.resize(g.pixels_w, g.pixels_h) }
+}
+
+fn Gui.answer(mut g: Gui, look: minecraft.canvas.Look) {
+    while !g.views.is_empty() {
+        let top = g.views.len() - 1
+        let events: Vec<minecraft.widget.Event> = []
+        std.mem.swap(mut events, mut g.views[top].screen.events)
+        if events.is_empty() { break }
+        for e in events { if !g.views.is_empty() { g.react(e, look) } }
+    }
+    g.report()
+    if g.views.is_empty() { return }
+    let top = g.views.len() - 1
+    g.views[top].screen.guard()
+}
+
+fn Gui.ready(mut g: Gui) -> bool {
+    if g.views.is_empty() { return false }
+    let top = g.views.len() - 1
+    g.views[top].screen.now = g.now
+    g.views[top].screen.input = g.input
+    std.mem.swap(mut g.clipboard, mut g.views[top].screen.clipboard)
+    true
+}
+
+fn Gui.settle(mut g: Gui, top: u64, look: minecraft.canvas.Look) {
+    std.mem.swap(mut g.clipboard, mut g.views[top].screen.clipboard)
+    g.answer(look)
+}
+
+pub fn Gui.click(mut g: Gui, e: minecraft.widget.Click, double: bool, look: minecraft.canvas.Look) -> bool {
+    g.input = .Mouse
+    if !g.ready() { return false }
+    let top = g.views.len() - 1
+    if g.views[top].picked is .Some(i) {
+        g.bind(i, minecraft.keys.Button { mouse: true, code: e.button }, look)
+        g.settle(top, look)
+        return true
+    }
+    let done = g.views[top].screen.clicked(minecraft.widget.ROOT, e, double, look)
+    g.by_mouse = true
+    g.settle(top, look)
+    g.by_mouse = false
+    done
+}
+
+fn Gui.bind(mut g: Gui, i: u64, b: minecraft.keys.Button, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    g.keys.binds[i].now = b
+    g.views[top].picked = .None
+    refresh_keys(g.keys, mut g.views[top], look)
+}
+
+pub fn Gui.release(mut g: Gui, e: minecraft.widget.Click, look: minecraft.canvas.Look) {
+    g.input = .Mouse
+    if !g.ready() { return }
+    let top = g.views.len() - 1
+    let _ = g.views[top].screen.released(minecraft.widget.ROOT, e)
+    g.settle(top, look)
+}
+
+pub fn Gui.drag(mut g: Gui, e: minecraft.widget.Click, dy: f64, look: minecraft.canvas.Look) {
+    if !g.ready() { return }
+    let top = g.views.len() - 1
+    let _ = g.views[top].screen.dragged(minecraft.widget.ROOT, e, dy, look)
+    g.settle(top, look)
+}
+
+pub fn Gui.scroll(mut g: Gui, x: f64, y: f64, by: f64, control: bool, look: minecraft.canvas.Look) {
+    if !g.ready() { return }
+    let top = g.views.len() - 1
+    if control && g.views[top].page == .Video { g.rescale(by, look) } else { let _ = g.views[top].screen.scrolled(minecraft.widget.ROOT, x, y, by) }
+    g.settle(top, look)
+}
+
+fn Gui.rescale(mut g: Gui, by: f64, look: minecraft.canvas.Look) {
+    let top = g.views.len() - 1
+    let most = g.settings.largest_scale
+    let old = g.settings.whole(minecraft.settings.GUI_SCALE)
+    let next = (if old == 0 { most + 1 } else { old }) + (if by > 0.0 { 1 } else if by < 0.0 { -1 } else { 0 })
+    if next == 0 || next > most || next < 0 { return }
+    g.settings.set(mut g.views[top].screen, minecraft.settings.GUI_SCALE, next.to_f64(), look.words)
+    g.settings.restore_all(mut g.views[top].screen, minecraft.settings.GUI_SCALE, look.words)
+    g.report()
+    if g.views[top].list is .Some(list) { g.views[top].screen.scroll_to(list, 0.0) }
+}
+
+pub fn Gui.key(mut g: Gui, k: minecraft.widget.Key, look: minecraft.canvas.Look) {
+    if k.code == 9 { g.input = .Tab } else if k.code >= 1073741903 && k.code <= 1073741906 { g.input = .Arrow }
+    if !g.ready() { return }
+    let top = g.views.len() - 1
+    if g.views[top].picked is .Some(i) {
+        g.bind(i, minecraft.keys.Button { mouse: false, code: if k.key == 41 { 0 } else { k.key } }, look)
+    } else if k.key == 41 {
+        g.views[top].screen.events.push(.Closed)
+    } else if !g.views[top].screen.key(minecraft.widget.ROOT, k, look) {
+        g.views[top].screen.navigate(k, look)
+    }
+    g.settle(top, look)
+}
+
+pub fn Gui.char(mut g: Gui, code: u32, look: minecraft.canvas.Look) {
+    if !g.ready() { return }
+    let top = g.views.len() - 1
+    let _ = g.views[top].screen.char(minecraft.widget.ROOT, code, look)
+    g.settle(top, look)
+}
+
+pub fn Gui.tick(mut g: Gui, look: minecraft.canvas.Look) {
+    if g.views.is_empty() { return }
+    let top = g.views.len() - 1
+    if g.views[top].page != .Video { return }
+    let sharp = g.settings.values[minecraft.settings.FILTERING] == 2.0
+    for n in mut g.views[top].screen.nodes { if n.setting == .Some(minecraft.settings.ANISOTROPY) { n.active = sharp } }
+    let warned = false
+    if g.views[top].note is .Some(n) { warned = g.views[top].screen.nodes[n].visible }
+    let wanted = g.restarts()
+    if wanted != warned {
+        if g.views[top].note is .Some(n) { g.views[top].screen.nodes[n].visible = wanted } else { g.views[top].warn(look) }
+        g.views[top].arrange()
+    }
+    g.views[top].screen.guard()
+}
+
+fn Gui.background(g: Gui, mut c: minecraft.canvas.Canvas) {
+    if !g.in_world { c.panorama() }
+    if g.settings.values[minecraft.settings.MENU_BLUR] >= 1.0 { c.blur() }
+    let part = minecraft.canvas.Cutout { w: g.width, h: g.height, whole_w: 32, whole_h: 32 }
+    c.blit(if g.in_world { "gui/inworld_menu_background" } else { "gui/menu_background" }, 0, 0, g.width, g.height, part)
+}
+
+pub fn Gui.draw(mut g: Gui, mouse_x: i32, mouse_y: i32, look: minecraft.canvas.Look) -> minecraft.canvas.Canvas {
+    let c = minecraft.canvas.Canvas.new(g.width, g.height, mouse_x, mouse_y)
+    if !g.ready() { return c }
+    let top = g.views.len() - 1
+    c.stratum()
+    g.background(mut c)
+    c.stratum()
+    g.views[top].screen.draw(mut c, look)
+    if g.views[top].page == .Keys {
+        let changed = false
+        for b in g.keys.binds { if b.now != b.first { changed = true } }
+        let reset = g.views[top].reset
+        g.views[top].screen.nodes[reset].active = changed
+    }
+    c.finish(look)
+    g.settle(top, look)
+    c
+}
