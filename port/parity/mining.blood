@@ -1,0 +1,155 @@
+// The player's side of parity/play.blood, in the same order as tools/MiningOracle.java: how fast every block breaks with every tool,
+// what a right click does to every block, how the inventory fills, and whole seconds of digging and placing with both buttons.
+namespace minecraft.play_parity
+
+const HELD: [str; 14] = [
+    "air", "air", "stone", "torch", "potato", "poppy", "candle", "iron_sword", "powder_snow_bucket", "glowstone", "white_banner",
+    "oak_hanging_sign", "white_shulker_box", "kelp",
+]
+const POCKET: [str; 8] = ["stone", "torch", "oak_sign", "red_bed", "iron_pickaxe", "dirt", "sand", "snow"]
+
+fn Stage.speeds(mut t: Stage) {
+    for b in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        let name = t.g.world.level.terrain.generator.states.blocks[b].name.clone()
+        let state = t.block(name)
+        let hash: u64 = 0
+        for i in 0..4u64 {
+            t.player.water.eyes = i % 2 == 1
+            t.player.on_ground = i < 2
+            for tool in TOOLS {
+                t.hold(t.g.world.items.find(tool) ?? 0, 1)
+                hash = mix(hash, minecraft.mining.speed(t.g.world, t.g.miner(t.player), state).to_bits().to_u64())
+            }
+        }
+        t.say("play_speeds", hash)
+    }
+}
+
+fn Stage.takes_menu(t: Stage, name: str) -> bool {
+    for menu in MENUS {
+        if name == "minecraft:$menu" { return true }
+    }
+    for end in MENU_ENDS {
+        if name.ends_with(end) { return true }
+    }
+    false
+}
+
+fn Stage.uses(mut t: Stage) {
+    for b in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        let name = t.g.world.level.terrain.generator.states.blocks[b].name.clone()
+        if name == "minecraft:respawn_anchor" || name == "minecraft:dragon_egg" || name == "minecraft:composter" { continue }
+        let apart = t.is_gap(b) || t.takes_menu(name)
+        for _ in 0..4u64 {
+            let center = t.somewhere()
+            t.clear(center, 2)
+            let state = t.any_state(b)
+            t.quietly(center.below(), minecraft.block.STONE)
+            t.quietly(center, state)
+            t.stand(center)
+            t.g.world.settle()
+            let i = t.roll(HELD.len().to_i32()).to_u64()
+            t.hold(t.g.world.items.find(HELD[i]) ?? 0, 2)
+            let side = SIDES[t.roll(6).to_u64()]
+            let hit = t.hit(center, side)
+            t.seed()
+            let used = t.g.use_on(t.player, hit, 0)
+            t.say("play_clicks", if used.consumes() { 1 } else { 0 })
+            if apart { t.g.world.gaps.clear() } else {
+                t.hands()
+                t.look(center, 2)
+                t.lacks()
+            }
+        }
+    }
+}
+
+fn Stage.pockets(mut t: Stage) {
+    for _ in 0..60u64 {
+        t.hold(0, 0)
+        t.g.creative = t.roll(4) == 0
+        for _ in 0..80u64 {
+            let i = t.roll(POCKET.len().to_i32()).to_u64()
+            let item = t.g.world.items.find(POCKET[i]) ?? 0
+            let left = minecraft.items.NONE
+            match t.roll(8) {
+                0 => t.g.inventory.select(t.roll(9).to_u64()),
+                1 => t.g.inventory.pick(minecraft.items.Stack { item: item, count: 1 }, t.g.creative),
+                2 => t.g.inventory.put(t.roll(36).to_u64(), minecraft.items.NONE),
+                3 => t.g.inventory.swap_hands(),
+                _ => {
+                    let count = t.roll(t.g.world.items.limit(item)) + 1
+                    let damage = if i == 4 { t.roll(3) } else { 0 }
+                    left = t.g.pick_up(minecraft.items.Stack { item: item, count: count, damage: damage })
+                },
+            }
+            let hash = t.stack(t.g.inventory.selected, left)
+            for slot in 0..36u64 { hash = t.stack(hash, t.g.inventory.get(slot)) }
+            hash = t.stack(hash, t.g.inventory.other_hand)
+            t.say("play_pockets", hash)
+        }
+    }
+}
+
+fn Stage.aim(mut t: Stage) {
+    t.player.yaw = 90.0 + (t.roll(9) - 4).to_f32() * 6.0
+    t.player.pitch = (t.roll(9) - 4).to_f32() * 6.0
+}
+
+fn flag(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+fn Stage.dig(mut t: Stage) {
+    for _ in 0..200u64 {
+        let any = t.any_block()
+        let block = t.g.world.level.terrain.generator.states.block(any)
+        let center = t.somewhere()
+        t.clear(center, 6)
+        t.scene(center, block, 1)
+        for y in -1..=1i32 {
+            for z in -1..=1i32 {
+                for x in -1..=1i32 { t.close(center.offset(x, y, z)) }
+            }
+        }
+        t.stand(center)
+        t.g.world.settle()
+        let height = t.roll(4).to_f64() * 0.5 - 1.5
+        t.player.teleport(minecraft.phys.Vec3 { x: center.x.to_f64() + 3.5, y: center.y.to_f64() + height, z: center.z.to_f64() + 0.5 })
+        t.hold(0, 0)
+        t.g.mining = minecraft.mining.Mining.new()
+        t.g.use_pause = 0
+        t.g.miss_pause = 0
+        for slot in 0..2u64 {
+            let i = t.roll(TOOLS.len().to_i32()).to_u64()
+            t.g.inventory.put(slot, t.g.world.items.stack(TOOLS[i]))
+        }
+        let i = t.roll(COMMON.len().to_i32()).to_u64()
+        t.g.inventory.put(2, t.g.world.items.stack(COMMON[i], 5))
+        if t.r.next_boolean() { t.g.inventory.put(minecraft.inventory.OFFHAND, t.g.world.items.stack("torch", 5)) }
+        t.aim()
+        let digs = true
+        let uses = false
+        for n in 0..80u64 {
+            if t.roll(6) == 0 { t.aim() }
+            if t.roll(15) == 0 { t.g.inventory.select(t.roll(3).to_u64()) }
+            if t.roll(10) == 0 { t.player.on_ground = !t.player.on_ground }
+            if t.roll(8) == 0 { digs = t.roll(3) != 0 }
+            if t.roll(12) == 0 { uses = t.roll(4) == 0 }
+            let struck = t.roll(8) == 0
+            let used = t.roll(16) == 0
+            let tool = t.g.world.items.name(t.g.inventory.held().item)
+            let able = !tool.ends_with("_axe") && !tool.ends_with("_shovel") && !tool.ends_with("_hoe") && tool != "shears"
+            t.seed()
+            if struck { t.g.attack(t.player) }
+            if used && able { t.g.use_once(t.player) }
+            t.g.tick(t.player, digs, uses && able)
+            t.g.world.gaps.clear()
+            let m: view minecraft.mining.Mining = t.g.mining
+            let hash = mix(mix(mix(0, signed(m.stage())), flag(m.busy)), signed(m.pause))
+            hash = mix(mix(hash, signed(t.g.miss_pause)), signed(t.g.use_pause))
+            hash = mix(mix(mix(hash, flag(m.server_busy)), flag(m.late)), signed(m.last_sent))
+            t.say("play_dig", hash)
+            t.hands()
+            if n % 8 == 7 { t.look(center, 3) }
+        }
+    }
+}

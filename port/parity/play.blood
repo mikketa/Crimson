@@ -17,8 +17,8 @@ const MENUS: [str; 27] = [
     "lectern", "jukebox", "respawn_anchor", "cave_vines", "cave_vines_plant", "sweet_berry_bush", "pumpkin", "composter", "cake",
     "chiseled_bookshelf",
 ]
-const MENU_ENDS: [str; 8] = [
-    "chest", "anvil", "shulker_box", "_bed", "_sign", "golem_statue", "candle_cake", "cauldron",
+const MENU_ENDS: [str; 9] = [
+    "chest", "anvil", "shulker_box", "_bed", "_sign", "golem_statue", "candle_cake", "cauldron", "campfire",
 ]
 const COMMON: [str; 32] = [
     "stone", "stone", "dirt", "grass_block", "farmland", "sand", "soul_sand", "oak_fence", "cobblestone_wall", "oak_slab", "oak_stairs",
@@ -243,10 +243,7 @@ fn Stage.stand(mut t: Stage, center: minecraft.pos.Pos) {
 
 fn Stage.close(mut t: Stage, p: minecraft.pos.Pos) {
     let name = t.g.world.level.terrain.generator.states.name(t.g.world.get(p))
-    let opens = false
-    for menu in MENUS { opens = opens || name == "minecraft:$menu" }
-    for end in MENU_ENDS { opens = opens || name.ends_with(end) }
-    if opens { t.quietly(p, minecraft.block.STONE) }
+    if t.takes_menu(name) { t.quietly(p, minecraft.block.STONE) }
 }
 
 fn Stage.hit(mut t: Stage, p: minecraft.pos.Pos, side: minecraft.block.Side) -> minecraft.phys.Hit {
@@ -444,5 +441,9 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
     t.place()
     t.live()
     t.build()
+    t.speeds()
+    t.uses()
+    t.pockets()
+    t.dig()
     let _ = std.mem.replace(mut b, std.mem.replace(mut t.out, std.bytes.Bytes.new()))
 }

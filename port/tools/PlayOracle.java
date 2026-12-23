@@ -48,7 +48,7 @@ class PlayOracle {
         "furnace", "blast_furnace", "smoker", "barrel", "brewing_stand", "grindstone", "hopper", "loom", "stonecutter", "dragon_egg", "daylight_detector",
         "decorated_pot", "crafting_table", "cartography_table", "enchanting_table", "smithing_table", "beacon", "lectern", "jukebox", "respawn_anchor",
         "cave_vines", "cave_vines_plant", "sweet_berry_bush", "pumpkin", "composter", "cake", "chiseled_bookshelf");
-    static final String[] MENU_ENDS = {"chest", "anvil", "shulker_box", "_bed", "_sign", "golem_statue", "candle_cake", "cauldron"};
+    static final String[] MENU_ENDS = {"chest", "anvil", "shulker_box", "_bed", "_sign", "golem_statue", "candle_cake", "cauldron", "campfire"};
     static final String[] COMMON = {
         "stone", "stone", "dirt", "grass_block", "farmland", "sand", "soul_sand", "oak_fence", "cobblestone_wall", "oak_slab", "oak_stairs", "glass",
         "oak_leaves", "oak_log", "oak_planks", "water", "water", "lava", "redstone_block", "redstone_wire", "lever", "short_grass", "snow", "iron_bars",
@@ -142,6 +142,8 @@ class PlayOracle {
     static String name(Block block) { return BuiltInRegistries.BLOCK.getKey(block).getPath(); }
 
     static Item item(String name) { return BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(name)); }
+
+    static String name(Item item) { return BuiltInRegistries.ITEM.getKey(item).getPath(); }
 
     static BlockState anyState(Block block) { return SurvivalOracle.random(random, block); }
 
@@ -258,6 +260,10 @@ class PlayOracle {
 
     static void tick() {
         seed();
+        turn();
+    }
+
+    static void turn() {
         time++;
         ((ServerLevelData) level.getLevelData()).setGameTime(time);
         ((LevelTicks<Block>) level.getBlockTicks()).tick(time, 65536, tickBlock);
@@ -294,12 +300,15 @@ class PlayOracle {
         creative(random.nextInt(3) == 0);
     }
 
-    static void close(BlockPos p) {
-        Block block = level.getBlockState(p).getBlock();
-        String name = name(block);
+    static boolean takesMenu(String name) {
         boolean opens = MENUS.contains(name);
         for (String end : MENU_ENDS) opens |= name.endsWith(end);
-        if (opens) level.setBlock(p, Blocks.STONE.defaultBlockState(), QUIET);
+        return opens;
+    }
+
+    static void close(BlockPos p) {
+        Block block = level.getBlockState(p).getBlock();
+        if (takesMenu(name(block))) level.setBlock(p, Blocks.STONE.defaultBlockState(), QUIET);
     }
 
     static BlockHitResult hit(BlockPos p, Direction side) {
@@ -320,12 +329,17 @@ class PlayOracle {
 
     static void use(BlockHitResult hit) {
         seed();
+        InteractionResult result = click(hit);
+        Oracle.line("play_used", result.consumesAction() ? 1 : 0);
+        hands();
+    }
+
+    static InteractionResult click(BlockHitResult hit) {
         ItemStack stack = player.getMainHandItem();
         InteractionResult result = player.isWithinBlockInteractionRange(hit.getBlockPos(), 1.0)
             ? player.gameMode.useItemOn(player, level, stack, InteractionHand.MAIN_HAND, hit) : InteractionResult.PASS;
         if (player.containerMenu != player.inventoryMenu) player.containerMenu = player.inventoryMenu;
-        Oracle.line("play_used", result.consumesAction() ? 1 : 0);
-        hands();
+        return result;
     }
 
     static void hands() {
@@ -448,6 +462,10 @@ class PlayOracle {
             place();
             live();
             build();
+            MiningOracle.speeds();
+            MiningOracle.uses();
+            MiningOracle.pockets();
+            MiningOracle.dig();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
