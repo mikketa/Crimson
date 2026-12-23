@@ -1,4 +1,6 @@
-// Checks the whole worlds saved by `crimson world`, with real servers without network. Arguments: pairs of a world folder and its radius in chunks.
+// Checks the whole worlds saved by `crimson world`, with real servers without network. Arguments: pairs of a world folder and its radius in
+// chunks, followed by @X,Z when its middle isn't chunk 0,0.
+// Only the dimensions that the folder has are compared.
 // A first server makes the same world from nothing. It decorates one chunk at a time in the order of minecraft.decorated_save, because servers
 // otherwise let threads choose, then lights and finishes the requested square, one chunk at a time too. Every chunk of the folder and every chunk
 // of entities must equal, field by field, what this server would save, and the light must be equal too.
@@ -7,8 +9,10 @@
 // A third server opens the untouched folder as a player would, finishes every chunk, keeps them loaded for a few hundred ticks and saves.
 // A fourth one reads everything again. Neither may log a warning or an error, except that a server is late after the long work asked here.
 // Light is asked for one chunk at a time: a server lights whatever is waiting together, and its result then changes from run to run.
-// The worlds must not have two mineshafts that cross at the border: the game places them in the order of a hash set, which changes when it reads
-// a chunk again, even its own. Rails and cobwebs then move, but nothing is cut.
+// When two structures of one kind cross at the border, the game places them in the order of a hash set, which changes when it reads a chunk again,
+// even its own. If the second server disagrees with the first, a server therefore saves its own world at the same point, cut to the same chunks,
+// another reads it again and goes on, and Crimson's world must then have given exactly the same.
+// Biomes are asked for as BiomeTies says, because the game's answer otherwise changes from run to run.
 // Left out: after a reload, the box of jigsaw pieces, which the game computes again when it reads them, and the order of references, which it keeps
 // in a hash set. Everywhere, the time of the save, the status of chunks that aren't full, the order of block entities, and what StructureMobsOracle
 // leaves out of entities.
@@ -41,10 +45,11 @@ class WholeOracle {
     static final int TICKS = 300;
     static final long PATIENCE = 120000;
     static final String[] LIGHT = {"BlockLight", "SkyLight"};
+    static ChunkPos at = new ChunkPos(0, 0);
     static final List<String> DIFFERENCES = new ArrayList<>();
     static final List<String> COMPLAINTS = Collections.synchronizedList(new ArrayList<>());
 
-    record Place(ResourceKey<net.minecraft.world.level.Level> level, ChunkPos pos) {}
+    record Place(ResourceKey<net.minecraft.world.level.Level> level, ChunkPos pos, boolean finished) {}
 
     static void listen() {
         Appender ear = new AbstractAppender("complaints", null, null, true, Property.EMPTY_ARRAY) {
@@ -128,7 +133,8 @@ class WholeOracle {
     }
 
     static void decorate(ServerLevel level, int radius) {
-        for (int z = -radius - 1; z <= radius + 1; z++) for (int x = -radius - 1; x <= radius + 1; x++) level.getChunkSource().getChunk(x, z, ChunkStatus.FEATURES, true);
+        BiomeTies.fresh(level, radius + 2);
+        for (int z = at.z() - radius - 1; z <= at.z() + radius + 1; z++) for (int x = at.x() - radius - 1; x <= at.x() + radius + 1; x++) level.getChunkSource().getChunk(x, z, ChunkStatus.FEATURES, true);
     }
 
     static CompoundTag light(CompoundTag chunk) {
@@ -146,9 +152,9 @@ class WholeOracle {
     }
 
     static void light(ServerLevel level, int radius) {
-        for (int z = -radius - 1; z <= radius + 1; z++) for (int x = -radius - 1; x <= radius + 1; x++) level.getChunkSource().getChunk(x, z, ChunkStatus.INITIALIZE_LIGHT, true);
+        for (int z = at.z() - radius - 1; z <= at.z() + radius + 1; z++) for (int x = at.x() - radius - 1; x <= at.x() + radius + 1; x++) level.getChunkSource().getChunk(x, z, ChunkStatus.INITIALIZE_LIGHT, true);
         settle(level);
-        for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
+        for (int z = at.z() - radius; z <= at.z() + radius; z++) for (int x = at.x() - radius; x <= at.x() + radius; x++) {
             level.getChunk(x, z);
             settle(level);
         }
@@ -156,12 +162,12 @@ class WholeOracle {
 
     static void finish(ServerLevel level, int radius, BiConsumer<Place, CompoundTag> work) {
         light(level, radius);
-        for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
+        for (int z = at.z() - radius; z <= at.z() + radius; z++) for (int x = at.x() - radius; x <= at.x() + radius; x++) {
             CompoundTag all = new CompoundTag(), chunk = saved(level, x, z);
             all.put("light", light(chunk));
             all.put("chunk", reread(known(chunk)));
             all.put("mobs", known(mobs(level, x, z)));
-            work.accept(new Place(level.dimension(), new ChunkPos(x, z)), all);
+            work.accept(new Place(level.dimension(), new ChunkPos(x, z), true), all);
         }
     }
 
@@ -231,13 +237,13 @@ class WholeOracle {
             statuses.merge(tag.getStringOr("Status", "").substring(10), 1, Integer::sum);
             CompoundTag ours = saved(level, pos.x(), pos.z());
             String what = "chunk " + pos + " of " + level.dimension().identifier() + " ";
-            if (Math.max(Math.abs(pos.x()), Math.abs(pos.z())) > radius + 2) {
+            if (at.getChessboardDistance(pos) > radius + 2) {
                 same(ours.getCompoundOrEmpty("structures").getCompoundOrEmpty("starts"), tag.getCompoundOrEmpty("structures").getCompoundOrEmpty("starts"), what);
                 continue;
             }
             equal(ours, tag, what);
             same(light(ours), light(tag), "light of " + what);
-            int far = Math.max(Math.abs(pos.x()), Math.abs(pos.z())) - radius;
+            int far = at.getChessboardDistance(pos) - radius;
             if (far <= 0) {
                 WorldOracle.same("minecraft:full", ours.getStringOr("Status", ""), what + "status of the server");
                 same(known(mobs(level, pos.x(), pos.z())), known(mobs.getOrDefault(pos, new CompoundTag())), "entities of " + what);
@@ -249,13 +255,13 @@ class WholeOracle {
             for (String list : new String[]{"block_entities", "entities", "block_ticks", "fluid_ticks"}) kept.merge(list, tag.getListOrEmpty(list).size(), Integer::sum);
         }
         WorldOracle.same((radius * 2 + 5) * (radius * 2 + 5), whole, "chunks saved whole");
-        for (int z = -radius - 9; z <= radius + 9; z++) for (int x = -radius - 9; x <= radius + 9; x++) {
+        for (int z = at.z() - radius - 9; z <= at.z() + radius + 9; z++) for (int x = at.x() - radius - 9; x <= at.x() + radius + 9; x++) {
             ChunkPos pos = new ChunkPos(x, z);
             if (chunks.containsKey(pos)) continue;
             for (var start : level.getChunkSource().getChunk(x, z, ChunkStatus.STRUCTURE_STARTS, true).getAllStarts().values()) {
                 var box = start.getBoundingBox();
-                int low = (-radius - 1) * 16, high = (radius + 1) * 16 + 15;
-                WorldOracle.check(!start.isValid() || !box.intersects(low, low, high, high), "the structure that starts in " + pos + " was placed in part, but not saved");
+                int left = (at.x() - radius - 1) * 16, back = (at.z() - radius - 1) * 16, side = (radius * 2 + 3) * 16 - 1;
+                WorldOracle.check(!start.isValid() || !box.intersects(left, back, left + side, back + side), "the structure that starts in " + pos + " was placed in part, but not saved");
             }
         }
         System.out.println("whole: " + level.dimension().identifier() + ", " + whole + " chunks saved like a real server does " + statuses + " " + kept + ", with " + kinds);
@@ -273,6 +279,10 @@ class WholeOracle {
         NbtIo.writeCompressed(level, copy.resolve("level.dat"));
         return copy;
     }
+
+    static Path folder(Path world, ResourceKey<net.minecraft.world.level.Level> level) { return world.resolve("dimensions/minecraft").resolve(level.identifier().getPath()); }
+
+    static List<ServerLevel> levels(WorldOracle.Server server, List<ResourceKey<net.minecraft.world.level.Level>> keys) { return keys.stream().map(server::getLevel).toList(); }
 
     static WorldOracle.Server start(Path world) throws Exception {
         LevelStorageSource source = LevelStorageSource.createDefault(world.getParent());
@@ -298,12 +308,12 @@ class WholeOracle {
         stop(server);
     }
 
-    static void live(Path world, int radius) throws Exception {
+    static void live(Path world, List<ResourceKey<net.minecraft.world.level.Level>> keys, int radius) throws Exception {
         WorldOracle.Server server = start(world);
         int start = server.submit(() -> {
-            for (ServerLevel level : server.getAllLevels()) {
-                for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) level.setChunkForced(x, z, true);
-                for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) level.getChunk(x, z);
+            for (ServerLevel level : levels(server, keys)) {
+                for (int z = at.z() - radius; z <= at.z() + radius; z++) for (int x = at.x() - radius; x <= at.x() + radius; x++) level.setChunkForced(x, z, true);
+                for (int z = at.z() - radius; z <= at.z() + radius; z++) for (int x = at.x() - radius; x <= at.x() + radius; x++) level.getChunk(x, z);
             }
             server.tickRateManager().requestGameToSprint(TICKS * 4);
             return server.getTickCount();
@@ -312,7 +322,7 @@ class WholeOracle {
         while (server.getTickCount() < start + TICKS && server.getRunningThread().isAlive() && System.nanoTime() < limit) Thread.sleep(10);
         WorldOracle.check(server.getTickCount() >= start + TICKS && !server.crashed, "the server stopped after " + (server.getTickCount() - start) + " ticks");
         server.submit(() -> {
-            for (ServerLevel level : server.getAllLevels()) {
+            for (ServerLevel level : levels(server, keys)) {
                 int mobs = 0;
                 for (Entity e : level.getAllEntities()) mobs++;
                 System.out.println("whole: " + level.dimension().identifier() + ", " + mobs + " entities after " + TICKS + " ticks");
@@ -321,15 +331,15 @@ class WholeOracle {
         stop(server);
     }
 
-    static void again(Path world, int radius) throws Exception {
+    static void again(Path world, List<ResourceKey<net.minecraft.world.level.Level>> keys, int radius) throws Exception {
         WorldOracle.Server server = start(world);
-        server.submit(() -> reread(server, radius)).get(5, TimeUnit.MINUTES);
+        server.submit(() -> reread(server, keys, radius)).get(5, TimeUnit.MINUTES);
         stop(server);
     }
 
-    static void reread(WorldOracle.Server server, int radius) {
-        for (ServerLevel level : server.getAllLevels()) {
-            for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
+    static void reread(WorldOracle.Server server, List<ResourceKey<net.minecraft.world.level.Level>> keys, int radius) {
+        for (ServerLevel level : levels(server, keys)) {
+            for (int z = at.z() - radius; z <= at.z() + radius; z++) for (int x = at.x() - radius; x <= at.x() + radius; x++) {
                 ChunkAccess c = level.getChunkSource().getChunk(x, z, ChunkStatus.EMPTY, true);
                 WorldOracle.check(c.getPersistedStatus() == ChunkStatus.FULL && c.isLightCorrect(), "chunk " + x + " " + z + " was read again as " + c.getPersistedStatus());
                 level.getChunk(x, z);
@@ -337,45 +347,94 @@ class WholeOracle {
         }
     }
 
+    static void keepOnly(Path world, Map<ResourceKey<net.minecraft.world.level.Level>, Map<ChunkPos, CompoundTag>> ours, Map<Place, CompoundTag> border, int radius) throws Exception {
+        for (ResourceKey<net.minecraft.world.level.Level> key : ours.keySet()) {
+            Path folder = folder(world, key).resolve("region");
+            Set<ChunkPos> saved = read(folder).keySet();
+            try (RegionFileStorage storage = WorldOracle.regions(folder)) {
+                for (ChunkPos pos : saved) {
+                    int far = at.getChessboardDistance(pos) - radius;
+                    if (far > 0) storage.write(pos, far > 2 ? ours.get(key).get(pos) : border.get(new Place(key, pos, false)));
+                }
+            }
+        }
+    }
+
+    static Map<Place, CompoundTag> goOn(WorldOracle.Server server, Collection<ResourceKey<net.minecraft.world.level.Level>> keys, int radius) {
+        Map<Place, CompoundTag> out = new LinkedHashMap<>();
+        int wide = radius + AROUND;
+        for (ResourceKey<net.minecraft.world.level.Level> key : keys) {
+            light(server.getLevel(key), radius);
+            decorate(server.getLevel(key), wide);
+        }
+        for (ResourceKey<net.minecraft.world.level.Level> key : keys) {
+            for (int z = at.z() - wide - 2; z <= at.z() + wide + 2; z++) for (int x = at.x() - wide - 2; x <= at.x() + wide + 2; x++) {
+                out.put(new Place(key, new ChunkPos(x, z), false), reread(known(saved(server.getLevel(key), x, z))));
+            }
+        }
+        for (ResourceKey<net.minecraft.world.level.Level> key : keys) finish(server.getLevel(key), wide, out::put);
+        return out;
+    }
+
+    static void sameWorld(Map<Place, CompoundTag> expected, Map<Place, CompoundTag> found, String when) {
+        WorldOracle.same(expected.keySet(), found.keySet(), "chunks compared");
+        expected.forEach((place, tag) -> {
+            same(tag, found.get(place), (place.finished() ? "finished chunk " : "chunk ") + place.pos() + " of " + place.level().identifier() + ", " + when + ", ");
+        });
+    }
+
     static void verify(Path world, int radius) throws Exception {
         Map<ResourceKey<net.minecraft.world.level.Level>, Map<ChunkPos, CompoundTag>> ours = new LinkedHashMap<>(), mobs = new LinkedHashMap<>();
         for (ResourceKey<net.minecraft.world.level.Level> level : WorldOracle.levels()) {
-            Path folder = world.resolve("dimensions/minecraft").resolve(level.identifier().getPath());
+            Path folder = folder(world, level);
+            if (!Files.exists(folder)) continue;
             ours.put(level, read(folder.resolve("region")));
             mobs.put(level, read(folder.resolve("entities")));
         }
-        Path empty = WorldOracle.emptyCopy(world);
+        WorldOracle.check(!ours.isEmpty(), "the world has no dimension");
         Path continued = apart(world, "-continued");
-        Map<Place, CompoundTag> made = new LinkedHashMap<>();
-        Map<Place, CompoundTag> lit = new LinkedHashMap<>();
-        int wide = radius + AROUND;
-        open(empty, server -> ours.forEach((key, chunks) -> {
-            ServerLevel level = server.getLevel(key);
-            decorate(level, radius);
-            light(level, radius);
-            compare(level, chunks, mobs.get(key), radius);
-            decorate(level, wide);
-            for (int z = -wide - 2; z <= wide + 2; z++) for (int x = -wide - 2; x <= wide + 2; x++) made.put(new Place(key, new ChunkPos(x, z)), saved(level, x, z));
-            finish(level, wide, lit::put);
-        }));
-        agreed();
-        open(continued, server -> {
-            for (ResourceKey<net.minecraft.world.level.Level> key : ours.keySet()) {
+        Map<Place, CompoundTag> made = new LinkedHashMap<>(), kept = new LinkedHashMap<>();
+        open(WorldOracle.emptyCopy(world), server -> {
+            ours.forEach((key, chunks) -> {
+                decorate(server.getLevel(key), radius);
                 light(server.getLevel(key), radius);
-                decorate(server.getLevel(key), wide);
-            }
-            made.forEach((place, tag) -> equal(reread(tag), reread(saved(server.getLevel(place.level()), place.pos().x(), place.pos().z())),
-                "chunk " + place.pos() + " of " + place.level().identifier() + ", in the world that a server went on with, "));
-            for (ResourceKey<net.minecraft.world.level.Level> key : ours.keySet()) {
-                finish(server.getLevel(key), wide, (place, all) -> same(lit.get(place), all, "finished chunk " + place.pos() + " of " + key.identifier() + ", in the world that a server went on with, "));
-            }
+                compare(server.getLevel(key), chunks, mobs.get(key), radius);
+            });
+            made.putAll(goOn(server, ours.keySet(), radius));
         });
         agreed();
-        System.out.println("whole: " + made.size() + " chunks equal when a server goes on around the saved ones");
+        open(continued, server -> {
+            kept.putAll(goOn(server, ours.keySet(), radius));
+            sameWorld(made, kept, "in the world that a server went on with");
+        });
+        if (!DIFFERENCES.isEmpty()) {
+            List<String> moved = List.copyOf(DIFFERENCES);
+            DIFFERENCES.clear();
+            Path own = WorldOracle.emptyCopy(world, "-own");
+            Map<Place, CompoundTag> border = new HashMap<>();
+            open(own, server -> {
+                for (ResourceKey<net.minecraft.world.level.Level> key : ours.keySet()) {
+                    decorate(server.getLevel(key), radius);
+                    light(server.getLevel(key), radius);
+                    for (ChunkPos pos : ours.get(key).keySet()) {
+                        int far = at.getChessboardDistance(pos) - radius;
+                        if (far > 0 && far <= 2) border.put(new Place(key, pos, false), saved(server.getLevel(key), pos.x(), pos.z()));
+                    }
+                }
+                WorldOracle.check(server.saveEverything(true, true, true), "the server didn't save");
+            });
+            keepOnly(own, ours, border, radius);
+            open(own, server -> sameWorld(goOn(server, ours.keySet(), radius), kept, "after both worlds were read again"));
+            if (!DIFFERENCES.isEmpty()) DIFFERENCES.addAll(0, moved);
+            else System.out.println("whole: the game changes its own world in the same way when it reads it again, " + moved.size() + " times, first " + moved.getFirst());
+        }
+        agreed();
+        System.out.println("whole: " + made.keySet().stream().filter(p -> !p.finished()).count() + " chunks equal when a server goes on around the saved ones");
         COMPLAINTS.clear();
-        live(world, radius);
+        List<ResourceKey<net.minecraft.world.level.Level>> keys = List.copyOf(ours.keySet());
+        live(world, keys, radius);
         quiet("of the server that opened the world");
-        again(world, radius);
+        again(world, keys, radius);
         quiet("of the server that read the world again");
     }
 
@@ -384,7 +443,11 @@ class WholeOracle {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             listen();
-            for (int i = 0; i < args.length; i += 2) verify(Path.of(args[i]).toAbsolutePath(), Integer.parseInt(args[i + 1]));
+            for (int i = 0; i < args.length; i += 2) {
+                String[] square = args[i + 1].split("[@,]");
+                at = square.length == 1 ? new ChunkPos(0, 0) : new ChunkPos(Integer.parseInt(square[1]), Integer.parseInt(square[2]));
+                verify(Path.of(args[i]).toAbsolutePath(), Integer.parseInt(square[0]));
+            }
             System.exit(0);
         } catch (Throwable e) {
             e.printStackTrace();

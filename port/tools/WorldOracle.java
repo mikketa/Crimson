@@ -351,8 +351,10 @@ public class WorldOracle {
         System.out.println("server: " + level.identifier() + ", " + untouched + " chunks untouched, " + changed + " blocks changed by features in " + corner + ", " + server.getRespawnData());
     }
 
-    static Path emptyCopy(Path world) throws IOException {
-        Path copy = world.resolveSibling(world.getFileName() + "-generated");
+    static Path emptyCopy(Path world) throws IOException { return emptyCopy(world, "-generated"); }
+
+    static Path emptyCopy(Path world, String suffix) throws IOException {
+        Path copy = world.resolveSibling(world.getFileName() + suffix);
         Files.createDirectories(copy.resolve("data/minecraft"));
         CompoundTag settings = NbtIo.readCompressed(world.resolve("data/minecraft/world_gen_settings.dat"), NbtAccounter.unlimitedHeap());
         settings.getCompoundOrEmpty("data").putBoolean("generate_structures", true);
