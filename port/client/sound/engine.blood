@@ -1,0 +1,358 @@
+// Which sounds are playing: port of SoundEngine, ChannelAccess and the instances of client.resources.sounds.
+// `play` starts an `Instance` on a channel, `play_delayed` after some ticks and `play_soon` at the next one. `tick` goes with the tick of the game,
+// before `minecraft.mixer` renders. `channels` is what OpenAL would hear: the mixer reads it and marks a channel that has ended.
+// An id stands for an instance: `stop`, `is_active` and the fades take it. `volumes` are those of the options and `gains` those of the music fades.
+// An instance without its own random gets one from the engine, where the game takes one from the clock. As in the game, 8 streams and 247 others play at once.
+// Sounds that start on the same tick after a delay start in the order they were asked, which the game leaves to its hash table.
+// Not ported: subtitles, a change of audio device, and the sounds that follow bees, minecarts, sniffers, guardians and elytra.
+namespace minecraft.sound_engine
+
+pub const STREAMS: u64 = 8
+pub const STATICS: u64 = 247
+const LEAST_TICKS: i32 = 20
+const FADE: i32 = 40
+
+@derive(Copy, Eq)
+pub enum Source { Master, Music, Records, Weather, Blocks, Hostile, Neutral, Players, Ambient, Voice, Ui }
+
+@derive(Copy, Eq)
+pub enum State { Playing, Paused, Stopped }
+
+@derive(Copy, Eq)
+pub enum Outcome { Started, Silent, Refused }
+
+@derive(Copy)
+pub enum Motion {
+    Still
+    Fading { step: i32, count: i32 }
+    Underwater { count: i32 }
+    WhileUnderwater
+    Follows { entity: i32 }
+    Sky { pitch: f32, yaw: f32 }
+}
+
+pub struct Instance {
+    event: str
+    source: Source
+    volume: f32 = 1.0
+    pitch: f32 = 1.0
+    at: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    looping: bool = false
+    delay: i32 = 0
+    fades_away: bool = true
+    relative: bool = false
+    random: Option<minecraft.random.RandomSource> = .None
+    motion: Motion = .Still
+    stopped: bool = false
+}
+
+pub struct Scene { underwater: bool = false, camera: minecraft.phys.Vec3 = minecraft.phys.ZERO, bodies: Map<i32, minecraft.phys.Vec3> }
+
+pub struct Channel {
+    id: u64
+    name: str
+    stream: bool
+    repeats: bool
+    state: State
+    volume: f32
+    pitch: f32
+    reach: Option<f32>
+    at: [f32; 3]
+    relative: bool
+}
+
+struct Playing { id: u64, instance: Instance, choice: minecraft.sound_library.Choice, channel: u64, deletes_at: i32, released: bool = false }
+
+struct Waiting { id: u64, instance: Instance, when: i32 }
+
+pub struct Engine {
+    library: minecraft.sound_library.Library
+    volumes: [f32; 11]
+    gains: [f32; 11]
+    ticks: i32
+    playing: Vec<Playing>
+    waiting: Vec<Waiting>
+    soon: Vec<Waiting>
+    channels: Vec<Channel>
+    random: minecraft.random.RandomSource
+    ended: Vec<u64>
+    ids: u64
+    opened: u64
+}
+
+pub fn Source.index(s: Source) -> u64 {
+    match s {
+        .Master => 0,
+        .Music => 1,
+        .Records => 2,
+        .Weather => 3,
+        .Blocks => 4,
+        .Hostile => 5,
+        .Neutral => 6,
+        .Players => 7,
+        .Ambient => 8,
+        .Voice => 9,
+        .Ui => 10,
+    }
+}
+
+pub fn click(event: str, pitch: f32, volume: f32 = 0.25) -> Instance {
+    Instance { event: event.clone(), source: .Ui, volume: volume, pitch: pitch, fades_away: false, relative: true }
+}
+
+pub fn music(event: str) -> Instance { Instance { event: event.clone(), source: .Music, fades_away: false, relative: true } }
+
+pub fn record(event: str, at: minecraft.phys.Vec3) -> Instance { Instance { event: event.clone(), source: .Records, volume: 4.0, at: at } }
+
+pub fn ambience(event: str, pitch: f32 = 1.0, volume: f32 = 1.0) -> Instance {
+    Instance { event: event.clone(), source: .Ambient, volume: volume, pitch: pitch, fades_away: false, relative: true }
+}
+
+pub fn placed(event: str, source: Source, volume: f32, pitch: f32, at: minecraft.phys.Vec3, seed: i64) -> Instance {
+    Instance { event: event.clone(), source: source, volume: volume, pitch: pitch, at: at, random: .Some(minecraft.random.RandomSource.legacy(seed)) }
+}
+
+fn narrowed(at: minecraft.phys.Vec3) -> minecraft.phys.Vec3 {
+    minecraft.phys.Vec3 { x: at.x.to_f32().to_f64(), y: at.y.to_f32().to_f64(), z: at.z.to_f32().to_f64() }
+}
+
+pub fn following(event: str, source: Source, volume: f32, pitch: f32, entity: i32, at: minecraft.phys.Vec3, seed: i64) -> Instance {
+    Instance { motion: .Follows { entity: entity }, ..placed(event, source, volume, pitch, narrowed(at), seed) }
+}
+
+fn seen_from(camera: minecraft.phys.Vec3, pitch: f32, yaw: f32) -> minecraft.phys.Vec3 { camera.add(minecraft.phys.direction(pitch, yaw).scale(10.0)) }
+
+pub fn from_the_sky(event: str, source: Source, camera: minecraft.phys.Vec3, pitch: f32, yaw: f32) -> Instance {
+    Instance { event: event.clone(), source: source, at: seen_from(camera, pitch, yaw), fades_away: false, motion: .Sky { pitch: pitch, yaw: yaw } }
+}
+
+fn Instance.end(mut i: Instance) {
+    i.stopped = true
+    i.looping = false
+}
+
+fn Instance.tick(mut i: Instance, scene: Scene) {
+    match i.motion {
+        .Still => {},
+        .Fading { step, count } => {
+            if count < 0 { i.end() }
+            i.motion = .Fading { step: step, count: count + step }
+            i.volume = minecraft.mth.clamp((count + step).to_f32() / 40.0, 0.0, 1.0)
+        },
+        .Underwater { count } => {
+            if count < 0 {
+                i.end()
+                return
+            }
+            let next = std.num.min(if scene.underwater { count + 1 } else { count - 2 }, FADE)
+            i.motion = .Underwater { count: next }
+            i.volume = minecraft.mth.max(0.0, minecraft.mth.min(next.to_f32() / 40.0, 1.0))
+        },
+        .WhileUnderwater => if !scene.underwater { i.end() },
+        .Follows { entity } => if scene.bodies.lookup(entity) is .Some(at) { i.at = narrowed(at) } else { i.end() },
+        .Sky { pitch, yaw } => i.at = seen_from(scene.camera, pitch, yaw),
+    }
+}
+
+fn point(at: minecraft.phys.Vec3) -> [f32; 3] { [at.x.to_f32(), at.y.to_f32(), at.z.to_f32()] }
+
+pub fn Engine.new(move library: minecraft.sound_library.Library, seed: i64) -> Engine {
+    Engine {
+        library: move library, volumes: [1.0; 11], gains: [1.0; 11], ticks: 0, playing: [], waiting: [], soon: [], channels: []
+        random: minecraft.random.RandomSource.legacy(seed), ended: [], ids: 0, opened: 0
+    }
+}
+
+fn Engine.loudness(e: Engine, volume: f32, source: Source) -> f32 {
+    let i = source.index()
+    let own = if i == 0 { e.volumes[0] } else { e.volumes[i] * e.volumes[0] }
+    minecraft.mth.clamp(volume, 0.0, 1.0) * minecraft.mth.clamp(own, 0.0, 1.0) * e.gains[i]
+}
+
+fn Engine.channel(e: Engine, id: u64) -> Option<u64> {
+    for i in 0..e.channels.len() { if e.channels[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Engine.place_of(e: Engine, id: u64) -> Option<u64> {
+    for i in 0..e.playing.len() { if e.playing[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Engine.full(e: Engine, stream: bool) -> bool {
+    let used: u64 = 0
+    for c in e.channels { if c.stream == stream { used += 1 } }
+    used >= if stream { STREAMS } else { STATICS }
+}
+
+fn Engine.start(mut e: Engine, id: u64, move instance: Instance, mut random: minecraft.random.RandomSource) -> Outcome {
+    let i = move instance
+    let found = e.library.pick(i.event, mut random)
+    let choice = found ?? return .Refused
+    let own = i.volume * choice.volume
+    let reach = minecraft.mth.max(own, 1.0) * choice.reach.to_f32()
+    let volume = e.loudness(own, i.source)
+    if volume == 0.0 && i.source != .Music { return .Refused }
+    if e.full(choice.stream) { return .Refused }
+    let channel = e.opened
+    e.opened += 1
+    e.channels.push(Channel {
+        id: channel, name: choice.name.clone(), stream: choice.stream, repeats: i.looping && i.delay <= 0, state: .Playing, volume: volume
+        pitch: minecraft.mth.clamp(i.pitch * choice.pitch, 0.5, 2.0), reach: if i.fades_away { .Some(reach) } else { .None }, at: point(i.at)
+        relative: i.relative
+    })
+    e.playing.push(Playing { id: id, instance: move i, choice: move choice, channel: channel, deletes_at: e.ticks + LEAST_TICKS })
+    if volume == 0.0 { .Silent } else { .Started }
+}
+
+fn Engine.begin(mut e: Engine, id: u64, move instance: Instance) -> Outcome {
+    let i = move instance
+    let random = i.random ?? minecraft.random.RandomSource.legacy(e.random.next_long())
+    let before = e.playing.len()
+    let out = e.start(id, move i, mut random)
+    if e.playing.len() > before { e.playing[before].instance.random = .Some(random) }
+    out
+}
+
+pub fn Engine.play(mut e: Engine, move instance: Instance) -> (u64, Outcome) {
+    e.ids += 1
+    let id = e.ids
+    let out = e.begin(id, move instance)
+    (id, out)
+}
+
+pub fn Engine.play_drawing(mut e: Engine, move instance: Instance, mut random: minecraft.random.RandomSource) -> (u64, Outcome) {
+    e.ids += 1
+    let id = e.ids
+    let out = e.start(id, move instance, mut random)
+    (id, out)
+}
+
+pub fn Engine.play_delayed(mut e: Engine, move instance: Instance, delay: i32) -> u64 {
+    e.ids += 1
+    e.waiting.push(Waiting { id: e.ids, instance: move instance, when: e.ticks + delay })
+    e.ids
+}
+
+pub fn Engine.play_soon(mut e: Engine, move instance: Instance) -> u64 {
+    e.ids += 1
+    e.soon.push(Waiting { id: e.ids, instance: move instance, when: 0 })
+    e.ids
+}
+
+fn Engine.silence(mut e: Engine, channel: u64) { if e.channel(channel) is .Some(i) { e.channels[i].state = .Stopped } }
+
+pub fn Engine.stop(mut e: Engine, id: u64) { if e.place_of(id) is .Some(i) { e.silence(e.playing[i].channel) } }
+
+pub fn Engine.stop_event(mut e: Engine, event: str, source: Option<Source> = .None) {
+    for i in 0..e.playing.len() {
+        if source is .Some(only) { if e.playing[i].instance.source != only { continue } }
+        if e.playing[i].instance.event == event { e.silence(e.playing[i].channel) }
+    }
+}
+
+pub fn Engine.stop_source(mut e: Engine, source: Source) {
+    for i in 0..e.playing.len() { if e.playing[i].instance.source == source { e.silence(e.playing[i].channel) } }
+}
+
+pub fn Engine.stop_all(mut e: Engine) {
+    e.playing.clear()
+    e.waiting.clear()
+    e.soon.clear()
+    e.channels.clear()
+    e.gains = [1.0; 11]
+}
+
+pub fn Engine.is_active(e: Engine, id: u64) -> bool { e.place_of(id).is_some() }
+
+pub fn Engine.has_ended(e: Engine, id: u64) -> bool { if e.place_of(id) is .Some(i) { e.playing[i].instance.stopped } else { e.ended.contains(id) } }
+
+pub fn Engine.name_of(e: Engine, id: u64) -> Option<str> { if e.place_of(id) is .Some(i) { .Some(e.playing[i].choice.name.clone()) } else { .None } }
+
+pub fn Engine.fade(mut e: Engine, id: u64, inwards: bool) {
+    let i = e.place_of(id) ?? return
+    if e.playing[i].instance.motion is .Fading { count, .. } {
+        e.playing[i].instance.motion = if inwards { .Fading { step: 1, count: std.num.max(0, count) } } else { .Fading { step: -1, count: std.num.min(count, FADE) } }
+    }
+}
+
+fn Engine.refresh(mut e: Engine, source: Source) {
+    for i in 0..e.playing.len() {
+        let own = e.playing[i].instance.source
+        if own != source && source != .Master { continue }
+        let volume = e.loudness(e.playing[i].instance.volume * e.playing[i].choice.volume, own)
+        if e.channel(e.playing[i].channel) is .Some(c) { e.channels[c].volume = volume }
+    }
+}
+
+pub fn Engine.set_volume(mut e: Engine, source: Source, volume: f32) {
+    e.volumes[source.index()] = volume
+    e.refresh(source)
+}
+
+pub fn Engine.set_gain(mut e: Engine, source: Source, gain: f32) {
+    e.gains[source.index()] = minecraft.mth.clamp(gain, 0.0, 1.0)
+    e.refresh(source)
+}
+
+pub fn Engine.pause_except(mut e: Engine, kept: [Source]) {
+    for i in 0..e.playing.len() {
+        let spared = false
+        for s in kept { spared = spared || s == e.playing[i].instance.source }
+        if spared { continue }
+        if e.channel(e.playing[i].channel) is .Some(c) { if e.channels[c].state == .Playing { e.channels[c].state = .Paused } }
+    }
+}
+
+pub fn Engine.resume(mut e: Engine) { for c in mut e.channels { if c.state == .Paused { c.state = .Playing } } }
+
+fn Engine.move_on(mut e: Engine, scene: Scene) {
+    for i in 0..e.playing.len() {
+        if e.playing[i].instance.motion is .Still { continue }
+        e.playing[i].instance.tick(scene)
+        if e.playing[i].instance.stopped {
+            e.silence(e.playing[i].channel)
+            continue
+        }
+        let volume = e.loudness(e.playing[i].instance.volume * e.playing[i].choice.volume, e.playing[i].instance.source)
+        let c = e.channel(e.playing[i].channel) ?? continue
+        e.channels[c].volume = volume
+        e.channels[c].pitch = minecraft.mth.clamp(e.playing[i].instance.pitch * e.playing[i].choice.pitch, 0.5, 2.0)
+        e.channels[c].at = point(e.playing[i].instance.at)
+    }
+}
+
+fn Engine.live(mut e: Engine, scene: Scene) {
+    e.ticks += 1
+    for w in move std.mem.replace(mut e.soon, []) {
+        let _ = e.begin(w.id, move w.instance)
+    }
+    e.move_on(scene)
+    e.ended.clear()
+    for p in move std.mem.replace(mut e.playing, []) {
+        if !p.released || p.deletes_at > e.ticks {
+            e.playing.push(move p)
+        } else if p.instance.stopped {
+            e.ended.push(p.id)
+        } else if p.instance.looping && p.instance.delay > 0 {
+            e.waiting.push(Waiting { id: p.id, when: e.ticks + p.instance.delay, instance: move p.instance })
+        }
+    }
+    for w in move std.mem.replace(mut e.waiting, []) {
+        if e.ticks < w.when {
+            e.waiting.push(move w)
+            continue
+        }
+        let i = move w.instance
+        i.tick(scene)
+        let _ = e.begin(w.id, move i)
+    }
+}
+
+pub fn Engine.tick(mut e: Engine, scene: Scene, paused: bool = false) {
+    if paused { e.playing.retain { p => !(p.released && p.instance.source == .Music) } } else { e.live(scene) }
+    for p in mut e.playing {
+        for c in e.channels { if c.id == p.channel && c.state == .Stopped { p.released = true } }
+    }
+    e.channels.retain { c => c.state != .Stopped }
+}
