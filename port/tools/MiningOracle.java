@@ -189,6 +189,8 @@ class MiningOracle extends PlayOracle {
         Wire wire = ShapesOracle.blank(Wire.class);
         Hands hands = set(set(set(ShapesOracle.blank(Hands.class), "level", mirror), "connection", wire), "abilities", player.getAbilities());
         Minecraft client = set(set(set(ShapesOracle.blank(Minecraft.class), "level", mirror), "player", hands), "tutorial", ShapesOracle.blank(Tutorial.class));
+        Method reach = net.minecraft.client.player.LocalPlayer.class.getDeclaredMethod("filterHitResult", net.minecraft.world.phys.HitResult.class, net.minecraft.world.phys.Vec3.class, double.class);
+        reach.setAccessible(true);
         Method attack = button("startAttack"), use = button("startUseItem"), keep = button("continueAttack", boolean.class);
         Field missed = field(Minecraft.class, "missTime"), waits = field(Minecraft.class, "rightClickDelay");
         Field busy = field(MultiPlayerGameMode.class, "isDestroying"), pause = field(MultiPlayerGameMode.class, "destroyDelay");
@@ -230,7 +232,7 @@ class MiningOracle extends PlayOracle {
                 boolean able = !tool.endsWith("_axe") && !tool.endsWith("_shovel") && !tool.endsWith("_hoe") && !tool.equals("shears");
                 seed();
                 if (waits.getInt(client) > 0) waits.setInt(client, waits.getInt(client) - 1);
-                client.hitResult = player.pick(player.blockInteractionRange(), 1.0F, false);
+                client.hitResult = (net.minecraft.world.phys.HitResult) reach.invoke(null, player.pick(player.blockInteractionRange(), 1.0F, false), player.getEyePosition(1.0F), player.blockInteractionRange());
                 if (struck) instant = (boolean) attack.invoke(client);
                 if (used && able) use.invoke(client);
                 if (using && able && waits.getInt(client) == 0) use.invoke(client);
