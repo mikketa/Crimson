@@ -1,4 +1,4 @@
-// The block atlas: sprites listed by atlases/blocks.json, packed like Stitcher, with the mipmap levels of MipmapGenerator.
+// The atlases of blocks and of items: sprites listed by a file of the atlases folder, packed like Stitcher, with the mipmap levels of MipmapGenerator.
 // Textures come from the assets folder of the player's own copy. Names drop the `minecraft:` prefix.
 // `pixels` gives the first frame of each sprite with its edge repeated in the padding, which the game draws on the GPU.
 namespace minecraft.atlas
@@ -240,7 +240,9 @@ fn Colors.darkened(c: Colors, four: [u32; 4]) -> u32 {
 fn Sprite.shrink(mut s: Sprite, c: Colors, level: u64) {
     let strategy = s.strategy
     if strategy == .Auto { strategy = if s.transparency.transparent { .Cutout } else { .Mean } }
-    if strategy == .Cutout || strategy == .StrictCutout { solidify(mut s.levels[0]) } else if strategy == .DarkCutout { darken_empty(mut s.levels[0]) }
+    if !s.name.starts_with("item/") {
+        if strategy == .Cutout || strategy == .StrictCutout { solidify(mut s.levels[0]) } else if strategy == .DarkCutout { darken_empty(mut s.levels[0]) }
+    }
     if level == 0 { return }
     let cutout = strategy != .Mean
     let reference: f32 = if strategy == .StrictCutout { 0.3 } else { 0.5 }
@@ -390,14 +392,17 @@ pub fn Sprite.read_animation(mut s: Sprite, a: std.json.Cursor) -> bool fails { 
     true
 }
 
+fn Sprite.still(name: str, move image: minecraft.png.Image) -> Sprite {
+    Sprite {
+        name: name.clone(), width: image.width, height: image.height, frames: [0], steps: [], blends: false, row: 1, animated: false
+        transparency: transparency(image, 0, 0, image.width, image.height), strategy: .Auto, bias: 0.0, levels: [move image]
+    }
+}
+
 fn load(assets: str, name: str) -> Option<Sprite> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = "$assets/minecraft/textures/$name.png"
     if !std.sys.Fs.exists(path)? { return .None }
-    let image = minecraft.png.read(path)?
-    let s = Sprite {
-        name: name.clone(), width: image.width, height: image.height, frames: [0], steps: [], blends: false, row: 1, animated: false
-        transparency: transparency(image, 0, 0, image.width, image.height), strategy: .Auto, bias: 0.0, levels: []
-    }
+    let s = Sprite.still(name, minecraft.png.read(path)?)
     if std.sys.Fs.exists("$path.mcmeta")? {
         let bytes = std.sys.Fs.read("$path.mcmeta")?
         let meta = std.json.Cursor.new(bytes)
@@ -413,7 +418,6 @@ fn load(assets: str, name: str) -> Option<Sprite> needs { std.sys.Fs } fails { s
         }
         if meta.get_field("animation")? is .Some(a) && !s.read_animation(a)? { return .None }
     }
-    s.levels.push(move image)
     .Some(move s)
 }
 
@@ -436,12 +440,40 @@ fn Atlas.add(mut a: Atlas, move s: Sprite) {
     }
 }
 
-pub fn Atlas.new(assets: str, max_level: u64) -> Atlas
+fn opaque(p: u32) -> u32 { p | 0xFF00_0000 }
+
+fn recolored(image: minecraft.png.Image, from: minecraft.png.Image, to: minecraft.png.Image) -> minecraft.png.Image {
+    let out = image.clone()
+    for p in mut out.pixels {
+        if p >> 24 == 0 { continue }
+        let wanted = opaque(p)
+        for i in 0..from.pixels.len() { if from.pixels[i] >> 24 != 0 && opaque(from.pixels[i]) == opaque(p) { wanted = to.pixels[i] } }
+        p = (p >> 24) * (wanted >> 24) / 255 << 24 | wanted & 0xFFFFFF
+    }
+    out
+}
+
+fn Atlas.recolor(mut a: Atlas, assets: str, source: std.json.Cursor) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let palettes = "$assets/minecraft/textures/palettes"
+    let from = minecraft.png.read("$palettes/${plain(source.field("palette_key")?.as_str()?)}.png")?
+    let textures = source.field("textures")?
+    while textures.next_elem()? is .Some(t) {
+        let texture = plain(t.as_str()?)
+        let image = minecraft.png.read("$assets/minecraft/textures/$texture.png")?
+        let changes = source.field("permutations")?
+        while changes.next_field()? is .Some(change) {
+            let to = minecraft.png.read("$palettes/${plain(change.value.as_str()?)}.png")?
+            a.add(Sprite.still("${texture}_${change.key_str()?}", recolored(image, from, to)))
+        }
+    }
+}
+
+pub fn Atlas.new(assets: str, max_level: u64, list: str = "blocks") -> Atlas
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
     let a = Atlas { width: 0, height: 0, mip_level: max_level, padding: 0, sprites: [], names: Map.new() }
     a.add(missing())
-    let bytes = std.sys.Fs.read("$assets/minecraft/atlases/blocks.json")?
+    let bytes = std.sys.Fs.read("$assets/minecraft/atlases/$list.json")?
     let sources = std.json.Cursor.new(bytes).field("sources")?
     while sources.next_elem()? is .Some(source) {
         let kind = plain(source.field("type")?.as_str()?)
@@ -450,6 +482,8 @@ pub fn Atlas.new(assets: str, max_level: u64) -> Atlas
             collect("$assets/minecraft/textures/${source.field("source")?.as_str()?}", source.field("prefix")?.as_str()?, mut names)?
         } else if kind == "single" {
             names.push(plain(source.field("resource")?.as_str()?))
+        } else if kind == "paletted_permutations" {
+            a.recolor(assets, source)?
         } else {
             fail std.Malformed { at: 0 }
         }
@@ -510,6 +544,8 @@ fn Atlas.stitch(mut a: Atlas) fails { std.NotFound } {
         }
     }
 }
+
+pub fn Atlas.empty() -> Atlas { Atlas { width: 0, height: 0, mip_level: 0, padding: 0, sprites: [], names: Map.new() } }
 
 pub fn Atlas.find(a: Atlas, name: str) -> Option<u64> { a.names.lookup_str(name) }
 

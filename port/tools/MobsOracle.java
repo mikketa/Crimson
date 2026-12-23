@@ -83,11 +83,14 @@ public class MobsOracle {
             net.minecraft.world.level.Level level, ItemOwner owner, int seed) {}
     }
 
+    static int signed(float v) { return (int) (Math.clamp(v, -1.0F, 1.0F) * 127.0F) & 255; }
+
+    static int packed(float x, float y, float z) { return signed(x) | signed(y) << 8 | signed(z) << 16; }
+
     static void vertex(Object[] a) {
         StringBuilder text = TALK ? new StringBuilder("  ") : null;
         for (int i = 0; i < 3; i++) hash = ViewOracle.mix(hash, (Float) a[i]);
-        int normal = 0;
-        for (int i = 0; i < 3; i++) normal |= ((int) (Math.clamp((Float) a[8 + i], -1.0F, 1.0F) * 127.0F) & 255) << i * 8;
+        int normal = packed((Float) a[8], (Float) a[9], (Float) a[10]);
         hash = hash * 31 + normal;
         hash = ViewOracle.mix(ViewOracle.mix(hash, (Float) a[4]), (Float) a[5]);
         hash = (hash * 31 + (Integer) a[7]) * 31 + ((Integer) a[3] & 0xFFFFFFFFL);

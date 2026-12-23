@@ -1,0 +1,196 @@
+// Models of items at rest, from the `items` folder of the player's own copy: port of ItemModelResolver, the item models and ItemStackRenderState.
+// An item has layers for each place it can be shown in, numbered like minecraft.models.CONTEXTS. Flat ones are extruded from their picture.
+// What depends on the state of a stack takes its usual value: not used, not worn, no trim, no component, a compass or a clock at its first angle.
+// `special` names what a model file can't hold (chests, shields, banners, heads): only its place is known here. Enchanted glints aren't ported.
+// A face has the vertices of minecraft.parts. Those of the item atlas and those that are translucent are kept apart.
+namespace minecraft.items
+
+const TURN: f32 = (3.141592653589793f64 / 180.0).to_f32()
+
+pub struct Layer { shape: u64, place: minecraft.matrix4.Matrix4, moved: bool, tints: Vec<u32>, special: str }
+
+pub struct Item { name: str, layers: Vec<Vec<Layer>> }
+
+pub struct Items { shapes: Vec<minecraft.models.Shape>, items: Vec<Item>, names: Map<str, u64> }
+
+pub struct Faces { groups: [Vec<u32>; 4] }
+
+struct Reader { baker: minecraft.models.Baker, known: Map<str, u64>, shapes: Vec<minecraft.models.Shape>, grass: minecraft.png.Image, assets: str }
+
+struct Found { layers: Vec<Layer>, places: bool }
+
+pub fn Faces.new() -> Faces { Faces { groups: [[], [], [], []] } }
+
+fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.raw()?)? }
+
+fn numbers(c: std.json.Cursor) -> Vec<f32> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<f32> = []
+    let list = c
+    while list.next_elem()? is .Some(v) { out.push(number(v)?) }
+    out
+}
+
+fn turned(m: minecraft.matrix4.Matrix4, v: Vec<f32>) -> minecraft.matrix4.Matrix4 { m.times(minecraft.matrix4.Quaternion { x: v[0], y: v[1], z: v[2], w: v[3] }.matrix()) }
+
+fn transformation(c: std.json.Cursor) -> minecraft.matrix4.Matrix4 fails { std.json.Bad, std.Malformed } {
+    let out = minecraft.matrix4.IDENTITY
+    if c.kind()? == std.json.Kind.Array {
+        let v = numbers(c)?
+        for r in 0..4u64 { for k in 0..4u64 { out.m[k * 4 + r] = v[r * 4 + k] } }
+        return out
+    }
+    let at = numbers(c.field("translation")?)?
+    let by = numbers(c.field("scale")?)?
+    out = out.moved(at[0], at[1], at[2])
+    out = turned(out, numbers(c.field("left_rotation")?)?).scaled(by[0], by[1], by[2])
+    turned(out, numbers(c.field("right_rotation")?)?)
+}
+
+fn Reader.tint(r: Reader, c: std.json.Cursor) -> u32 fails { std.json.Bad, std.Malformed } {
+    match minecraft.atlas.plain(c.field("type")?.as_str()?) {
+        "constant" => c.field("value")?.as_i64()?.to_u32() | 0xFF00_0000,
+        "grass" => {
+            let heat = std.num.clamp(number(c.field("temperature")?)?, 0.0, 1.0).to_f64()
+            let rain = std.num.clamp(number(c.field("downfall")?)?, 0.0, 1.0).to_f64() * heat
+            r.grass.at(((1.0 - heat) * 255.0).to_u64(), ((1.0 - rain) * 255.0).to_u64()) | 0xFF00_0000
+        },
+        _ => c.field("default")?.as_i64()?.to_u32() | 0xFF00_0000,
+    }
+}
+
+fn Reader.shape(mut r: Reader, name: str, atlas: minecraft.atlas.Atlas) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if r.known.lookup_str(name) is .Some(i) { return i }
+    r.shapes.push(r.baker.shape(name, atlas)?)
+    r.known.insert(name.clone(), r.shapes.len() - 1)
+    r.shapes.len() - 1
+}
+
+fn says(c: std.json.Cursor, wanted: str) -> bool fails { std.json.Bad } {
+    if c.kind()? != std.json.Kind.Array { return c.as_str()? == wanted }
+    let list = c
+    while list.next_elem()? is .Some(v) { if v.as_str()? == wanted { return true } }
+    false
+}
+
+fn Reader.follow(mut r: Reader, mut out: Found, c: std.json.Cursor, atlas: minecraft.atlas.Atlas, at: minecraft.matrix4.Matrix4, moved: bool, context: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed }
+{
+    let place = at
+    let shifted = moved
+    if c.get_field("transformation")? is .Some(t) {
+        place = at.times(transformation(t)?)
+        shifted = true
+    }
+    let kind = minecraft.atlas.plain(c.field("type")?.as_str()?)
+    match kind {
+        "model" => {
+            let layer = Layer { shape: r.shape(minecraft.atlas.plain(c.field("model")?.as_str()?), atlas)?, place: place, moved: shifted, tints: [], special: "" }
+            if c.get_field("tints")? is .Some(list) { while list.next_elem()? is .Some(t) { layer.tints.push(r.tint(t)?) } }
+            out.layers.push(move layer)
+        },
+        "special" => out.layers.push(Layer {
+            shape: r.shape(minecraft.atlas.plain(c.field("base")?.as_str()?), atlas)?, place: place, moved: shifted, tints: []
+            special: minecraft.atlas.plain(c.field("model")?.field("type")?.as_str()?)
+        }),
+        "composite" => {
+            let list = c.field("models")?
+            while list.next_elem()? is .Some(part) { r.follow(mut out, part, atlas, place, shifted, context)? }
+        },
+        "condition" => r.follow(mut out, c.field("on_false")?, atlas, place, shifted, context)?,
+        "select" => {
+            if minecraft.atlas.plain(c.field("property")?.as_str()?) == "display_context" {
+                out.places = true
+                let cases = c.field("cases")?
+                while cases.next_elem()? is .Some(case) {
+                    if says(case.field("when")?, context)? { return r.follow(mut out, case.field("model")?, atlas, place, shifted, context)? }
+                }
+            }
+            if c.get_field("fallback")? is .Some(other) { r.follow(mut out, other, atlas, place, shifted, context)? }
+        },
+        "range_dispatch" => {
+            let entries = c.field("entries")?
+            while entries.next_elem()? is .Some(e) {
+                if number(e.field("threshold")?)? == 0.0 { return r.follow(mut out, e.field("model")?, atlas, place, shifted, context)? }
+            }
+            if c.get_field("fallback")? is .Some(other) { r.follow(mut out, other, atlas, place, shifted, context)? }
+        },
+        _ => {},
+    }
+}
+
+pub fn Items.load(assets: str, atlas: minecraft.atlas.Atlas, move own: minecraft.atlas.Atlas) -> (Items, minecraft.atlas.Atlas)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed }
+{
+    let r = Reader {
+        baker: minecraft.models.Baker.new(assets, move own), known: Map.new(), shapes: [], assets: assets.clone()
+        grass: minecraft.png.read("$assets/minecraft/textures/colormap/grass.png")?
+    }
+    let out = Items { shapes: [], items: [], names: Map.new() }
+    for entry in std.sys.Fs.list("$assets/minecraft/items")? {
+        if !entry.name.ends_with(".json") { continue }
+        let bytes = std.sys.Fs.read("$assets/minecraft/items/${entry.name}")?
+        let model = std.json.Cursor.new(bytes).field("model")?
+        let item = Item { name: entry.name[0..entry.name.len() - 5].clone(), layers: [] }
+        for context in minecraft.models.CONTEXTS {
+            let found = Found { layers: [], places: false }
+            r.follow(mut found, model, atlas, minecraft.matrix4.IDENTITY, false, context)?
+            let varies = found.places
+            item.layers.push(std.mem.take(mut found.layers))
+            if !varies { break }
+        }
+        out.names.insert(item.name.clone(), out.items.len())
+        out.items.push(move item)
+    }
+    let Reader { baker, shapes, .. } = move r
+    out.shapes = move shapes
+    (move out, baker.release())
+}
+
+pub fn Items.layers(items: Items, name: str, context: u64) -> [Layer] {
+    let item: view Item = items.items[items.names.lookup_str(name) ?? 0]
+    item.layers[if item.layers.len() == 1 { 0 } else { context }][..]
+}
+
+pub fn Items.is_flat(items: Items, name: str) -> bool {
+    let layers = items.layers(name, 6)
+    layers.is_empty() || items.shapes[layers[0].shape].flat
+}
+
+pub fn Items.stand(items: Items, l: Layer, context: u64, at: minecraft.poses.Pose) -> minecraft.poses.Pose {
+    let pose = at
+    if items.shapes[l.shape].displays[context] is .Some(t) {
+        let side: f32 = if context == 1 || context == 3 { -1.0 } else { 1.0 }
+        pose = pose.moved(t.translation[0] * side, t.translation[1], t.translation[2])
+        pose = pose.turned(minecraft.poses.angles_xyz(t.rotation[0] * TURN, t.rotation[1] * side * TURN, t.rotation[2] * side * TURN))
+        pose = pose.scaled(t.scale[0], t.scale[1], t.scale[2])
+    }
+    pose = pose.moved(-0.5, -0.5, -0.5)
+    if l.moved { pose.placed(l.place) } else { pose }
+}
+
+pub fn group_of(q: minecraft.models.Quad) -> u64 {
+    (if q.sprite & minecraft.models.FROM_ITEMS != 0 { 1 } else { 0 }) + if q.layer == minecraft.models.TRANSLUCENT { 2 } else { 0 }
+}
+
+pub fn face(mut out: Faces, q: minecraft.models.Quad, pose: minecraft.poses.Pose, color: u32, light: u32) {
+    let normal = minecraft.parts.packed(pose.facing(q.side.to_u64()))
+    let group = group_of(q)
+    let own = std.num.max(light >> 4 & 15, q.light.to_u32()) << 4 | std.num.max(light >> 20 & 15, q.light.to_u32()) << 20
+    for i in 0..4u64 {
+        for v in pose.point(q.pos[i].x, q.pos[i].y, q.pos[i].z) { out.groups[group].push(v.to_bits()) }
+        out.groups[group].push(normal)
+        out.groups[group].push(q.u[i].to_bits())
+        out.groups[group].push(q.v[i].to_bits())
+        out.groups[group].push(own)
+        out.groups[group].push(color)
+    }
+}
+
+pub fn Items.draw_layer(items: Items, mut out: Faces, l: Layer, context: u64, at: minecraft.poses.Pose, light: u32) {
+    let pose = items.stand(l, context, at)
+    for q in items.shapes[l.shape].quads { face(mut out, q, pose, if q.tint >= 0 && q.tint.to_u64() < l.tints.len() { l.tints[q.tint.to_u64()] } else { 0xFFFF_FFFF }, light) }
+}
+
+pub fn Items.draw(items: Items, mut out: Faces, name: str, context: u64, at: minecraft.poses.Pose, light: u32) {
+    for l in items.layers(name, context) { if l.special == "" { items.draw_layer(mut out, l, context, at, light) } }
+}

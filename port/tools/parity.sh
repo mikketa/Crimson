@@ -84,6 +84,8 @@ corners() { whole corners 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether; }
 
 mobs() { MC_JAVA="$MC_JAVA" ./tools/mobs.sh "$out" "$cp" "$MC_JAR"; }
 
+items() { MC_JAVA="$MC_JAVA" ./tools/items.sh "$out" "$cp" "$MC_JAR"; }
+
 play() { compare play play; }
 
 saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
@@ -132,7 +134,7 @@ light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
 
 mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
 
-lanes=(numbers ground structures corners play saves features view decorated world settled far_normal far_amplified far_large light mesh mobs)
+lanes=(numbers ground structures corners play saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &

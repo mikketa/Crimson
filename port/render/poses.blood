@@ -101,6 +101,24 @@ pub fn Pose.times(p: Pose, m: minecraft.matrix4.Matrix4) -> Pose {
     out
 }
 
+fn unit(m: [f32; 16], column: u64) -> bool {
+    let size = m[column] * m[column] + m[column + 1] * m[column + 1] + m[column + 2] * m[column + 2]
+    (size - 1.0).abs() < 0.0001
+}
+
+pub fn Pose.placed(p: Pose, by: minecraft.matrix4.Matrix4) -> Pose {
+    let r = by.m
+    if r[0] == 1.0 && r[5] == 1.0 && r[10] == 1.0 && r[1] == 0.0 && r[2] == 0.0 && r[4] == 0.0 && r[6] == 0.0 && r[8] == 0.0 && r[9] == 0.0 {
+        return Pose { place: p.place.times(by), ..p }
+    }
+    if !(unit(r, 0) && unit(r, 4) && unit(r, 8)) { return p.times(by) }
+    let out = Pose { place: p.place.times(by), ..p }
+    for column in 0..3u64 {
+        for row in 0..3u64 { out.normal[column * 3 + row] = p.normal[row] * r[column * 4] + p.normal[3 + row] * r[column * 4 + 1] + p.normal[6 + row] * r[column * 4 + 2] }
+    }
+    out
+}
+
 pub fn Pose.point(p: Pose, x: f32, y: f32, z: f32) -> [f32; 3] {
     let m = p.place.m
     [m[0] * x + (m[4] * y + (m[8] * z + m[12])), m[1] * x + (m[5] * y + (m[9] * z + m[13])), m[2] * x + (m[6] * y + (m[10] * z + m[14]))]

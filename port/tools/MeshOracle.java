@@ -61,6 +61,7 @@ import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.SectionCopy;
 import net.minecraft.client.renderer.chunk.VisibilitySet;
 import net.minecraft.client.renderer.texture.SpriteContents;
+import net.minecraft.client.renderer.item.ClientItem;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -299,20 +300,24 @@ public class MeshOracle {
         }
     }
 
-    static SpriteLoader.Preparations stitch(ResourceManager resources, Identifier atlas, Identifier texture) {
-        SpriteLoader.Preparations made = new SpriteLoader(texture, 16384).loadAndStitch(resources, atlas, LEVELS, HERE, Set.of()).join();
+    static SpriteLoader.Preparations stitch(ResourceManager resources, Identifier atlas, Identifier texture) { return stitch(resources, atlas, texture, LEVELS); }
+
+    static SpriteLoader.Preparations stitch(ResourceManager resources, Identifier atlas, Identifier texture, int levels) {
+        SpriteLoader.Preparations made = new SpriteLoader(texture, 16384).loadAndStitch(resources, atlas, levels, HERE, Set.of()).join();
         made.readyForUpload().join();
         return made;
     }
 
+    static ModelBakery.BakingResult bake(ResourceManager resources, MaterialBaker materials) throws Exception { return bake(resources, materials, EntityModelSet.EMPTY, Map.of()); }
+
     @SuppressWarnings("unchecked")
-    static ModelBakery.BakingResult bake(ResourceManager resources, MaterialBaker materials) throws Exception {
+    static ModelBakery.BakingResult bake(ResourceManager resources, MaterialBaker materials, EntityModelSet shapes, Map<Identifier, ClientItem> items) throws Exception {
         Map<Identifier, UnbakedModel> loaded = ((CompletableFuture<Map<Identifier, UnbakedModel>>) call(ModelManager.class, "loadBlockModels", resources, HERE)).join();
         BlockStateModelLoader.LoadedModels states = BlockStateModelLoader.loadBlockStates(resources, HERE).join();
-        Object resolved = call(ModelManager.class, "discoverModelDependencies", loaded, states, new ClientItemInfoLoader.LoadedClientInfos(Map.of()));
+        Object resolved = call(ModelManager.class, "discoverModelDependencies", loaded, states, new ClientItemInfoLoader.LoadedClientInfos(items));
         Map<Identifier, ResolvedModel> models = (Map<Identifier, ResolvedModel>) field(resolved.getClass(), "models").get(resolved);
         ResolvedModel missing = (ResolvedModel) field(resolved.getClass(), "missing").get(resolved);
-        return new ModelBakery(EntityModelSet.EMPTY, null, null, states.models(), Map.of(), models, missing).bakeModels(materials, HERE).join();
+        return new ModelBakery(shapes, null, null, states.models(), items, models, missing).bakeModels(materials, HERE).join();
     }
 
     static final String[] SHAPED = {

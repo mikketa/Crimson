@@ -1,0 +1,75 @@
+// Every item at rest and the atlas of their pictures, in the same order as tools/ItemsOracle.java.
+// The faces of extruded pictures have no order in the game: from 24 faces on, only their set is compared. --talk prints every vertex.
+namespace minecraft.items_parity
+
+fn stand(i: u64) -> minecraft.poses.Pose {
+    let out = minecraft.poses.START.moved((i % 5).to_f32() - 2.0, (i % 7).to_f32() * 0.25, (i % 3).to_f32() * 0.5)
+    out = out.degrees(1, (i % 11).to_f32() * 33.0)
+    if i % 2 == 0 { out = out.degrees(0, (i % 13).to_f32() * 27.0) }
+    match i % 3 {
+        0 => out.scaled(0.5, 0.5, 0.5),
+        1 => out.scaled(16.0, -16.0, 16.0),
+        _ => out.scaled(1.0, 0.5, 2.0),
+    }
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let talk = args.len() > 1
+    let atlas = minecraft.atlas.Atlas.new(args[0], 4)?
+    let own = minecraft.atlas.Atlas.new(args[0], 0, "items")?
+    let b = std.bytes.Bytes.new()
+    minecraft.mesh_parity.dump_atlas(mut b, own)
+    let (items, _) = minecraft.items.Items.load(args[0], atlas, move own)?
+    let names: Vec<str> = []
+    for item in items.items { names.push(item.name.clone()) }
+    names.sort()
+    let n: u64 = 0
+    for name in names {
+        if name == "air" { continue }
+        for c in 0..10u64 {
+            if c != 4 && c < 6 && c != n % 10 { continue }
+            n += 1
+            let light = ((n & 15) << 4 | (n * 7 & 15) << 20).to_u32()
+            let sums: [u64; 4] = [0; 4]
+            let counts: [u64; 4] = [0; 4]
+            let ordered: u64 = 0
+            let told = ""
+            let layers = items.layers(name, c)
+            for l in layers {
+                let at = items.stand(l, c, stand(n))
+                if l.special != "" {
+                    for p in 0..4u64 { for f in at.point(if p == 1 { 1.0 } else { 0.0 }, if p == 2 { 1.0 } else { 0.0 }, if p == 3 { 1.0 } else { 0.0 }) { ordered = minecraft.parity.mix(ordered, f.to_bits().to_u64()) } }
+                    continue
+                }
+                let faces = minecraft.items.Faces.new()
+                items.draw_layer(mut faces, l, c, stand(n), light)
+                let whole: [u64; 2] = [(faces.groups[0].len() + faces.groups[1].len()) / 32, (faces.groups[2].len() + faces.groups[3].len()) / 32]
+                for high in 0..2u64 {
+                    let at_group: [u64; 2] = [0; 2]
+                    for q in items.shapes[l.shape].quads {
+                        let g = minecraft.items.group_of(q)
+                        if g / 2 != high { continue }
+                        let h: u64 = 0
+                        for i in 0..32u64 { h = minecraft.parity.mix(h, faces.groups[g][at_group[g % 2] + i].to_u64()) }
+                        if talk {
+                            for v in 0..4u64 {
+                                let f: view Vec<u32> = faces.groups[g]
+                                let o = at_group[g % 2] + v * 8
+                                for i in 0..8u64 { told = if i == 3 || i > 5 { "$told  #${f[o + i]}" } else { "$told  ${f32.from_bits(f[o + i])}" } }
+                                told = "$told\n"
+                            }
+                        }
+                        at_group[g % 2] += 32
+                        sums[g] = std.u64.wrapping_add(sums[g], h)
+                        counts[g] += 1
+                        if whole[high] < 24 { ordered = minecraft.parity.mix(ordered, h) }
+                    }
+                }
+            }
+            b.push_str("$name ${minecraft.models.CONTEXTS[c]} ${layers.len()} ${if !layers.is_empty() && items.shapes[layers[0].shape].flat { "flat" } else { "block" }}")
+            for i in 0..4u64 { b.push_str(" ${counts[i]} ${sums[i]}") }
+            b.push_str(" $ordered\n$told")
+        }
+    }
+    std.sys.Stdio.write_out(b)?
+}

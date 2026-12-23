@@ -45,7 +45,7 @@ fn dump_animations(mut b: std.bytes.Bytes) fails { std.json.Bad, std.Malformed }
     }
 }
 
-fn dump_atlas(mut b: std.bytes.Bytes, a: minecraft.atlas.Atlas) {
+pub fn dump_atlas(mut b: std.bytes.Bytes, a: minecraft.atlas.Atlas) {
     minecraft.parity.line(mut b, "atlas", a.width << 40 | a.height << 16 | a.mip_level << 8 | a.padding)
     let order: Vec<u64> = []
     for i in 0..a.sprites.len() { order.push(i) }

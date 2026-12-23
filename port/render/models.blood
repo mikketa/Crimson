@@ -10,6 +10,11 @@ pub const TRANSLUCENT: u8 = 2
 pub const NO_SIDE: u8 = 6
 const SIDES: [str; 6] = ["down", "up", "north", "south", "west", "east"]
 const MISSING_MODEL: str = "builtin/missing"
+const GENERATED_MODEL: str = "builtin/generated"
+pub const FROM_ITEMS: u32 = 0x8000_0000
+pub const CONTEXTS: [str; 10] = [
+    "none", "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed", "on_shelf",
+]
 
 @derive(Copy)
 pub struct Quad {
@@ -52,14 +57,22 @@ struct Element {
 
 struct Slot { name: str, target: str, reference: bool, translucent: bool }
 
-struct Source { parent: str, slots: Vec<Slot>, smooth: Option<bool>, elements: Option<Vec<Element>> }
+@derive(Copy)
+pub struct Transform { rotation: [f32; 3], translation: [f32; 3], scale: [f32; 3] }
+
+@derive(Copy)
+struct Display { context: u64, transform: Transform }
+
+pub struct Shape { quads: Vec<Quad>, displays: Vec<Option<Transform>>, flat: bool }
+
+struct Source { parent: str, slots: Vec<Slot>, smooth: Option<bool>, elements: Option<Vec<Element>>, generated: bool = false, flat: Option<bool> = .None, displays: Vec<Display> = [] }
 
 @derive(Copy)
 struct Material { sprite: u32, translucent: bool }
 
 struct Selector { masks: Vec<u64> }
 
-struct Baker { assets: str, sources: Vec<Source>, names: Map<str, u64>, parts: Map<str, u32>, made: Vec<Part> }
+pub struct Baker { assets: str, items: minecraft.atlas.Atlas, sources: Vec<Source>, names: Map<str, u64>, parts: Map<str, u32>, made: Vec<Part> }
 
 fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.raw()?)? }
 
@@ -145,6 +158,19 @@ fn read_element(c: std.json.Cursor) -> Element fails { std.json.Bad, std.Malform
     e
 }
 
+fn triple(c: std.json.Cursor, key: str, usual: f32) -> [f32; 3] fails { std.json.Bad, std.Malformed, Bad } {
+    let .Some(list) = c.get_field(key)? else { return [usual; 3] }
+    let v = numbers(list, 3)?
+    [v[0], v[1], v[2]]
+}
+
+fn read_transform(c: std.json.Cursor) -> Transform fails { std.json.Bad, std.Malformed, Bad } {
+    let t = Transform { rotation: triple(c, "rotation", 0.0)?, translation: triple(c, "translation", 0.0)?, scale: triple(c, "scale", 1.0)? }
+    for v in mut t.translation { v = minecraft.mth.clamp(v * 0.0625, -5.0, 5.0) }
+    for v in mut t.scale { v = minecraft.mth.clamp(v, -4.0, 4.0) }
+    t
+}
+
 fn parse(bytes: [u8]) -> Source fails { std.json.Bad, std.Malformed, Bad } {
     let c = std.json.Cursor.new(bytes)
     let s = Source { parent: minecraft.atlas.plain(c.str_or("parent", "")?), slots: [], smooth: c.opt_bool("ambientocclusion")?, elements: .None }
@@ -163,6 +189,14 @@ fn parse(bytes: [u8]) -> Source fails { std.json.Bad, std.Malformed, Bad } {
                     translucent: false
                 })
             }
+        }
+    }
+    if c.get_field("gui_light")? is .Some(light) { s.flat = .Some(light.as_str()? == "front") }
+    if c.get_field("display")? is .Some(display) {
+        for i in 1..CONTEXTS.len() {
+            let own = display.get_field(CONTEXTS[i])?
+            if own.is_none() && (i == 1 || i == 3) { own = display.get_field(CONTEXTS[i + 1])? }
+            if own is .Some(t) { s.displays.push(Display { context: i, transform: read_transform(t)? }) }
         }
     }
     if c.get_field("elements")? is .Some(list) {
@@ -190,7 +224,9 @@ fn Baker.source(mut b: Baker, name: str) -> u64 needs { std.sys.Fs } fails { std
     if b.names.lookup_str(name) is .Some(i) { return i }
     let path = "${b.assets}/minecraft/models/$name.json"
     let source = missing_source()
-    if name != MISSING_MODEL && std.sys.Fs.exists(path)? {
+    if name == GENERATED_MODEL {
+        source = Source { parent: "", slots: [], smooth: .None, elements: .None, generated: true, flat: .Some(true) }
+    } else if name != MISSING_MODEL && std.sys.Fs.exists(path)? {
         let bytes = std.sys.Fs.read(path)?
         source = parse(bytes) catch { Bad { .. } | std.json.Bad { .. } | std.Malformed { .. } => missing_source() }
     }
@@ -221,7 +257,9 @@ fn Baker.materials(b: Baker, chain: Vec<u64>, atlas: minecraft.atlas.Atlas) -> M
                 pending.insert(s.name.clone(), s.target.clone())
             } else {
                 let _ = pending.remove(s.name)
-                direct.insert(s.name.clone(), Material { sprite: (atlas.find(s.target) ?? 0).to_u32(), translucent: s.translucent })
+                let sprite = (atlas.find(s.target) ?? 0).to_u32()
+                if s.target != minecraft.atlas.MISSING && b.items.find(s.target) is .Some(i) { sprite = FROM_ITEMS | i.to_u32() }
+                direct.insert(s.name.clone(), Material { sprite: sprite, translucent: s.translucent })
             }
         }
     }
@@ -351,6 +389,82 @@ fn bake_face(e: Element, f: Face, material: Material, sprite: minecraft.atlas.Sp
     q
 }
 
+fn is_clear(s: minecraft.atlas.Sprite, frame: u64, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || x >= s.width.to_i32() || y >= s.height.to_i32() { return true }
+    s.levels[0].at(frame % s.row * s.width + x.to_u64(), frame / s.row * s.height + y.to_u64()) >> 24 == 0
+}
+
+fn extruded(side: u64, uv: [f32; 4], from: minecraft.matrix.Vector, to: minecraft.matrix.Vector, layer: i32, material: Material, sprite: minecraft.atlas.Sprite) -> Quad fails { Bad } {
+    let zero = minecraft.matrix.vector(0.0, 0.0, 0.0)
+    let e = Element { from: from, to: to, faces: [], turned: false, origin: zero, rotation: minecraft.matrix.IDENTITY, shade: NO_SIDE, light: 0 }
+    let f = Face { side: side, hidden_by: NO_SIDE, tint: layer, texture: "", uv: .Some(uv), turns: 0 }
+    let q = bake_face(e, f, Material { translucent: true, ..material }, sprite, minecraft.matrix.IDENTITY, false)?
+    let whole = sprite.transparency
+    q.layer = if material.translucent || whole.translucent { TRANSLUCENT } else if whole.transparent { CUTOUT } else { SOLID }
+    q
+}
+
+fn extrude(mut out: Vec<Quad>, layer: i32, material: Material, s: minecraft.atlas.Sprite) fails { Bad } {
+    let low = minecraft.matrix.vector(0.0, 0.0, 7.5)
+    let high = minecraft.matrix.vector(16.0, 16.0, 8.5)
+    out.push(extruded(3, [0.0, 0.0, 16.0, 16.0], low, high, layer, material, s)?)
+    out.push(extruded(2, [16.0, 0.0, 0.0, 16.0], low, high, layer, material, s)?)
+    let wide = 16.0 / s.width.to_f32()
+    let tall = 16.0 / s.height.to_f32()
+    for row in 0..s.height.to_i32() {
+        for column in 0..s.width.to_i32() {
+            for side in [1u64, 0, 5, 4] {
+                let (dx, dy): (i32, i32) = match side {
+                    1 => (0, -1),
+                    0 => (0, 1),
+                    5 => (-1, 0),
+                    _ => (1, 0),
+                }
+                if !(s.frames.any { frame => !is_clear(s, frame, column, row) && is_clear(s, frame, column + dx, row + dy) }) { continue }
+                let x = column.to_f32()
+                let y = row.to_f32()
+                let level = side < 2
+                let v0 = if level { y + 0.1 } else { y + 1.0 - 0.1 }
+                let v1 = if level { y + 1.0 - 0.1 } else { y + 0.1 }
+                let left = (if side == 4 { x + 1.0 } else { x }) * wide
+                let right = (if side == 5 { x } else { x + 1.0 }) * wide
+                let top = 16.0 - (if side == 0 { y + 1.0 } else { y }) * tall
+                let bottom = 16.0 - (if side == 1 { y } else { y + 1.0 }) * tall
+                let uv = [(x + 0.1) * wide, v0 * tall, (x + 1.0 - 0.1) * wide, v1 * tall]
+                out.push(extruded(side, uv, minecraft.matrix.vector(left, top, 7.5), minecraft.matrix.vector(right, bottom, 8.5), layer, material, s)?)
+            }
+        }
+    }
+}
+
+pub fn Baker.new(assets: str, move items: minecraft.atlas.Atlas) -> Baker {
+    Baker { assets: assets.clone(), items: move items, sources: [], names: Map.new(), parts: Map.new(), made: [] }
+}
+
+pub fn Baker.release(move b: Baker) -> minecraft.atlas.Atlas {
+    let Baker { items, .. } = move b
+    items
+}
+
+pub fn Baker.shape(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas) -> Shape needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chain = b.chain(name)?
+    let part = b.bake(name, atlas, minecraft.matrix.IDENTITY, false) catch {
+        Bad { .. } => Part { quads: [], starts: [0; 8], smooth: true },
+        _ => ?,
+    }
+    let out = Shape { quads: [], displays: [], flat: false }
+    for side in [6u64, 2, 3, 5, 4, 1, 0] { for i in part.starts[side]..part.starts[side + 1] { out.quads.push(part.quads[i]) } }
+    let lit: Option<bool> = .None
+    for _ in CONTEXTS { out.displays.push(.None) }
+    for i in chain {
+        let s: view Source = b.sources[i]
+        if lit.is_none() { lit = s.flat }
+        for d in s.displays { if out.displays[d.context].is_none() { out.displays[d.context] = .Some(d.transform) } }
+    }
+    out.flat = lit ?? false
+    out
+}
+
 fn Baker.bake(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas, model: minecraft.matrix.Matrix, lock: bool) -> Part
     needs { std.sys.Fs } fails { std.sys.IoError, Bad }
 {
@@ -363,10 +477,16 @@ fn Baker.bake(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas, model: mine
     for i in 0..chain.len() {
         let s: view Source = b.sources[chain[i]]
         if smooth.is_none() { smooth = s.smooth }
-        if holder == std.u64.MAX && s.elements.is_some() { holder = i }
+        if holder == std.u64.MAX && (s.elements.is_some() || s.generated) { holder = i }
     }
     if holder != std.u64.MAX {
         let source: view Source = b.sources[chain[holder]]
+        if source.generated {
+            for i in 0..5i32 {
+                let .Some(m) = materials.lookup_str("layer$i") else { break }
+                extrude(mut sorted[6], i, m, b.sprite(atlas, m.sprite))?
+            }
+        }
         if source.elements is .Some(elements) {
             for e in elements {
                 let flat = [e.from.x == e.to.x, e.from.y == e.to.y, e.from.z == e.to.z]
@@ -376,7 +496,7 @@ fn Baker.bake(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas, model: mine
                     let key: view str = if f.texture.starts_with("#") { f.texture[1..f.texture.len()] } else { f.texture[0..f.texture.len()] }
                     let material = Material { sprite: 0, translucent: false }
                     if materials.get_view_str(key) is .Some(m) { material = Material { sprite: m.sprite, translucent: m.translucent } }
-                    let quad = bake_face(e, f, material, atlas.sprites[material.sprite.to_u64()], model, lock)?
+                    let quad = bake_face(e, f, material, b.sprite(atlas, material.sprite), model, lock)?
                     let hidden = f.hidden_by.to_u64()
                     if hidden < 6 { hidden = minecraft.matrix.nearest(model.transform(minecraft.matrix.UNITS[hidden])) }
                     sorted[hidden].push(quad)
@@ -390,6 +510,10 @@ fn Baker.bake(mut b: Baker, name: str, atlas: minecraft.atlas.Atlas, model: mine
         part.starts[i + 1] = part.quads.len()
     }
     part
+}
+
+fn Baker.sprite(b: Baker, atlas: minecraft.atlas.Atlas, sprite: u32) -> view minecraft.atlas.Sprite {
+    if sprite & FROM_ITEMS != 0 { b.items.sprites[(sprite & ~FROM_ITEMS).to_u64()] } else { atlas.sprites[sprite.to_u64()] }
 }
 
 fn Baker.choice(mut b: Baker, c: std.json.Cursor, atlas: minecraft.atlas.Atlas) -> Choice
@@ -541,7 +665,7 @@ fn Models.define(mut m: Models, mut b: Baker, properties: Vec<minecraft.block_fa
 pub fn Models.new(assets: str, states: minecraft.block.States, atlas: minecraft.atlas.Atlas) -> Models
     needs { std.sys.Fs } fails { std.sys.IoError }
 {
-    let b = Baker { assets: assets.clone(), sources: [], names: Map.new(), parts: Map.new(), made: [] }
+    let b = Baker.new(assets, minecraft.atlas.Atlas.empty())
     let m = Models { parts: [], models: [], by_state: [], unreadable: [] }
     for _ in 0..states.len() { m.by_state.push(0) }
     let fallback = b.bake(MISSING_MODEL, atlas, minecraft.matrix.IDENTITY, false) catch {
