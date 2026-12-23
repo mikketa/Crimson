@@ -94,6 +94,8 @@ menus() {
 }
 alive() { compare alive alive; }
 
+bodies() { compare bodies bodies; }
+
 saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
 
 features() { compare features features more_features spawn; }
@@ -140,7 +142,7 @@ light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
 
 mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
 
-lanes=(numbers ground structures corners play alive menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
+lanes=(numbers ground structures corners play alive bodies menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &

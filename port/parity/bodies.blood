@@ -264,6 +264,64 @@ fn Stage.reap(mut t: Stage) {
     t.g.world.bodies.near = .None
 }
 
+fn hash_tag(t: minecraft.nbt.Tag) -> u64 {
+    let hash = t.id().to_u64()
+    match t {
+        .Byte(v) => mix(hash, signed(v.to_i32())),
+        .Short(v) => mix(hash, signed(v.to_i32())),
+        .Int(v) => mix(hash, signed(v)),
+        .Float(v) => mix(hash, v.to_bits().to_u64()),
+        .Double(v) => mix(hash, v.to_bits()),
+        .String(v) => mix(hash, text(v)),
+        .List(items) => {
+            for item in items { hash = mix(hash, hash_tag(item)) }
+            hash
+        },
+        .Compound(c) => {
+            let names: Vec<str> = []
+            for entry in c.entries { names.push(entry.name.clone()) }
+            names.sort()
+            for name in names { if c.find(name) is .Some(value) { hash = mix(mix(hash, text(name)), hash_tag(value)) } }
+            hash
+        },
+        _ => hash,
+    }
+}
+
+fn Stage.store(mut t: Stage) {
+    for n in 0..200i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        t.floor(center, 4, minecraft.block.STONE)
+        for _ in 0..40u64 {
+            let at = t.near(center)
+            let state = t.one_of(BRUSHED)
+            t.quietly(at, state)
+        }
+        t.g.world.settle()
+        for _ in 0..16u64 { t.hurl(center, 3) }
+        for _ in 0..t.roll(30) + 1 { t.pass() }
+        let saved: Vec<(i32, minecraft.nbt.Compound)> = []
+        for i in 0..t.g.world.bodies.all.len() {
+            if !t.g.world.bodies.all[i].gone { saved.push((t.g.world.bodies.all[i].id, t.g.world.body_tag(t.g.world.bodies.all[i]))) }
+        }
+        saved.sort_by({ a, b => a.0.cmp(b.0) })
+        let out: u64 = 0
+        for (_, tag) in saved { out = mix(out, hash_tag(.Compound(tag.clone()))) }
+        t.say("bodies_saved", out)
+        t.g.world.clear_bodies()
+        t.g.world.bodies.last_id = n * 1000 + 700
+        for (_, tag) in saved { if t.g.world.read_body(tag) is .Some(e) { t.g.world.spawn(e.clone()) } }
+        t.bodies()
+        for i in 0..20u64 {
+            t.pass()
+            if i % 5 == 4 { t.watch(center, 5) }
+        }
+        t.lacks()
+    }
+}
+
 fn Stage.knocks(mut t: Stage) {
     for _ in 0..600u64 {
         let center = t.somewhere()
@@ -301,6 +359,7 @@ pub fn dump_bodies(mut b: std.bytes.Bytes, root: str)
     t.tumble()
     t.boom()
     t.reap()
+    t.store()
     t.knocks()
     b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
 }

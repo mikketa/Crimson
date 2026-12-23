@@ -1,0 +1,141 @@
+// Entities that aren't alive as Entity.save writes them, and what they are once read back. Port of the save parts of Entity, ItemEntity,
+// FallingBlockEntity, ExperienceOrb and PrimedTnt. The UUID and who threw or lit it are left out, since nothing here knows them.
+// A negative zero is written as zero. A falling block forgets where it started, and every motion above 10 blocks per tick stops, as in the game.
+namespace minecraft.living
+
+fn number_in(c: minecraft.nbt.Compound, name: str, other: i32) -> i32 { if c.whole(name) is .Some(v) { v.to_i32() } else { other } }
+
+fn real_in(c: minecraft.nbt.Compound, name: str, other: f64) -> f64 {
+    let .Some(tag) = c.find(name) else { return other }
+    match tag {
+        .Double(v) => v,
+        .Float(v) => v.to_f64(),
+        _ => other,
+    }
+}
+
+fn reals_in(c: minecraft.nbt.Compound, name: str) -> Vec<f64> {
+    let found: Vec<f64> = []
+    let .Some(tag) = c.find(name) else { return found }
+    if tag is .List(items) {
+        for item in items {
+            match item {
+                .Double(v) => found.push(v),
+                .Float(v) => found.push(v.to_f64()),
+                _ => (),
+            }
+        }
+    }
+    found
+}
+
+fn vector_in(c: minecraft.nbt.Compound, name: str) -> minecraft.phys.Vec3 {
+    let all = reals_in(c, name)
+    if all.len() == 3 { minecraft.phys.Vec3 { x: all[0], y: all[1], z: all[2] } } else { minecraft.phys.ZERO }
+}
+
+pub fn World.stack_tag(w: World, stack: minecraft.items.Stack) -> minecraft.nbt.Compound {
+    let c = minecraft.mob_save.single("id", minecraft.nbt.Tag.text("minecraft:${w.items.name(stack.item)}"))
+    c.put("count", .Int(stack.count))
+    if stack.damage > 0 { c.put("components", .Compound(minecraft.mob_save.single("minecraft:damage", .Int(stack.damage)))) }
+    c
+}
+
+pub fn World.read_stack(mut w: World, c: minecraft.nbt.Compound) -> minecraft.items.Stack {
+    let .Some(name) = c.string("id") else { return minecraft.items.NONE }
+    let damage = if c.inside("components") is .Some(parts) { number_in(parts, "minecraft:damage", 0) } else { 0 }
+    minecraft.items.Stack { item: w.items.intern(name), count: number_in(c, "count", 1), damage: damage }
+}
+
+pub fn World.body_tag(w: World, e: Entity) -> minecraft.nbt.Compound {
+    let name = match e.kind {
+        .Item(_) => "item",
+        .Heavy(_) => "falling_block",
+        .Orb(_) => "experience_orb",
+        .Charge(_) => "tnt",
+    }
+    let c = minecraft.mob_save.single("id", minecraft.nbt.Tag.text("minecraft:$name"))
+    c.put("Pos", minecraft.mob_save.doubles(e.at.x + 0.0, e.at.y + 0.0, e.at.z + 0.0))
+    c.put("Motion", minecraft.mob_save.doubles(e.velocity.x + 0.0, e.velocity.y + 0.0, e.velocity.z + 0.0))
+    c.put("Rotation", .List([.Float(e.yaw + 0.0), .Float(e.pitch + 0.0)]))
+    c.put("fall_distance", .Double(e.fall_distance + 0.0))
+    c.put("Fire", .Short(e.fire.to_i16()))
+    c.put("Air", .Short(300))
+    c.put("OnGround", minecraft.nbt.Tag.bool(e.on_ground))
+    c.put("Invulnerable", minecraft.nbt.Tag.bool(false))
+    c.put("PortalCooldown", .Int(0))
+    if e.frozen > 0 { c.put("TicksFrozen", .Int(e.frozen)) }
+    match e.kind {
+        .Item(item) => {
+            c.put("Health", .Short(item.health.to_i16()))
+            c.put("Age", .Short(item.age.to_i16()))
+            c.put("PickupDelay", .Short(item.pause.to_i16()))
+            if !item.stack.is_empty() { c.put("Item", .Compound(w.stack_tag(item.stack))) }
+        },
+        .Heavy(heavy) => {
+            c.put("BlockState", w.level.terrain.generator.states.tag(heavy.state))
+            c.put("Time", .Int(heavy.time))
+            c.put("DropItem", minecraft.nbt.Tag.bool(heavy.drops))
+            c.put("HurtEntities", minecraft.nbt.Tag.bool(heavy.hurts))
+            c.put("FallHurtAmount", .Float(heavy.harm))
+            c.put("FallHurtMax", .Int(heavy.most))
+            c.put("CancelDrop", minecraft.nbt.Tag.bool(heavy.vanishes))
+        },
+        .Orb(orb) => {
+            c.put("Health", .Short(orb.health.to_i16()))
+            c.put("Age", .Short(orb.age.to_i16()))
+            c.put("Value", .Short(orb.value.to_i16()))
+            c.put("Count", .Int(orb.count))
+        },
+        .Charge(charge) => {
+            c.put("fuse", .Short(charge.fuse.to_i16()))
+            c.put("block_state", w.level.terrain.generator.states.tag(w.named("tnt")))
+            if charge.power != 4.0 { c.put("explosion_power", .Float(charge.power)) }
+        },
+    }
+    c
+}
+
+fn World.read_kind(mut w: World, c: minecraft.nbt.Compound) -> Option<Kind> {
+    let health = number_in(c, "Health", 5)
+    let age = number_in(c, "Age", 0)
+    .Some(match c.string("id")? {
+        "minecraft:item" => {
+            let stack = w.read_stack(c.inside("Item")?)
+            .Item(Item { stack: stack, pause: number_in(c, "PickupDelay", 0), age: age, health: health })
+        },
+        "minecraft:falling_block" => {
+            let state: Option<minecraft.block.State> = if c.find("BlockState") is .Some(tag) { minecraft.stored_chunk.read_state(w.level.terrain.generator.states, tag) } else { .None }
+            let own = state ?? w.named("sand")
+            .Heavy(Heavy {
+                state: own, start: minecraft.pos.at(0, 0, 0), time: number_in(c, "Time", 0), drops: number_in(c, "DropItem", 1) != 0
+                vanishes: number_in(c, "CancelDrop", 0) != 0, hurts: number_in(c, "HurtEntities", if w.short_name(own).ends_with("anvil") { 1 } else { 0 }) != 0
+                harm: real_in(c, "FallHurtAmount", 0.0).to_f32(), most: number_in(c, "FallHurtMax", 40)
+            })
+        },
+        "minecraft:experience_orb" => .Orb(Orb { value: number_in(c, "Value", 0), count: std.num.max(1, number_in(c, "Count", 1)), age: age, health: health }),
+        "minecraft:tnt" => .Charge(Charge { fuse: number_in(c, "fuse", 80), power: real_in(c, "explosion_power", 4.0).clamp(0.0, 128.0).to_f32() }),
+        _ => return .None,
+    })
+}
+
+fn slowed(v: f64) -> f64 { if v.abs() > 10.0 { 0.0 } else { v } }
+
+pub fn World.read_body(mut w: World, c: minecraft.nbt.Compound) -> Option<Entity> {
+    let kind = w.read_kind(c)?
+    let at = vector_in(c, "Pos")
+    let e = w.body(kind, minecraft.phys.Vec3 { x: at.x.clamp(-3.0000512e7, 3.0000512e7), y: at.y.clamp(-2.0e7, 2.0e7), z: at.z.clamp(-3.0000512e7, 3.0000512e7) })
+    if e.kind is .Item(_) { for _ in 0..2u64 { let _ = e.random.next_float() } }
+    let motion = vector_in(c, "Motion")
+    e.velocity = minecraft.phys.Vec3 { x: slowed(motion.x), y: slowed(motion.y), z: slowed(motion.z) }
+    let turn = reals_in(c, "Rotation")
+    if turn.len() == 2 {
+        e.yaw = turn[0].to_f32()
+        e.pitch = turn[1].to_f32()
+    }
+    e.fall_distance = real_in(c, "fall_distance", 0.0)
+    e.fire = number_in(c, "Fire", 0)
+    e.frozen = number_in(c, "TicksFrozen", 0)
+    e.on_ground = number_in(c, "OnGround", 0) != 0
+    .Some(move e)
+}

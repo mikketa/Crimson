@@ -7,8 +7,9 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.*;
+import net.minecraft.nbt.*;
 import net.minecraft.server.level.*;
-import net.minecraft.util.Prediction;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -21,6 +22,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.entity.*;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.material.*;
+import net.minecraft.world.level.storage.*;
 import net.minecraft.world.phys.*;
 import net.minecraft.world.phys.shapes.*;
 
@@ -31,7 +33,7 @@ public class BodiesOracle extends AliveOracle {
     static final String[] RUINS = "air air air stone cobblestone oak_planks glass oak_log dirt grass_block sand gravel water lava obsidian tnt tnt chest redstone_ore coal_ore oak_leaves torch redstone_wire oak_door ladder white_wool iron_block netherrack fire snow bookshelf furnace short_grass diamond_ore spawner candle anvil".split(" ");
     static final String[] FALLS = "sand gravel anvil white_concrete_powder tnt pointed_dripstone scaffolding red_sand stone oak_pressure_plate water torch redstone_block light_weighted_pressure_plate slime_block snow air air farmland redstone_wire oak_fence heavy_weighted_pressure_plate".split(" ");
 
-    enum Start { USUAL, TOSSED, HURLED }
+    enum Start { USUAL, TOSSED, HURLED, LOADED }
 
     static Start start = Start.USUAL;
     static AtomicInteger counter;
@@ -54,6 +56,10 @@ public class BodiesOracle extends AliveOracle {
     static void born(Entity e) throws Exception {
         LegacyRandomSource dice = new LegacyRandomSource(e.getId());
         field(Entity.class, "random").set(e, dice);
+        if (start == Start.LOADED) {
+            if (e instanceof ItemEntity) for (int i = 0; i < 2; i++) dice.nextFloat();
+            return;
+        }
         if (e instanceof ItemEntity) {
             dice.nextFloat();
             e.setYRot(dice.nextFloat() * 360.0F);
@@ -321,6 +327,57 @@ public class BodiesOracle extends AliveOracle {
         players.remove(player);
     }
 
+    static long hash(Tag tag) {
+        long hash = tag.getId();
+        if (tag instanceof FloatTag v) return mix(hash, Float.floatToRawIntBits(v.floatValue()) & 0xFFFFFFFFL);
+        if (tag instanceof DoubleTag v) return mix(hash, Double.doubleToRawLongBits(v.doubleValue()));
+        if (tag instanceof NumericTag v) return mix(hash, v.longValue());
+        if (tag instanceof StringTag v) return mix(hash, v.value().hashCode());
+        if (tag instanceof ListTag list) for (Tag item : list) hash = mix(hash, hash(item));
+        if (tag instanceof CompoundTag all) for (String name : new TreeSet<>(all.keySet())) hash = mix(mix(hash, name.hashCode()), hash(all.get(name)));
+        return hash;
+    }
+
+    static void store() throws Exception {
+        for (int n = 0; n < 200; n++) {
+            BlockPos center = somewhere();
+            empty(center, 12, n * 1000);
+            climate();
+            floor(center, 4, Blocks.STONE.defaultBlockState());
+            for (int i = 0; i < 40; i++) {
+                BlockPos at = near(center);
+                quietly(at, oneOf(BRUSHED));
+            }
+            light.runLightUpdates();
+            for (int i = 0; i < 16; i++) hurl(center, 3);
+            for (int i = random.nextInt(30) + 1; i > 0; i--) step();
+            List<CompoundTag> saved = new ArrayList<>();
+            long told = 0;
+            for (Entity e : added()) {
+                TagValueOutput out = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
+                e.save(out);
+                CompoundTag tag = out.buildResult();
+                tag.remove("UUID");
+                told = mix(told, hash(tag));
+                saved.add(tag);
+                e.discard();
+            }
+            Oracle.line("bodies_saved", told);
+            counter.set(n * 1000 + 700);
+            for (CompoundTag tag : saved) {
+                Entity e = EntityType.create(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag), level, new EntitySpawnRequest(EntitySpawnReason.LOAD, true)).orElseThrow();
+                start = Start.LOADED;
+                level.addFreshEntity(e);
+                start = Start.USUAL;
+            }
+            bodies();
+            for (int i = 0; i < 20; i++) {
+                step();
+                if (i % 5 == 4) watch(center, 5);
+            }
+        }
+    }
+
     static void knocks() throws Exception {
         Method hurt = ServerExplosion.class.getDeclaredMethod("hurtEntities");
         hurt.setAccessible(true);
@@ -358,6 +415,7 @@ public class BodiesOracle extends AliveOracle {
             tumble();
             boom();
             reap();
+            store();
             knocks();
         } catch (Exception e) {
             throw new IllegalStateException(e);
