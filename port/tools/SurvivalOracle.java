@@ -101,6 +101,7 @@ class SurvivalOracle {
     }
 
     static void dump(Path file) throws Exception {
+        org.apache.logging.log4j.core.config.Configurator.setAllLevels("", org.apache.logging.log4j.Level.ERROR);
         List<String> providers = Files.readAllLines(file);
         List<String> trees = Files.readAllLines(file.resolveSibling("trees.txt"));
         FeaturesOracle.serve(0, server -> {
