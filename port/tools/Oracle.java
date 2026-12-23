@@ -284,6 +284,7 @@ public class Oracle {
         CarverOracle.dump(lookup);
         BiomesOracle.dump(lookup);
         WorldOracle.dump(lookup);
+        for (long seed : DENSITY_SEEDS) SurfaceOracle.dump(lookup, seed);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

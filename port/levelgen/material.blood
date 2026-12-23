@@ -1,0 +1,173 @@
+// Port of the rules and conditions of net.minecraft.world.level.levelgen.material, read from the game's JSON files.
+// Rules refer to each other by index. A named rule is read again at each use, as Java compiles it again.
+// minecraft.surface evaluates them.
+namespace minecraft.material
+
+@derive(Copy)
+pub enum Rule {
+    Block(minecraft.block.State)
+    Bands
+    Sequence(u64)
+    When { condition: u64, rule: u64 }
+    OreVein(u64)
+}
+
+@derive(Copy)
+pub enum Condition {
+    Biome(u64)
+    Noise { noise: u64, min: f64, max: f64, is_3d: bool }
+    Gradient { random: minecraft.random.Positional, true_at: i32, false_at: i32 }
+    YAbove { y: i32, multiplier: i32, stone_depth: bool }
+    Water { offset: i32, multiplier: i32, stone_depth: bool }
+    StoneDepth { offset: i32, surface_depth: bool, range: i32, ceiling: bool }
+    Not(u64)
+    Temperature
+    Steep
+    Hole
+    AboveSurface
+}
+
+pub struct Vein {
+    density: u64
+    richness: u64
+    gap: u64
+    ore: minecraft.block.State
+    raw_ore: minecraft.block.State
+    filler: minecraft.block.State
+    raw_ore_chance: f32
+}
+
+pub struct Rules {
+    world: minecraft.provider.World
+    rules: Vec<Rule>
+    conditions: Vec<Condition>
+    sequences: Vec<Vec<u64>>
+    biomes: Vec<Vec<str>>
+    veins: Vec<Vein>
+}
+
+pub fn Rules.new(world: minecraft.provider.World) -> Rules {
+    Rules { world: world, rules: [], conditions: [], sequences: [], biomes: [], veins: [] }
+}
+
+fn Rules.vein(mut r: Rules, mut l: minecraft.density_json.Loader, mut s: minecraft.block.States, c: std.json.Cursor) -> Rule
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let density = minecraft.generator.compiled(mut l, c, "density")?
+    let richness = minecraft.generator.compiled(mut l, c, "richness")?
+    let gap = minecraft.generator.compiled(mut l, c, "filler_gap")?
+    r.veins.push(Vein {
+        density: density, richness: richness, gap: gap
+        ore: minecraft.generator.block(mut s, c, "ore_block")?
+        raw_ore: minecraft.generator.block(mut s, c, "raw_ore_block")?
+        filler: minecraft.generator.block(mut s, c, "filler_block")?
+        raw_ore_chance: minecraft.density_json.field_number(c, "raw_ore_chance")?
+    })
+    Rule.OreVein(r.veins.len() - 1)
+}
+
+pub fn Rules.rule(mut r: Rules, mut l: minecraft.density_json.Loader, mut s: minecraft.block.States, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let text = l.read("material_rule", minecraft.density_json.qualified(c.as_str()?))?
+        let bytes = std.bytes.of_str(text)
+        return r.rule(mut l, mut s, std.json.Cursor.new(bytes))?
+    }
+    let id = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    let rule: Rule = match id {
+        "minecraft:block" => Rule.Block(minecraft.generator.block(mut s, c, "result_state")?),
+        "minecraft:bandlands" => Rule.Bands,
+        "minecraft:sequence" => {
+            let steps: Vec<u64> = []
+            let items = c.field("sequence")?
+            while items.next_elem()? is .Some(item) {
+                let step = r.rule(mut l, mut s, item)?
+                steps.push(step)
+            }
+            r.sequences.push(move steps)
+            Rule.Sequence(r.sequences.len() - 1)
+        },
+        "minecraft:condition" => {
+            let condition = r.condition(mut l, c.field("if_true")?)?
+            let next = r.rule(mut l, mut s, c.field("then_run")?)?
+            Rule.When { condition: condition, rule: next }
+        },
+        "minecraft:ore_vein" => r.vein(mut l, mut s, c)?,
+        _ => fail minecraft.density_json.Unsupported { what: "material rule $id" },
+    }
+    r.rules.push(rule)
+    r.rules.len() - 1
+}
+
+fn Rules.biome_set(mut r: Rules, c: std.json.Cursor) -> Condition fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let names: Vec<str> = []
+    if c.kind()? == std.json.Kind.Str {
+        names.push(minecraft.density_json.qualified(c.as_str()?))
+    } else {
+        let items = c
+        while items.next_elem()? is .Some(item) { names.push(minecraft.density_json.qualified(item.as_str()?)) }
+    }
+    for name in names {
+        if name.contains("#") { fail minecraft.density_json.Unsupported { what: "biome tag $name" } }
+    }
+    r.biomes.push(move names)
+    Condition.Biome(r.biomes.len() - 1)
+}
+
+fn Rules.anchor(r: Rules, c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad } {
+    minecraft.provider.Anchor.read(c.field(key)?)?.resolve(r.world)
+}
+
+fn Rules.condition(mut r: Rules, mut l: minecraft.density_json.Loader, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if c.kind()? == std.json.Kind.Str {
+        let text = l.read("material_condition", minecraft.density_json.qualified(c.as_str()?))?
+        let bytes = std.bytes.of_str(text)
+        return r.condition(mut l, std.json.Cursor.new(bytes))?
+    }
+    let id = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    let condition: Condition = match id {
+        "minecraft:biome" => r.biome_set(c.field("biome_is")?)?,
+        "minecraft:noise_threshold" => {
+            let noise = l.noise(c.field("noise")?.as_str()?)?
+            Condition.Noise {
+                noise: noise, min: c.field("min_threshold")?.as_f64()?, max: c.field("max_threshold")?.as_f64()?
+                is_3d: c.bool_or("is_3d", false)?
+            }
+        },
+        "minecraft:vertical_gradient" => {
+            let random = l.random.from_hash_of(minecraft.density_json.qualified(c.field("random_name")?.as_str()?))
+            Condition.Gradient {
+                random: random.fork_positional(), true_at: r.anchor(c, "true_at_and_below")?, false_at: r.anchor(c, "false_at_and_above")?
+            }
+        },
+        "minecraft:y_above" => Condition.YAbove {
+            y: r.anchor(c, "anchor")?, multiplier: minecraft.density_json.whole(c, "surface_depth_multiplier")?
+            stone_depth: c.field("add_stone_depth")?.as_bool()?
+        },
+        "minecraft:water" => Condition.Water {
+            offset: minecraft.density_json.whole(c, "offset")?, multiplier: minecraft.density_json.whole(c, "surface_depth_multiplier")?
+            stone_depth: c.field("add_stone_depth")?.as_bool()?
+        },
+        "minecraft:stone_depth" => Condition.StoneDepth {
+            offset: minecraft.density_json.whole(c, "offset")?, surface_depth: c.field("add_surface_depth")?.as_bool()?
+            range: minecraft.density_json.whole(c, "secondary_depth_range")?, ceiling: c.field("surface_type")?.as_str()? == "ceiling"
+        },
+        "minecraft:not" => {
+            let target = r.condition(mut l, c.field("invert")?)?
+            Condition.Not(target)
+        },
+        "minecraft:temperature" => Condition.Temperature,
+        "minecraft:steep" => Condition.Steep,
+        "minecraft:hole" => Condition.Hole,
+        "minecraft:above_preliminary_surface" => Condition.AboveSurface,
+        _ => fail minecraft.density_json.Unsupported { what: "material condition $id" },
+    }
+    r.conditions.push(condition)
+    r.conditions.len() - 1
+}

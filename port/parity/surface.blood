@@ -1,0 +1,99 @@
+// Dumps generated chunks after the surface rules, the material that carvers put back and the aquifer's state afterwards.
+// Biomes come from an artificial pattern, so that every rule runs without the real biome map.
+namespace minecraft.surface_parity
+
+const BIOMES: [str; 61] = [
+    "badlands", "bamboo_jungle", "basalt_deltas", "beach", "birch_forest", "cherry_grove", "cold_ocean", "crimson_forest",
+    "dappled_forest", "dark_forest", "deep_cold_ocean", "deep_dark", "deep_frozen_ocean", "deep_lukewarm_ocean", "deep_ocean",
+    "desert", "dripstone_caves", "eroded_badlands", "flower_forest", "forest", "frozen_ocean", "frozen_peaks", "frozen_river",
+    "grove", "ice_spikes", "jagged_peaks", "jungle", "lukewarm_ocean", "lush_caves", "mangrove_swamp", "meadow",
+    "mushroom_fields", "nether_wastes", "ocean", "old_growth_birch_forest", "old_growth_pine_taiga", "old_growth_spruce_taiga",
+    "pale_garden", "plains", "river", "savanna", "savanna_plateau", "snowy_beach", "snowy_plains", "snowy_slopes", "snowy_taiga",
+    "soul_sand_valley", "sparse_jungle", "stony_peaks", "stony_shore", "sulfur_caves", "sunflower_plains", "swamp", "taiga",
+    "warm_ocean", "warped_forest", "windswept_forest", "windswept_gravelly_hills", "windswept_hills", "windswept_savanna",
+    "wooded_badlands",
+]
+
+const CUSTOM: str = r#"{"type":"sequence","sequence":[{"type":"condition","if_true":{"type":"not","invert":{"type":"water","offset":-2,"surface_depth_multiplier":1,"add_stone_depth":true}},"then_run":{"type":"block","result_state":"clay"}},{"type":"condition","if_true":{"type":"stone_depth","offset":1,"add_surface_depth":true,"secondary_depth_range":9,"surface_type":"ceiling"},"then_run":{"type":"sequence","sequence":[{"type":"condition","if_true":{"type":"temperature"},"then_run":{"type":"block","result_state":"snow_block"}},{"type":"condition","if_true":{"type":"y_above","anchor":{"relative_to_sea_level":-9},"surface_depth_multiplier":-3,"add_stone_depth":true},"then_run":{"type":"block","result_state":"powder_snow"}}]}},{"type":"condition","if_true":{"type":"temperature"},"then_run":{"type":"block","result_state":"ice"}},{"type":"condition","if_true":{"type":"vertical_gradient","random_name":"crimson:test","true_at_and_below":{"relative_to_sea_level":-60},"false_at_and_above":{"below_top":190}},"then_run":{"type":"block","result_state":"lava"}},{"type":"condition","if_true":{"type":"steep"},"then_run":{"type":"bandlands"}}]}"#
+
+fn pattern(x: i32, y: i32, z: i32) -> u64 {
+    minecraft.mth.floor_mod(scatter(x >> 2, y >> 4, z >> 2), BIOMES.len().to_i32()).to_u64()
+}
+
+@overflow(wrap)
+fn scatter(x: i32, y: i32, z: i32) -> i32 { x * 73428767 ^ y * 912931 ^ z * 42317861 }
+
+fn dump_chunk(
+    mut b: std.bytes.Bytes, g: minecraft.generator.Generator, biomes: minecraft.biome.Biomes, hashes: Vec<u64>, n: u64,
+    mut r: minecraft.random.RandomSource,
+) {
+    let session = g.noise_chunk(r.next_int_between_inclusive(-20000, 20000), r.next_int_between_inclusive(-20000, 20000))
+    let c = g.fill_from(mut session)
+    let v = session.volume
+    if n % 2 == 0 {
+        g.build_surface(mut session, biomes, mut c)
+    } else {
+        g.surface.build(g.graph, mut session.context, v, mut c, biomes) { _, x, y, z => pattern(x, y, z) }
+    }
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let hash: u64 = 0
+            for down in 1..=g.height {
+                let y = g.min_y + g.height - down
+                hash = minecraft.parity.mix(hash, hashes[c.get(x, y, z).id.to_u64()])
+                if c.fluid_updates.contains(c.index(x, y, z)) { hash = minecraft.parity.mix(hash, 1) }
+            }
+            hash = minecraft.parity.mix(hash, c.surface(x, z).to_i64().to_u64())
+            hash = minecraft.parity.mix(hash, c.ocean_floor[(x + z * 16).to_u64()].to_i64().to_u64())
+            minecraft.parity.line(mut b, "surface", hash)
+        }
+    }
+    for i in 0..64i32 {
+        let x = r.next_int_bounded(16)
+        let z = r.next_int_bounded(16)
+        let y = if i % 4 == 0 { r.next_int_between_inclusive(g.min_y, g.min_y + g.height - 1) } else { c.surface(x, z) - r.next_int_bounded(8) }
+        let bx = v.min_x + x
+        let bz = v.min_z + z
+        let under_fluid = r.next_boolean()
+        let top = if n % 2 == 0 {
+            g.top_material(mut session.context, biomes, c, bx, y, bz, under_fluid)
+        } else {
+            g.surface.top_material(g.graph, mut session.context, c, bx, y, bz, under_fluid, biomes) { _, px, py, pz => pattern(px, py, pz) }
+        }
+        minecraft.parity.line(mut b, "top_material", if top is .Some(state) { hashes[state.id.to_u64()] } else { 0 })
+        let fluid = session.substance(g, bx, y, bz, 0.0)
+        minecraft.parity.line(mut b, "carved", if fluid is .Some(state) { hashes[state.id.to_u64()] } else { 0 })
+        minecraft.parity.line(mut b, "carved_update", if session.aquifer.updates_fluid { 1 } else { 0 })
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let biomes = minecraft.biome.Biomes.fixed(l, "minecraft:${BIOMES[0]}")?
+    for i in 1..BIOMES.len() { biomes.list.push(minecraft.biome.load(l, "minecraft:${BIOMES[i]}")?) }
+    let r = minecraft.random.RandomSource.xoroshiro(seed)
+    let settings = ["overworld", "amplified", "overworld", "caves", "floating_islands", "nether", "end"]
+    let counts: [u64; 7] = [130, 30, 24, 14, 14, 30, 4]
+    let n: u64 = 0
+    for k in 0..7u64 {
+        let text = l.read("noise_settings", "minecraft:${settings[k]}")?
+        let g = minecraft.generator.Generator.from_settings(root, if k == 2 { text.replace("\"minecraft:overworld\"", CUSTOM) } else { text }, seed)?
+        let hashes: Vec<u64> = []
+        for name in g.states.names { hashes.push(minecraft.random.java_hash(name).to_i64().to_u64()) }
+        for _ in 0..counts[k] {
+            biomes.fixed = n / 2 % BIOMES.len()
+            dump_chunk(mut b, g, biomes, hashes, n, mut r)
+            n += 1
+        }
+    }
+}
+
+test "powder snow doesn't count as ocean floor" {
+    let c = minecraft.chunk.Chunk.new(0, 0, -64, 384)
+    c.set(1, 70, 2, minecraft.block.STONE)
+    c.set(1, 71, 2, minecraft.block.POWDER_SNOW)
+    assert c.surface(1, 2) == 72 && c.ocean_floor[33] == 71
+}

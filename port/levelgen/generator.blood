@@ -1,5 +1,5 @@
-// Port of the terrain filling of net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.
-// Produces stone, water, lava and air. Surface rules, carvers and features come later.
+// Port of the terrain filling and surface steps of net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.
+// Filling gives the default block, fluids and air. build_surface comes next, then minecraft.carver. Features come later.
 namespace minecraft.generator
 
 pub struct Generator {
@@ -12,10 +12,11 @@ pub struct Generator {
     sea: minecraft.aquifer.Fluid
     min_y: i32
     height: i32
+    surface: minecraft.surface.Surface
 }
 
 fn block(mut s: minecraft.block.States, c: std.json.Cursor, key: str) -> minecraft.block.State fails { std.json.Bad } {
-    s.intern(c.field(key)?.as_str()?)
+    s.intern(minecraft.density_json.qualified(c.field(key)?.as_str()?))
 }
 
 fn compiled(mut l: minecraft.density_json.Loader, c: std.json.Cursor, key: str) -> u64
@@ -31,7 +32,14 @@ pub fn Generator.load(root: str, settings: str, seed: i64) -> Generator
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
     let l = minecraft.density_json.Loader.new(root, seed)
-    let text = l.read("noise_settings", settings)?
+    Generator.from_settings(root, l.read("noise_settings", settings)?, seed)?
+}
+
+pub fn Generator.from_settings(root: str, text: str, seed: i64) -> Generator
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.density_json.Loader.new(root, seed)
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
     if c.field("legacy_random_source")?.as_bool()? { l = minecraft.density_json.Loader.new(root, seed, true) }
@@ -58,10 +66,12 @@ pub fn Generator.load(root: str, settings: str, seed: i64) -> Generator
     let default_block = block(mut states, c, "default_block")?
     let min_y = noise.field("min_y")?.as_i64()?.to_i32()
     let height = noise.field("height")?.as_i64()?.to_i32()
+    let world = minecraft.provider.World { min_y: min_y, height: height, sea_level: sea.level }
+    let surface = minecraft.surface.Surface.load(mut l, mut states, c, world)?
     let minecraft.density_json.Loader { graph, .. } = move l
     Generator {
         states: move states, graph: move graph, final_density: final_density, aquifers: aquifers, aquifer_random: positional
-        default_block: default_block, sea: sea, min_y: min_y, height: height
+        default_block: default_block, sea: sea, min_y: min_y, height: height, surface: move surface
     }
 }
 
@@ -109,4 +119,17 @@ pub fn Generator.fill_from(g: Generator, mut n: NoiseChunk) -> minecraft.chunk.C
         }
     }
     chunk
+}
+
+pub fn Generator.build_surface(g: Generator, mut n: NoiseChunk, biomes: minecraft.biome.Biomes, mut chunk: minecraft.chunk.Chunk) {
+    g.surface.build(g.graph, mut n.context, n.volume, mut chunk, biomes) { mut c, x, y, z => biomes.at_block(g.graph, mut c, x, y, z) }
+}
+
+pub fn Generator.top_material(
+    g: Generator, mut c: minecraft.density.Context, biomes: minecraft.biome.Biomes, chunk: minecraft.chunk.Chunk, x: i32, y: i32, z: i32,
+    under_fluid: bool,
+) -> Option<minecraft.block.State> {
+    g.surface.top_material(g.graph, mut c, chunk, x, y, z, under_fluid, biomes) { mut own, bx, by, bz =>
+        biomes.sample_block(g.graph, mut own, bx, by, bz)
+    }
 }

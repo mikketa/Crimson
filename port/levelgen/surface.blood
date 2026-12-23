@@ -1,0 +1,400 @@
+// Port of net.minecraft.world.level.levelgen.material.MaterialSystem and MaterialRuleContext.
+// Replaces the default block with the blocks of each biome, then adds badlands pillars and icebergs.
+// The samplers' cache must be the one that filled the chunk: Java reads the same cached densities.
+namespace minecraft.surface
+
+const NO_WATER: i32 = std.i32.MIN
+const BAND_COUNT: i32 = 192
+
+pub struct Surface {
+    rules: minecraft.material.Rules
+    root: u64
+    level: u64
+    default_block: minecraft.block.State
+    random: minecraft.random.Positional
+    ore_random: minecraft.random.Positional
+    bands: Vec<minecraft.block.State>
+    bands_offset: u64
+    depth: u64
+    secondary: u64
+    badlands_surface: u64
+    badlands_pillar: u64
+    badlands_roof: u64
+    iceberg_surface: u64
+    iceberg_pillar: u64
+    iceberg_roof: u64
+    packed_ice: minecraft.block.State
+    snow_block: minecraft.block.State
+}
+
+fn paint(mut bands: Vec<minecraft.block.State>, mut r: minecraft.random.RandomSource, base_width: i32, state: minecraft.block.State) {
+    for _ in 0..r.next_int_between_inclusive(6, 15) {
+        let width = base_width + r.next_int_bounded(3)
+        let start = r.next_int_bounded(BAND_COUNT)
+        for p in 0..width {
+            if start + p < BAND_COUNT { bands[(start + p).to_u64()] = state }
+        }
+    }
+}
+
+fn make_bands(mut r: minecraft.random.RandomSource, mut s: minecraft.block.States) -> Vec<minecraft.block.State> {
+    let plain = s.intern("minecraft:terracotta")
+    let orange = s.intern("minecraft:orange_terracotta")
+    let bands: Vec<minecraft.block.State> = []
+    for _ in 0..BAND_COUNT { bands.push(plain) }
+    let i = 0i32
+    while i < BAND_COUNT {
+        i += r.next_int_bounded(5) + 1
+        if i < BAND_COUNT { bands[i.to_u64()] = orange }
+        i += 1
+    }
+    paint(mut bands, mut r, 1, s.intern("minecraft:yellow_terracotta"))
+    paint(mut bands, mut r, 2, s.intern("minecraft:brown_terracotta"))
+    paint(mut bands, mut r, 1, s.intern("minecraft:red_terracotta"))
+    let white = s.intern("minecraft:white_terracotta")
+    let gray = s.intern("minecraft:light_gray_terracotta")
+    let count = r.next_int_between_inclusive(9, 15)
+    let made = 0i32
+    let start = 0i32
+    while made < count && start < BAND_COUNT {
+        bands[start.to_u64()] = white
+        if start - 1 > 0 && r.next_boolean() { bands[(start - 1).to_u64()] = gray }
+        if start + 1 < BAND_COUNT && r.next_boolean() { bands[(start + 1).to_u64()] = gray }
+        made += 1
+        start += r.next_int_bounded(16) + 4
+    }
+    bands
+}
+
+pub fn Surface.load(
+    mut l: minecraft.density_json.Loader, mut s: minecraft.block.States, settings: std.json.Cursor, world: minecraft.provider.World,
+) -> Surface
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let level = minecraft.generator.compiled(mut l, settings.field("noise_router")?, "chunk_surface_level")?
+    let rules = minecraft.material.Rules.new(world)
+    let root = rules.rule(mut l, mut s, settings.field("material_rule")?)?
+    let default_block = minecraft.generator.block(mut s, settings, "default_block")?
+    let bands_random = l.random.from_hash_of("minecraft:clay_bands")
+    let bands = make_bands(mut bands_random, mut s)
+    let ore = l.random.from_hash_of("minecraft:ore")
+    let bands_offset = l.noise("clay_bands_offset")?
+    let depth = l.noise("surface")?
+    let secondary = l.noise("surface_secondary")?
+    let badlands_surface = l.noise("badlands_surface")?
+    let badlands_pillar = l.noise("badlands_pillar")?
+    let badlands_roof = l.noise("badlands_pillar_roof")?
+    let iceberg_surface = l.noise("iceberg_surface")?
+    let iceberg_pillar = l.noise("iceberg_pillar")?
+    let iceberg_roof = l.noise("iceberg_pillar_roof")?
+    Surface {
+        rules: move rules, root: root, level: level, default_block: default_block
+        random: l.random, ore_random: ore.fork_positional(), bands: move bands, bands_offset: bands_offset
+        depth: depth, secondary: secondary
+        badlands_surface: badlands_surface, badlands_pillar: badlands_pillar, badlands_roof: badlands_roof
+        iceberg_surface: iceberg_surface, iceberg_pillar: iceberg_pillar, iceberg_roof: iceberg_roof
+        packed_ice: s.intern("minecraft:packed_ice"), snow_block: s.intern("minecraft:snow_block")
+    }
+}
+
+struct Site {
+    volume: minecraft.volume.Volume
+    densities: Vec<Vec<f32>>
+    richness: Vec<Vec<f32>>
+    levels: Vec<f32>
+    x: i32 = 0
+    z: i32 = 0
+    gradient_x: i32 = 0
+    gradient_z: i32 = 0
+    depth: i32 = 0
+    min_surface: Option<i32> = .None
+    y: i32 = 0
+    water: i32 = NO_WATER
+    stone_above: i32 = 0
+    stone_below: i32 = 0
+    biome: Option<u64> = .None
+}
+
+fn Surface.site(s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, v: minecraft.volume.Volume) -> Site {
+    let densities: Vec<Vec<f32>> = []
+    let richness: Vec<Vec<f32>> = []
+    for vein in s.rules.veins {
+        densities.push(g.volume(mut c, vein.density, v))
+        richness.push(g.volume(mut c, vein.richness, v))
+    }
+    Site { volume: v, densities: move densities, richness: move richness, levels: [] }
+}
+
+@inline
+fn flat(g: minecraft.density.Graph, noise: u64, x: f64, z: f64) -> f32 { g.noises[noise].get(x, 0.0, z) }
+
+fn Surface.enter_column(s: Surface, g: minecraft.density.Graph, mut t: Site, chunk: minecraft.chunk.Chunk, x: i32, z: i32) {
+    let bx = chunk.x * 16 + x
+    let bz = chunk.z * 16 + z
+    let west = chunk.surface(if x > 0 { x - 1 } else { 0 }, z)
+    let north = chunk.surface(x, if z > 0 { z - 1 } else { 0 })
+    t.x = bx
+    t.z = bz
+    t.gradient_x = chunk.surface(if x < 15 { x + 1 } else { 15 }, z) - west
+    t.gradient_z = chunk.surface(x, if z < 15 { z + 1 } else { 15 }) - north
+    let r = s.random.at(bx, 0, bz)
+    t.depth = (flat(g, s.depth, bx.to_f64(), bz.to_f64()).to_f64() * 2.75 + 3.0 + r.next_double() * 0.25).to_i32()
+    t.min_surface = .None
+}
+
+fn Site.enter_block(mut t: Site, y: i32, stone_above: i32, stone_below: i32, water: i32) {
+    t.y = y
+    t.stone_above = stone_above
+    t.stone_below = stone_below
+    t.water = water
+    t.biome = .None
+}
+
+fn Surface.min_surface(s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, mut t: Site) -> i32 {
+    if t.min_surface is .Some(known) { return known }
+    let area = minecraft.volume.Volume { size_y: 1, min_y: 0, ..t.volume }
+    let level = match area.index_of_block(t.x, 0, t.z) {
+        .Some(i) => {
+            if t.levels.is_empty() { t.levels = g.volume(mut c, s.level, area) }
+            t.levels[i]
+        },
+        .None => g.value(mut c, s.level, t.x, 0, t.z),
+    }
+    let result = minecraft.mth.floor(level.to_f64()) + t.depth - 8
+    t.min_surface = .Some(result)
+    result
+}
+
+fn Site.density(t: Site, g: minecraft.density.Graph, mut c: minecraft.density.Context, function: u64, buffer: Vec<f32>) -> f32 {
+    match t.volume.index_of_block(t.x, t.y, t.z) {
+        .Some(i) => buffer[i],
+        .None => g.value(mut c, function, t.x, t.y, t.z),
+    }
+}
+
+fn Surface.vein(s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, t: Site, index: u64) -> Option<minecraft.block.State> {
+    let v: view minecraft.material.Vein = s.rules.veins[index]
+    let density = t.density(g, mut c, v.density, t.densities[index])
+    if density <= 0.0 { return .None }
+    let r = s.ore_random.at(t.x, t.y, t.z)
+    if r.next_float() > density { return .None }
+    let richness = t.density(g, mut c, v.richness, t.richness[index])
+    if r.next_float() < richness && g.value(mut c, v.gap, t.x, t.y, t.z) < 0.0 {
+        return .Some(if r.next_float() < v.raw_ore_chance { v.raw_ore } else { v.ore })
+    }
+    .Some(v.filler)
+}
+
+fn Surface.band(s: Surface, g: minecraft.density.Graph, x: i32, y: i32, z: i32) -> minecraft.block.State {
+    let shift = flat(g, s.bands_offset, x.to_f64(), z.to_f64()) * 4.0
+    let offset = minecraft.mth.round(shift)
+    s.bands[((y + offset + BAND_COUNT) % BAND_COUNT).to_u64()]
+}
+
+fn biome_of(mut c: minecraft.density.Context, mut t: Site, at: (mut minecraft.density.Context, i32, i32, i32) -> u64) -> u64 {
+    if t.biome is .Some(known) { return known }
+    let found = at(mut c, t.x, t.y, t.z)
+    t.biome = .Some(found)
+    found
+}
+
+fn Surface.holds(
+    s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, mut t: Site, biomes: minecraft.biome.Biomes, condition: u64,
+    at: (mut minecraft.density.Context, i32, i32, i32) -> u64,
+) -> bool {
+    match s.rules.conditions[condition] {
+        .Biome(set) => {
+            let biome = biome_of(mut c, mut t, at)
+            for name in s.rules.biomes[set] {
+                if name == biomes.list[biome].name { return true }
+            }
+            false
+        },
+        .Noise { noise, min, max, is_3d } => {
+            let y = if is_3d { t.y.to_f64() } else { 0.0 }
+            let value = g.noises[noise].get(t.x.to_f64(), y, t.z.to_f64()).to_f64()
+            value >= min && value <= max
+        },
+        .Gradient { random, true_at, false_at } => {
+            if t.y <= true_at { return true }
+            if t.y >= false_at { return false }
+            let from = true_at.to_f64()
+            let probability = 1.0 + (t.y.to_f64() - from) / (false_at.to_f64() - from) * (0.0 - 1.0)
+            let r = random.at(t.x, t.y, t.z)
+            r.next_float().to_f64() < probability
+        },
+        .YAbove { y, multiplier, stone_depth } => t.y + (if stone_depth { t.stone_above } else { 0 }) >= y + t.depth * multiplier,
+        .Water { offset, multiplier, stone_depth } => {
+            t.water == NO_WATER || t.y + (if stone_depth { t.stone_above } else { 0 }) >= t.water + offset + t.depth * multiplier
+        },
+        .StoneDepth { offset, surface_depth, range, ceiling } => {
+            let stone = if ceiling { t.stone_below } else { t.stone_above }
+            let extra = if range == 0 { 0 } else {
+                let secondary = flat(g, s.secondary, t.x.to_f64(), t.z.to_f64()).to_f64()
+                (0.0 + (secondary - -1.0) / (1.0 - -1.0) * (range.to_f64() - 0.0)).to_i32()
+            }
+            stone <= 1 + offset + (if surface_depth { t.depth } else { 0 }) + extra
+        },
+        .Not(target) => !s.holds(g, mut c, mut t, biomes, target, at),
+        .Temperature => {
+            let biome = biome_of(mut c, mut t, at)
+            biomes.cold_enough_to_snow(biome, t.x, t.y, t.z, s.rules.world.sea_level)
+        },
+        .Steep => t.gradient_x <= -4 || t.gradient_z >= 4,
+        .Hole => t.depth <= 0,
+        .AboveSurface => t.y >= s.min_surface(g, mut c, mut t),
+    }
+}
+
+fn Surface.apply(
+    s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, mut t: Site, biomes: minecraft.biome.Biomes, rule: u64,
+    at: (mut minecraft.density.Context, i32, i32, i32) -> u64,
+) -> Option<minecraft.block.State> {
+    match s.rules.rules[rule] {
+        .Block(state) => .Some(state),
+        .Bands => .Some(s.band(g, t.x, t.y, t.z)),
+        .Sequence(steps) => {
+            for step in s.rules.sequences[steps] {
+                if s.apply(g, mut c, mut t, biomes, step, at) is .Some(state) { return .Some(state) }
+            }
+            .None
+        },
+        .When { condition, rule: next } => {
+            if s.holds(g, mut c, mut t, biomes, condition, at) { s.apply(g, mut c, mut t, biomes, next, at) } else { .None }
+        },
+        .OreVein(index) => s.vein(g, mut c, t, index),
+    }
+}
+
+fn put(mut chunk: minecraft.chunk.Chunk, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    if y < chunk.min_y || y >= chunk.min_y + chunk.height { return }
+    chunk.set(x, y, z, state)
+    if state.is_fluid() { chunk.update_fluid_later(x, y, z) }
+}
+
+fn lesser(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+fn Surface.badlands_pillar(s: Surface, g: minecraft.density.Graph, mut chunk: minecraft.chunk.Chunk, x: i32, z: i32, height: i32) {
+    let bx = (chunk.x * 16 + x).to_f64()
+    let bz = (chunk.z * 16 + z).to_f64()
+    let pillar = lesser(
+        (flat(g, s.badlands_surface, bx, bz).to_f64() * 8.25).abs(), (flat(g, s.badlands_pillar, bx * 0.2, bz * 0.2) * 15.0).to_f64(),
+    )
+    if pillar <= 0.0 { return }
+    let roof = (flat(g, s.badlands_roof, bx * 0.75, bz * 0.75).to_f64() * 1.5).abs()
+    let start = minecraft.mth.floor(64.0 + lesser(pillar * pillar * 2.5, (roof * 50.0).ceil() + 24.0))
+    if height > start { return }
+    let y = start
+    while y >= chunk.min_y {
+        let old = chunk.get(x, y, z)
+        if old == s.default_block { break }
+        if old == minecraft.block.WATER { return }
+        y -= 1
+    }
+    y = start
+    while y >= chunk.min_y && chunk.get(x, y, z) == minecraft.block.AIR {
+        put(mut chunk, x, y, z, s.default_block)
+        y -= 1
+    }
+}
+
+fn Surface.iceberg(
+    s: Surface, g: minecraft.density.Graph, mut chunk: minecraft.chunk.Chunk, biomes: minecraft.biome.Biomes, biome: u64, min_surface: i32,
+    x: i32, z: i32, height: i32,
+) {
+    let block_x = chunk.x * 16 + x
+    let block_z = chunk.z * 16 + z
+    let bx = block_x.to_f64()
+    let bz = block_z.to_f64()
+    let iceberg = lesser(
+        (flat(g, s.iceberg_surface, bx, bz).to_f64() * 8.25).abs(), (flat(g, s.iceberg_pillar, bx * 1.28, bz * 1.28) * 15.0).to_f64(),
+    )
+    if iceberg <= 1.8 { return }
+    let roof = (flat(g, s.iceberg_roof, bx * 1.17, bz * 1.17).to_f64() * 1.5).abs()
+    let top = lesser(iceberg * iceberg * 1.2, (roof * 40.0).ceil() + 14.0)
+    let sea_level = s.rules.world.sea_level
+    if biomes.melts_frozen_ocean_iceberg(biome, block_x, sea_level, block_z, sea_level) { top -= 2.0 }
+    if top <= 2.0 { return }
+    let sea = sea_level.to_f64()
+    let bottom = (sea - top - 7.0).to_i32()
+    let peak = (top + sea).to_i32()
+    let r = s.random.at(block_x, 0, block_z)
+    let max_snow = 2 + r.next_int_bounded(4)
+    let min_snow_y = sea_level + 18 + r.next_int_bounded(10)
+    let snow = 0i32
+    let y = if height > peak + 1 { height } else { peak + 1 }
+    while y >= min_surface {
+        let old = chunk.get(x, y, z)
+        if (old == minecraft.block.AIR && y < peak && r.next_double() > 0.01)
+            || (old == minecraft.block.WATER && y > bottom && y < sea_level && r.next_double() > 0.15) {
+            if snow <= max_snow && y > min_snow_y {
+                put(mut chunk, x, y, z, s.snow_block)
+                snow += 1
+            } else {
+                put(mut chunk, x, y, z, s.packed_ice)
+            }
+        }
+        y -= 1
+    }
+}
+
+fn ceiling_below(chunk: minecraft.chunk.Chunk, x: i32, y: i32, z: i32) -> i32 {
+    let below = y - 1
+    while chunk.get(x, below, z).is_solid() { below -= 1 }
+    below + 1
+}
+
+pub fn Surface.build(
+    s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, v: minecraft.volume.Volume, mut chunk: minecraft.chunk.Chunk,
+    biomes: minecraft.biome.Biomes, at: (mut minecraft.density.Context, i32, i32, i32) -> u64,
+) {
+    let highest = chunk.min_y
+    for h in chunk.world_surface {
+        if h > highest { highest = h }
+    }
+    let filled = (highest - chunk.min_y + 15) / 16 * 16
+    let t = s.site(g, mut c, minecraft.volume.Volume { size_y: if filled > 0 { filled } else { 1 }, ..v })
+    for x in 0..16i32 {
+        for z in 0..16i32 {
+            let start = chunk.surface(x, z)
+            let biome = at(mut c, chunk.x * 16 + x, start, chunk.z * 16 + z)
+            if biomes.list[biome].name == "minecraft:eroded_badlands" { s.badlands_pillar(g, mut chunk, x, z, start) }
+            s.enter_column(g, mut t, chunk, x, z)
+            let stone_above = 0i32
+            let water = NO_WATER
+            let ceiling = std.i32.MAX
+            let y = chunk.surface(x, z)
+            while y >= chunk.min_y {
+                let old = chunk.get(x, y, z)
+                if old == minecraft.block.AIR {
+                    stone_above = 0
+                    water = NO_WATER
+                } else if old.is_fluid() {
+                    if water == NO_WATER { water = y + 1 }
+                } else {
+                    if ceiling >= y { ceiling = ceiling_below(chunk, x, y, z) }
+                    stone_above += 1
+                    t.enter_block(y, stone_above, y - ceiling + 1, water)
+                    if s.apply(g, mut c, mut t, biomes, s.root, at) is .Some(state) { put(mut chunk, x, y, z, state) }
+                }
+                y -= 1
+            }
+            if biomes.list[biome].name == "minecraft:frozen_ocean" || biomes.list[biome].name == "minecraft:deep_frozen_ocean" {
+                let lowest = s.min_surface(g, mut c, mut t)
+                s.iceberg(g, mut chunk, biomes, biome, lowest, x, z, start)
+            }
+        }
+    }
+}
+
+pub fn Surface.top_material(
+    s: Surface, g: minecraft.density.Graph, mut c: minecraft.density.Context, chunk: minecraft.chunk.Chunk, x: i32, y: i32, z: i32,
+    under_fluid: bool, biomes: minecraft.biome.Biomes, at: (mut minecraft.density.Context, i32, i32, i32) -> u64,
+) -> Option<minecraft.block.State> {
+    let v = minecraft.volume.Volume { size_x: 1, size_y: 1, size_z: 1, min_x: x, min_y: y, min_z: z }
+    let t = s.site(g, mut c, v)
+    s.enter_column(g, mut t, chunk, x & 15, z & 15)
+    t.enter_block(y, 1, 1, if under_fluid { y + 1 } else { NO_WATER })
+    s.apply(g, mut c, mut t, biomes, s.root, at)
+}
