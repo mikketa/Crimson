@@ -165,7 +165,10 @@ To check that our shaders give the same pixels as the client's own:
 | [`play/menus/item_stack`](port/play/menus/item_stack.blood) | Stacks with all their components, how they compare and stack, bundles, NBT | What most components do. They are kept as they were |
 | [`play/menus/crafting`](port/play/menus/crafting.blood) | Every crafting, smelting, blasting, smoking, campfire and stonecutting recipe, with what is left in the grid | Brewing, the smithing table, extending a map |
 | [`play/menus/menu`](port/play/menus/menu.blood) | Every kind of click in the menus of the player, the crafting table, chests, barrels, shulker boxes and furnaces | Drawing, the recipe book, statistics, using them in a world |
-| [`play/menus/store`](port/play/menus/store.blood) | The player's inventory with armor, containers, furnaces tick by tick and their experience | Chest loot at the first opening |
+| [`play/menus/store`](port/play/menus/store.blood) | The player's inventory with armor, containers, furnaces tick by tick and their experience | The brewing stand |
+| [`play/menus/enchanting`](port/play/menus/enchanting.blood) | Every enchantment's costs, items and rivals, and how the game picks them | What enchantments do |
+| [`play/menus/treasure_map`](port/play/menus/treasure_map.blood) | Finding the nearest structure of a kind, and the map that leads there | Drawing the ground on a map |
+| [`play/menus/chest_loot`](port/play/menus/chest_loot.blood) | Every loot table of chests, barrels, dispensers and pots, with the chest's seed, and where the stacks go | Tables of a data pack that use other functions, which are listed |
 | [`play/menus/hopper`](port/play/menus/hopper.blood) | Hoppers between two containers, and items they pick up | Finding the containers and the items around them |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | |
 | [`world/resave`](port/world/resave.blood) | Reading a whole saved world and writing it back: every field is kept, known or not, a stop at any moment damages nothing, and `session.lock` keeps others out | Worlds of other versions |
