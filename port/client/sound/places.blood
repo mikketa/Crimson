@@ -1,0 +1,86 @@
+// What the player's data says is heard in each dimension and biome: background music, its volume, loops, moods and additions of the ambience.
+// `Places.load` reads the audio attributes of one dimension and of the biomes it is given, in the order of their numbers. A biome replaces the whole
+// value of its dimension. Music and its volume follow the biome at the camera, ambience the one at the feet of the player, all taken without
+// the blur that colors have between biomes: the biome of the group of 4 blocks that holds the point.
+namespace minecraft.sound_places
+
+pub struct Theme { event: str, least: i32, most: i32, replaces: bool = false }
+
+pub struct Mood { event: str, delay: i32, extent: i32, offset: f64 }
+
+pub struct Addition { event: str, chance: f64 }
+
+pub struct Sounds { repeated: Option<str> = .None, mood: Option<Mood> = .None, additions: Vec<Addition> = [] }
+
+struct Themes { usual: Option<Theme> = .None, creative: Option<Theme> = .None, underwater: Option<Theme> = .None }
+
+struct Place { themes: Option<Themes> = .None, volume: Option<f32> = .None, sounds: Option<Sounds> = .None }
+
+pub struct Places { base: Place, biomes: Vec<Place> }
+
+fn event_of(id: str) -> str { if id.starts_with("minecraft:") { id[10..id.len()].clone() } else { id.clone() } }
+
+fn theme(c: std.json.Cursor, key: str) -> Option<Theme> fails { std.json.Bad } {
+    let .Some(t) = c.get_field(key)? else { return .None }
+    .Some(Theme {
+        event: event_of(t.field("sound")?.as_str()?), least: t.field("min_delay")?.as_i64()?.to_i32(), most: t.field("max_delay")?.as_i64()?.to_i32()
+        replaces: t.bool_or("replace_current_music", false)?
+    })
+}
+
+fn addition(c: std.json.Cursor) -> Addition fails { std.json.Bad } {
+    Addition { event: event_of(c.field("sound")?.as_str()?), chance: c.field("tick_chance")?.as_f64()? }
+}
+
+fn sounds(c: std.json.Cursor) -> Sounds fails { std.json.Bad } {
+    let s = Sounds {}
+    if c.get_field("loop")? is .Some(own) { s.repeated = .Some(event_of(own.as_str()?)) }
+    if c.get_field("mood")? is .Some(own) {
+        s.mood = .Some(Mood {
+            event: event_of(own.field("sound")?.as_str()?), delay: own.field("tick_delay")?.as_i64()?.to_i32()
+            extent: own.field("block_search_extent")?.as_i64()?.to_i32(), offset: own.field("offset")?.as_f64()?
+        })
+    }
+    if c.get_field("additions")? is .Some(own) {
+        if own.kind()? == std.json.Kind.Object { s.additions.push(addition(own)?) } else {
+            let list = own
+            while list.next_elem()? is .Some(entry) { s.additions.push(addition(entry)?) }
+        }
+    }
+    s
+}
+
+fn read(root: str, folder: str, id: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let name = minecraft.density_json.qualified(id)
+    let colon = name.find(":")?
+    let text = std.sys.Fs.read_text("$root/${name[0..colon]}/$folder/${name[colon + 1..name.len()]}.json")?
+    let bytes = std.bytes.of_str(text)
+    let p = Place {}
+    let .Some(all) = std.json.Cursor.new(bytes).get_field("attributes")? else { return p }
+    if all.get_field("minecraft:audio/background_music")? is .Some(c) {
+        p.themes = .Some(Themes { usual: theme(c, "default")?, creative: theme(c, "creative")?, underwater: theme(c, "underwater")? })
+    }
+    if all.get_field("minecraft:audio/music_volume")? is .Some(c) { p.volume = .Some(std.num.parse_f32_bytes(c.raw()?)?) }
+    if all.get_field("minecraft:audio/ambient_sounds")? is .Some(c) { p.sounds = .Some(sounds(c)?) }
+    p
+}
+
+pub fn Places.load(root: str, dimension: str, biomes: Vec<str>) -> Places
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let out = Places { base: read(root, "dimension_type", dimension)?, biomes: [] }
+    for biome in biomes { out.biomes.push(read(root, "worldgen/biome", biome)?) }
+    out
+}
+
+pub fn Places.theme(p: Places, biome: u64, creative: bool, underwater: bool) -> Option<Theme> {
+    let own = p.biomes[biome].themes.clone() ?? (p.base.themes.clone() ?? return .None)
+    if underwater && own.underwater.is_some() { return move own.underwater }
+    if creative && own.creative.is_some() { return move own.creative }
+    move own.usual
+}
+
+pub fn Places.sounds(p: Places, biome: u64) -> Sounds { p.biomes[biome].sounds.clone() ?? (p.base.sounds.clone() ?? Sounds {}) }
+
+pub fn Places.volume(p: Places, biome: u64) -> f32 { minecraft.mth.clamp(p.biomes[biome].volume ?? (p.base.volume ?? 1.0), 0.0, 1.0) }

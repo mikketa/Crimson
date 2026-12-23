@@ -1,0 +1,138 @@
+// What a place sounds like around the player: port of BiomeAmbientSoundsHandler, UnderwaterAmbientSoundHandler, BubbleColumnAmbientSoundHandler
+// and of the sounds of LocalPlayer when its eyes enter or leave water.
+// Call `tick` once per tick, right after the player's, with the random of the level, which the game shares with everything else that draws there.
+// `before` is where the player was before that tick: the game plays the sound of the dive before it moves the player.
+// `light` gives the sky light then the block light of a position. The mood of caves grows in the dark, and `moodiness` is what the F3 screen shows.
+namespace minecraft.ambience
+
+@derive(Copy)
+pub struct Surroundings { before: minecraft.phys.Vec3, at: minecraft.phys.Vec3, eye: f64, underwater: bool, column: Option<bool> }
+
+pub struct Ambience {
+    moodiness: f32
+    repeated: Option<str>
+    loops: Vec<(str, u64)>
+    rest: i32
+    underwater: bool
+    in_column: bool
+    fresh: bool
+}
+
+pub fn Ambience.new() -> Ambience { Ambience { moodiness: 0.0, repeated: .None, loops: [], rest: 0, underwater: false, in_column: false, fresh: true } }
+
+pub fn column<L: minecraft.collision.Level>(level: L, states: minecraft.block.States, box: minecraft.phys.Aabb) -> Option<bool> {
+    let lift = -0.4f32.to_f64()
+    let low = minecraft.phys.Vec3 { x: box.x0 + 1.0e-6, y: box.y0 - lift + 1.0e-6, z: box.z0 + 1.0e-6 }.block()
+    let high = minecraft.phys.Vec3 { x: box.x1 - 1.0e-6, y: box.y1 + lift - 1.0e-6, z: box.z1 - 1.0e-6 }.block()
+    for z in low.z..=high.z {
+        for y in low.y..=high.y {
+            for x in low.x..=high.x {
+                let state = level.block(minecraft.phys.Pos { x: x, y: y, z: z })
+                if states.name(state) == "minecraft:bubble_column" { return .Some((states.get(state, "drag") ?? "true") == "true") }
+            }
+        }
+    }
+    .None
+}
+
+fn heard(mut e: minecraft.sound_engine.Engine, event: str, source: minecraft.sound_engine.Source, at: minecraft.phys.Vec3, mut random: minecraft.random.RandomSource) {
+    let _ = e.play(minecraft.sound_engine.placed(event, source, 1.0, 1.0, at, random.next_long()))
+}
+
+fn unending(event: str, motion: minecraft.sound_engine.Motion) -> minecraft.sound_engine.Instance {
+    minecraft.sound_engine.Instance { event: event.clone(), source: .Ambient, looping: true, relative: true, motion: motion }
+}
+
+fn Ambience.dive(mut a: Ambience, mut e: minecraft.sound_engine.Engine, s: Surroundings, mut random: minecraft.random.RandomSource) {
+    if s.underwater && !a.underwater {
+        heard(mut e, "ambient.underwater.enter", .Ambient, s.before, mut random)
+        let _ = e.play(unending("ambient.underwater.loop", .Underwater { count: 0 }))
+    }
+    if !s.underwater && a.underwater { heard(mut e, "ambient.underwater.exit", .Ambient, s.before, mut random) }
+    a.underwater = s.underwater
+    a.rest -= 1
+    if a.rest > 0 || !s.underwater { return }
+    let rare = random.next_float()
+    let event = if rare < 1.0e-4 {
+        "ambient.underwater.loop.additions.ultra_rare"
+    } else if rare < 0.001 {
+        "ambient.underwater.loop.additions.rare"
+    } else if rare < 0.01 {
+        "ambient.underwater.loop.additions"
+    } else {
+        return
+    }
+    a.rest = 0
+    let _ = e.play(minecraft.sound_engine.Instance { event: event.clone(), source: .Ambient, relative: true, motion: .WhileUnderwater })
+}
+
+fn Ambience.rise(mut a: Ambience, mut e: minecraft.sound_engine.Engine, s: Surroundings, mut random: minecraft.random.RandomSource) {
+    if s.column is .Some(down) {
+        if !a.in_column && !a.fresh {
+            let event = if down { "block.bubble_column.whirlpool_inside" } else { "block.bubble_column.upwards_inside" }
+            heard(mut e, event, .Players, s.at, mut random)
+        }
+    }
+    a.in_column = s.column.is_some()
+    a.fresh = false
+}
+
+fn Ambience.keep(mut a: Ambience, mut e: minecraft.sound_engine.Engine, wanted: Option<str>) {
+    a.loops.retain { known => !e.has_ended(known.1) }
+    if wanted == a.repeated { return }
+    a.repeated = wanted.clone()
+    for known in a.loops { e.fade(known.1, false) }
+    let .Some(event) = wanted else { return }
+    for known in a.loops {
+        if known.0 == event {
+            e.fade(known.1, true)
+            return
+        }
+    }
+    let started = e.play(unending(event, .Fading { step: 0, count: 0 }))
+    a.loops.push((event.clone(), started.0))
+    e.fade(started.0, true)
+}
+
+fn Ambience.brood(
+    mut a: Ambience, mut e: minecraft.sound_engine.Engine, s: Surroundings, mood: minecraft.sound_places.Mood
+    light: |i32, i32, i32| -> (i32, i32) from {}, mut random: minecraft.random.RandomSource,
+) {
+    let span = mood.extent * 2 + 1
+    let extent = mood.extent.to_f64()
+    let x = s.at.x + random.next_int_bounded(span).to_f64() - extent
+    let y = s.eye + random.next_int_bounded(span).to_f64() - extent
+    let z = s.at.z + random.next_int_bounded(span).to_f64() - extent
+    let p = minecraft.phys.Vec3 { x: x, y: y, z: z }.block()
+    let found = light(p.x, p.y, p.z)
+    a.moodiness = if found.0 > 0 {
+        a.moodiness - found.0.to_f32() / 15.0 * 0.001
+    } else {
+        a.moodiness - (found.1 - 1).to_f32() / mood.delay.to_f32()
+    }
+    if a.moodiness < 1.0 {
+        a.moodiness = minecraft.mth.max(a.moodiness, 0.0)
+        return
+    }
+    let dx = p.x.to_f64() + 0.5 - s.at.x
+    let dy = p.y.to_f64() + 0.5 - s.eye
+    let dz = p.z.to_f64() + 0.5 - s.at.z
+    let distance = (dx * dx + dy * dy + dz * dz).sqrt()
+    let far = distance + mood.offset
+    let at = minecraft.phys.Vec3 { x: s.at.x + dx / distance * far, y: s.eye + dy / distance * far, z: s.at.z + dz / distance * far }
+    let _ = e.play_drawing(minecraft.sound_engine.Instance { event: mood.event.clone(), source: .Ambient, at: at }, mut random)
+    a.moodiness = 0.0
+}
+
+pub fn Ambience.tick(
+    mut a: Ambience, mut e: minecraft.sound_engine.Engine, s: Surroundings, sounds: minecraft.sound_places.Sounds
+    light: |i32, i32, i32| -> (i32, i32) from {}, mut random: minecraft.random.RandomSource,
+) {
+    a.dive(mut e, s, mut random)
+    a.rise(mut e, s, mut random)
+    a.keep(mut e, sounds.repeated)
+    for own in sounds.additions {
+        if random.next_double() < own.chance { let _ = e.play(minecraft.sound_engine.ambience(own.event)) }
+    }
+    if sounds.mood is .Some(mood) { a.brood(mut e, s, mood, light, mut random) }
+}

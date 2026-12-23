@@ -1,0 +1,103 @@
+// When music starts, stops and fades: port of MusicManager and of the music that Minecraft.getSituationalMusic asks for.
+// Each tick, before `Engine.tick`, call `tick` with the theme that the place wants, from `minecraft.sound_places`, and with its volume.
+// `MENU` is for the title screen, and `DRAGON` for the End while the bar of the dragon asks for music. Both have a volume of 1.
+// `loading` holds back a new song while a world loads. `playing` names the song, for the box that announces it.
+namespace minecraft.music
+
+const FIRST_DELAY: i32 = 100
+
+@derive(Copy, Eq)
+pub enum Frequency { Default, Frequent, Constant }
+
+pub struct Music {
+    random: minecraft.random.RandomSource
+    song: Option<(u64, str)>
+    frequency: Frequency
+    gain: f32
+    wait: i32
+    volume: f32
+}
+
+pub fn menu() -> minecraft.sound_places.Theme { minecraft.sound_places.Theme { event: "music.menu", least: 20, most: 600, replaces: true } }
+
+pub fn dragon() -> minecraft.sound_places.Theme { minecraft.sound_places.Theme { event: "music.dragon", least: 0, most: 0, replaces: true } }
+
+pub fn Music.new(seed: i64) -> Music {
+    Music { random: minecraft.random.RandomSource.legacy(seed), song: .None, frequency: .Default, gain: 1.0, wait: FIRST_DELAY, volume: 1.0 }
+}
+
+fn between(mut random: minecraft.random.RandomSource, low: i32, high: i32) -> i32 {
+    if low >= high { low } else { random.next_int_bounded(high - low + 1) + low }
+}
+
+fn Music.pause(mut m: Music, wanted: Option<minecraft.sound_places.Theme>) -> i32 {
+    let longest: i32 = match m.frequency {
+        .Default => 24000,
+        .Frequent => 12000,
+        .Constant => 0,
+    }
+    let .Some(theme) = wanted else { return longest }
+    if m.frequency == .Constant { return 100 }
+    between(mut m.random, std.num.min(theme.least, longest), std.num.min(theme.most, longest))
+}
+
+pub fn Music.set_frequency(mut m: Music, frequency: Frequency, wanted: Option<minecraft.sound_places.Theme>) {
+    m.frequency = frequency
+    m.wait = m.pause(wanted)
+}
+
+pub fn Music.stop(mut m: Music, mut e: minecraft.sound_engine.Engine, wanted: Option<minecraft.sound_places.Theme>) {
+    if m.song is .Some(song) { e.stop(song.0) }
+    m.song = .None
+    m.wait = m.pause(wanted) + FIRST_DELAY
+}
+
+fn Music.fade(mut m: Music, mut e: minecraft.sound_engine.Engine, wanted: Option<minecraft.sound_places.Theme>, volume: f32) -> bool {
+    if m.gain < volume {
+        m.gain = m.gain + minecraft.mth.clamp(m.gain, 5.0e-4, 0.005)
+        if m.gain > volume { m.gain = volume }
+    } else {
+        m.gain = 0.03f32 * volume + 0.97f32 * m.gain
+        if (m.gain - volume).abs() < 1.0e-4 || m.gain < volume { m.gain = volume }
+    }
+    m.gain = minecraft.mth.clamp(m.gain, 0.0, 1.0)
+    if m.gain <= 1.0e-4 {
+        m.stop(mut e, wanted)
+        return false
+    }
+    e.set_gain(.Music, m.gain)
+    true
+}
+
+pub fn Music.playing(m: Music, e: minecraft.sound_engine.Engine) -> Option<str> { if m.song is .Some(song) { e.name_of(song.0) } else { .None } }
+
+pub fn Music.start(mut m: Music, mut e: minecraft.sound_engine.Engine, theme: minecraft.sound_places.Theme) -> minecraft.sound_engine.Outcome {
+    let started = e.play(minecraft.sound_engine.music(theme.event))
+    m.song = .Some((started.0, theme.event.clone()))
+    m.wait = std.i32.MAX
+    started.1
+}
+
+pub fn Music.tick(mut m: Music, mut e: minecraft.sound_engine.Engine, wanted: Option<minecraft.sound_places.Theme>, volume: f32, loading: bool = false) {
+    let blended = m.volume + 1.0 * (volume - m.volume)
+    m.volume = volume
+    if m.song.is_some() && m.gain != blended { if !m.fade(mut e, wanted, blended) { return } }
+    let .Some(theme) = wanted else {
+        m.wait = std.num.max(m.wait, FIRST_DELAY)
+        return
+    }
+    if m.song is .Some(song) {
+        if theme.replaces && theme.event != song.1 {
+            e.stop(song.0)
+            m.wait = between(mut m.random, 0, theme.least / 2)
+        }
+        if !e.is_active(song.0) {
+            m.song = .None
+            m.wait = std.num.min(m.wait, m.pause(wanted))
+        }
+    }
+    m.wait = std.num.min(m.wait, theme.most)
+    if m.song.is_some() || loading { return }
+    m.wait -= 1
+    if m.wait <= 0 { let _ = m.start(mut e, theme) }
+}
