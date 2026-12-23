@@ -1,8 +1,8 @@
 // Tools, bone meal, buckets and fire used on blocks, in the same order as tools/ToolsOracle.java.
-// `feed` gives bone meal to every plant that takes it, `work` uses each tool on every block, `brew` uses buckets on cauldrons and `pour`
-// aims with buckets at small scenes. Each use compares the hand, the draws, the blocks, the drops and the waiting ticks. The upper half of
-// a small dripleaf is never alone, because bone meal on it crashes the game. A fungus is never left hanging in the air: it would drop in
-// the middle of the feature that grows beside it, and minecraft.living makes such drops after the feature.
+// `feed` gives bone meal to every plant that takes it, `work` uses each tool on every block, `combs` shears hives, `brew` uses buckets on
+// cauldrons and `pour` aims with buckets at small scenes. Each use compares the hand, the draws, the blocks, the drops and the waiting
+// ticks. The upper half of a small dripleaf is never alone, because bone meal on it crashes the game. A fungus is never left hanging in the
+// air: it would drop in the middle of the feature that grows beside it, and minecraft.living makes such drops after the feature.
 namespace minecraft.play_parity
 
 const FEED: str = """
@@ -190,6 +190,23 @@ fn Stage.work(mut t: Stage) {
     }
 }
 
+fn Stage.combs(mut t: Stage) {
+    for n in 0..60u64 {
+        let hive = t.block(if n % 2 == 0 { "beehive" } else { "bee_nest" })
+        let own = t.g.world.level.terrain.generator.states.block(hive)
+        let center = t.somewhere()
+        t.sweep(center, 4)
+        let state = t.any_state(own)
+        t.quietly(center, state)
+        t.stand(center)
+        t.hold(t.g.world.items.find("shears") ?? 0, 2)
+        let hit = t.hit(center, .Up)
+        t.use_on(hit)
+        t.dice()
+        t.look(center, 3)
+    }
+}
+
 fn Stage.brew(mut t: Stage) {
     for name in ["cauldron", "water_cauldron", "lava_cauldron", "powder_snow_cauldron"] {
         let block = t.g.world.level.terrain.generator.states.block(t.block(name))
@@ -260,6 +277,7 @@ pub fn dump_tools(mut b: std.bytes.Bytes, root: str)
     t.g.world.bodies.awake = true
     t.feed()
     t.work()
+    t.combs()
     t.brew()
     t.pour()
     b = std.mem.replace(mut t.out, std.bytes.Bytes.new())

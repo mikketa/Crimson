@@ -164,6 +164,20 @@ public class ToolsOracle extends AliveOracle {
         }
     }
 
+    static void combs() {
+        for (int n = 0; n < 60; n++) {
+            Block hive = n % 2 == 0 ? Blocks.BEEHIVE : Blocks.BEE_NEST;
+            BlockPos center = somewhere();
+            clear(center, 4);
+            quietly(center, anyState(hive));
+            stand(center);
+            hold(Items.SHEARS, 2);
+            use(hit(center, Direction.UP));
+            dice();
+            look(center, 3);
+        }
+    }
+
     static void brew() {
         for (String name : List.of("cauldron", "water_cauldron", "lava_cauldron", "powder_snow_cauldron")) {
             Block block = block(name);
@@ -222,6 +236,7 @@ public class ToolsOracle extends AliveOracle {
             level.getServer().getGameRules().set(net.minecraft.world.level.gamerules.GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, -1, level.getServer());
             feed();
             work();
+            combs();
             brew();
             pour();
         } catch (Exception e) {

@@ -1,5 +1,6 @@
 // The living world on its own, in the same order as tools/AliveOracle.java: random ticks of every block that has them, fire and lava,
-// saplings that become trees, and whole chunks that tick under changing weather, time of day and biomes.
+// saplings that become trees, whole chunks that tick under changing weather, time of day and biomes, and
+// cauldrons that rain and snow fill.
 namespace minecraft.play_parity
 
 const GROUND: str = """
@@ -252,6 +253,29 @@ fn Stage.seasons(mut t: Stage) {
     }
 }
 
+fn Stage.basins(mut t: Stage) {
+    for _ in 0..12u64 {
+        let center = minecraft.pos.at(0, 200, 0)
+        t.wipe(center)
+        t.climate()
+        for z in -10..=10i32 {
+            for x in -10..=10i32 {
+                let kind = t.one_of("cauldron water_cauldron powder_snow_cauldron")
+                let own = t.g.world.level.terrain.generator.states.block(kind)
+                let state = t.any_state(own)
+                t.quietly(center.offset(x, 0, z), state)
+            }
+        }
+        t.g.world.settle()
+        t.g.world.random_speed = 30
+        t.g.world.ticking = [(-1, -1), (-1, 0), (0, -1), (0, 0)]
+        for _ in 0..30u64 { t.tick() }
+        t.survey(center)
+        t.g.world.ticking.clear()
+        t.lacks()
+    }
+}
+
 pub fn dump_alive(mut b: std.bytes.Bytes, root: str)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -264,5 +288,6 @@ pub fn dump_alive(mut b: std.bytes.Bytes, root: str)
     t.gates()
     t.woods()
     t.seasons()
+    t.basins()
     b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
 }

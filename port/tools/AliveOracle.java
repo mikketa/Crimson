@@ -28,6 +28,7 @@ public class AliveOracle extends PlayOracle {
         "plains", "snowy_plains", "jungle", "desert", "frozen_peaks", "swamp", "forest", "mushroom_fields", "flower_forest",
         "pale_garden",
     };
+    static final String[] BASINS = {"cauldron", "water_cauldron", "powder_snow_cauldron"};
     static final String[] FUEL = {
         "oak_planks", "oak_log", "white_wool", "oak_leaves", "netherrack", "short_grass", "hay_block", "bookshelf", "coal_block",
         "vine", "soul_sand", "stone", "oak_stairs", "air", "air", "air", "magma_block", "chest", "obsidian", "oak_door",
@@ -243,6 +244,23 @@ public class AliveOracle extends PlayOracle {
         }
     }
 
+    static void basins() throws Exception {
+        still();
+        for (int n = 0; n < 12; n++) {
+            BlockPos center = new BlockPos(0, 200, 0);
+            wipe(center);
+            climate();
+            for (int z = -10; z <= 10; z++) for (int x = -10; x <= 10; x++) {
+                quietly(center.offset(x, 0, z), anyState(oneOf(BASINS).getBlock()));
+            }
+            light.runLightUpdates();
+            speed = 30;
+            for (int i = 0; i < 30; i++) pass();
+            speed = 0;
+            survey(center);
+        }
+    }
+
     static void live(WorldOracle.Server server) {
         try {
             open(server);
@@ -253,6 +271,7 @@ public class AliveOracle extends PlayOracle {
             gates();
             woods();
             seasons();
+            basins();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
