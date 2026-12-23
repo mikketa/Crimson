@@ -1,0 +1,139 @@
+// Everything that is heard around a player, for a window. Make a `Sound` with the player's own sounds, those that the launcher downloaded, and with
+// the data of the game. Then:
+//   `tick` 20 times a second, after the ticks of minecraft.play and of the player, with what changed and happened during them. It gives back the
+//   half hearts lost by falling, which nothing else counts yet,
+//   `render` as often as the speakers need: it gives stereo samples between -1 and 1, left then right, 48 000 pairs a second.
+// `Moment.changes` are the blocks that changed, with what they were. `Moment.used` is the item in hand when the player used something in this tick.
+// In a menu, or while the game is paused, call `idle` instead of `tick`. `engine` is there for other sounds and for the volumes of the options.
+namespace minecraft.sound
+
+const LISTENED: [minecraft.sound_engine.Source; 2] = [minecraft.sound_engine.Source.Music, minecraft.sound_engine.Source.Ui]
+
+@derive(Copy)
+pub struct Change { at: minecraft.pos.Pos, old: minecraft.block.State, new: minecraft.block.State }
+
+pub struct Moment {
+    changes: Vec<Change> = [], events: Vec<minecraft.living.Event> = [], used: Option<u32> = .None, fireflies: bool = false, fight: bool = false
+    rain: f32 = 0.0
+}
+
+pub struct Sound {
+    engine: minecraft.sound_engine.Engine
+    mixer: minecraft.mixer.Mixer
+    listener: minecraft.mixer.Listener
+    music: minecraft.music.Music
+    places: minecraft.sound_places.Places
+    ambience: minecraft.ambience.Ambience
+    steps: minecraft.sound_steps.Steps
+    nature: minecraft.sound_nature.Nature
+    kinds: minecraft.sound_blocks.Kinds
+    digging: minecraft.sound_events.Digging
+    random: minecraft.random.RandomSource
+    level_random: minecraft.random.RandomSource
+    paused: bool = false
+}
+
+impl minecraft.sound_nature.Land for minecraft.living.World {
+    fn state(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State { s.get(minecraft.pos.at(pos.x, pos.y, pos.z)) }
+    fn height(s: Self, kind: minecraft.level.Heightmap, x: i32, z: i32) -> i32 { s.level.height(kind, x, z) }
+    fn rains(s: Self, pos: minecraft.phys.Pos) -> bool {
+        for (x, z) in [(pos.x - 4, pos.z - 4), (pos.x + 4, pos.z - 4), (pos.x - 4, pos.z + 4), (pos.x + 4, pos.z + 4)] {
+            if s.level.slot(x >> 4, z >> 4) == minecraft.level.UNLOADED { return false }
+        }
+        let biome = s.level.biome(minecraft.pos.at(pos.x, pos.y, pos.z))
+        let biomes: view minecraft.biome.Biomes = s.level.terrain.biomes
+        biomes.list[biome].has_precipitation && biomes.warm_enough_to_rain(biome, pos.x, pos.y, pos.z, s.level.world.sea_level)
+    }
+}
+
+pub fn Sound.new(assets: str, index: str, root: str, dimension: str, play: minecraft.play.Play, seed: i64) -> Sound
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let states: view minecraft.block.States = play.world.level.terrain.generator.states
+    let names: Vec<str> = []
+    for biome in play.world.level.terrain.biomes.list { names.push(biome.name.clone()) }
+    let tags = minecraft.block_tags.Tags.new(root)
+    let steps = minecraft.sound_steps.Steps.new(mut tags, states)?
+    let nature = minecraft.sound_nature.Nature.new(mut tags, states)?
+    Sound {
+        engine: minecraft.sound_engine.Engine.new(minecraft.sound_library.Library.load(assets, index)?, seed), mixer: minecraft.mixer.Mixer.new()
+        listener: minecraft.mixer.Listener.facing(minecraft.phys.ZERO, 0.0, 0.0), music: minecraft.music.Music.new(seed)
+        places: minecraft.sound_places.Places.load(root, dimension, names)?, ambience: minecraft.ambience.Ambience.new(), steps: move steps, nature: move nature
+        kinds: minecraft.sound_blocks.Kinds.new(states), digging: minecraft.sound_events.Digging.new(), random: minecraft.random.RandomSource.legacy(seed)
+        level_random: minecraft.random.RandomSource.legacy(seed)
+    }
+}
+
+fn biome(world: minecraft.living.World, at: minecraft.phys.Pos) -> Option<u64> {
+    let slot = world.level.slot(at.x >> 4, at.z >> 4)
+    if slot == minecraft.level.UNLOADED { return .None }
+    let s: view minecraft.level.Slot = world.level.slots[slot]
+    let level = std.num.clamp((at.y - world.level.terrain.generator.world_min_y) >> 2, 0, (s.chunk.height >> 2) - 1)
+    .Some(s.biomes[(((at.x >> 2) & 3) + (((at.z >> 2) & 3) + level * 4) * 4).to_u64()].to_u64())
+}
+
+fn Sound.blocks(mut s: Sound, mut heard: Vec<minecraft.sound_engine.Instance>, play: minecraft.play.Play, moment: Moment) {
+    let states: view minecraft.block.States = play.world.level.terrain.generator.states
+    s.digging.tick(mut heard, s.kinds, play)
+    for event in moment.events {
+        if event is .Broken { at, state } { minecraft.sound_events.broken(mut heard, s.kinds, state, at, mut s.level_random) }
+    }
+    let used = moment.used
+    for c in moment.changes {
+        if used is .Some(item) && !states.same_block(c.old, c.new) && !c.new.is_air() && play.world.items.of_block[play.world.block_of(c.new)] == item {
+            minecraft.sound_events.placed(mut heard, s.kinds, c.new, c.at, mut s.level_random)
+            used = .None
+            continue
+        }
+        if (states.get(c.new, "half") ?? "") == "upper" { continue }
+        minecraft.sound_events.changed(mut heard, states, c.old, c.new, c.at, mut s.level_random)
+    }
+}
+
+pub fn Sound.tick(mut s: Sound, player: minecraft.player.Player, play: minecraft.play.Play, rules: minecraft.movement.Rules, moment: Moment) -> i32 {
+    if s.paused {
+        s.engine.resume()
+        s.paused = false
+    }
+    let states: view minecraft.block.States = play.world.level.terrain.generator.states
+    let heard: Vec<minecraft.sound_engine.Instance> = []
+    s.blocks(mut heard, play, moment)
+    let hurts = s.steps.tick(player, play.world, rules, s.kinds, mut s.random, mut heard)
+    for i in move heard { let _ = s.engine.play(move i) }
+    let here = biome(play.world, player.at.block())
+    let sounds = if here is .Some(b) { s.places.sounds(b) } else { minecraft.sound_places.Sounds {} }
+    let around = minecraft.ambience.Surroundings {
+        before: player.before, at: player.at, eye: player.eye().y, underwater: player.under_water, column: minecraft.ambience.column(play.world, states, player.box())
+    }
+    let light: view minecraft.light.Light = play.world.light
+    s.ambience.tick(mut s.engine, around, sounds, { x, y, z => (light.sky_light(x, y, z).to_i32(), light.block_light(x, y, z).to_i32()) }, mut s.level_random)
+    let ears = minecraft.sound_nature.Ears { heard: [], at: player.at, fireflies: moment.fireflies }
+    let camera = player.eye()
+    s.nature.rain(play.world, play.world.level.terrain.generator.world_min_y, camera, moment.rain, play.world.time, mut ears, mut s.level_random)
+    let r = minecraft.random.RandomSource.legacy(s.random.next_long())
+    s.nature.tick(play.world, states, camera.block(), mut ears, mut r, mut s.level_random)
+    for i in move std.mem.replace(mut ears.heard, []) { let _ = s.engine.play(move i) }
+    let over = biome(play.world, camera.block())
+    let theme: Option<minecraft.sound_places.Theme> = if moment.fight { .Some(minecraft.music.dragon()) } else if over is .Some(b) {
+        s.places.theme(b, play.creative, player.under_water)
+    } else { .None }
+    s.music.tick(mut s.engine, theme, if over is .Some(b) { s.places.volume(b) } else { 1.0 })
+    let bodies: Map<i32, minecraft.phys.Vec3> = Map.new()
+    let _ = bodies.put(0, player.at)
+    s.engine.tick(minecraft.sound_engine.Scene { underwater: player.under_water, camera: camera, bodies: move bodies })
+    s.look(camera, player.pitch, player.yaw)
+    hurts
+}
+
+pub fn Sound.look(mut s: Sound, at: minecraft.phys.Vec3, pitch: f32, yaw: f32) { s.listener = minecraft.mixer.Listener.facing(at, pitch, yaw) }
+
+pub fn Sound.idle(mut s: Sound, theme: Option<minecraft.sound_places.Theme> = .None) {
+    if !s.paused {
+        s.engine.pause_except(LISTENED)
+        s.paused = true
+    }
+    s.music.tick(mut s.engine, theme, 1.0)
+    s.engine.tick(minecraft.sound_engine.Scene { bodies: Map.new() }, true)
+}
+
+pub fn Sound.render(mut s: Sound, frames: u64) -> Vec<f32> needs { std.sys.Fs } { s.mixer.render(mut s.engine, s.listener, frames) }
