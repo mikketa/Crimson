@@ -1,0 +1,164 @@
+// The time of day and the weather, as far as blocks feel them: how dark the sky is, where rain and snow fall, and what they leave behind.
+// The clock follows World.tick. Rain and thunder go from 0 to 1 and stay as they are set: the game's own weather cycle isn't ported.
+// Eyeblossoms, turtle eggs and the light of the sky read the timelines of the dimension, and fire reads the biomes, from the player's data.
+namespace minecraft.living
+
+const NEVER: u64 = std.u64.MAX
+
+pub struct Weather {
+    clock: i64 = 0
+    advances: bool = true
+    rain: f32 = 0.0
+    thunder: f32 = 0.0
+    difficulty: i32 = 2
+    snow_layers: i32 = 1
+    fire_spreads: bool = true
+    darker: i32 = 0
+    dry: bool = false
+    swift_lava: bool = false
+    piglins: bool = false
+    sky: f32 = 15.0
+    light: Vec<minecraft.environment.Track> = []
+    hatching: Vec<minecraft.environment.Track> = []
+    blossoms: Vec<(i64, bool)> = []
+    day: i64 = 0
+    damp: Vec<bool> = []
+    endless: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Falling { Nothing, Rain, Snow }
+
+fn flag_of(c: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    let .Some(attributes) = c.get_field("attributes")? else { return false }
+    attributes.bool_or("minecraft:gameplay/$name", false)?
+}
+
+fn Weather.load(root: str, mut l: minecraft.level.Level) -> Weather
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let w = Weather { }
+    let text = std.sys.Fs.read_text(minecraft.environment.path_of(root, "dimension_type", l.terrain.dimension)?)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    w.dry = flag_of(c, "water_evaporates")?
+    w.swift_lava = flag_of(c, "fast_lava")?
+    w.piglins = flag_of(c, "nether_portal_spawns_piglin")?
+    if c.get_field("attributes")? is .Some(attributes) && attributes.get_field("minecraft:gameplay/sky_light_level")? is .Some(level) {
+        w.sky = minecraft.environment.number(level)?
+    }
+    let endless = c.str_or("infiniburn", "#minecraft:infiniburn_overworld")?
+    w.endless = l.traits.tag(l.terrain.generator.states, endless.replace("#minecraft:", ""))?
+    for biome in l.terrain.biomes.list {
+        let own = std.sys.Fs.read_text(minecraft.environment.path_of(root, "worldgen/biome", biome.name)?)?
+        let own_bytes = std.bytes.of_str(own)
+        w.damp.push(flag_of(std.json.Cursor.new(own_bytes), "increased_fire_burnout")?)
+    }
+    let names: Vec<str> = []
+    if c.get_field("timelines")? is .Some(timelines) { minecraft.environment.gather(root, timelines.as_str()?, mut names)? }
+    for name in names {
+        let own = std.sys.Fs.read_text(minecraft.environment.path_of(root, "timeline", name)?)?
+        let own_bytes = std.bytes.of_str(own)
+        let timeline = std.json.Cursor.new(own_bytes)
+        let period = timeline.i64_or("period_ticks", 0)?
+        let .Some(tracks) = timeline.get_field("tracks")? else { continue }
+        if tracks.get_field("minecraft:gameplay/sky_light_level")? is .Some(t) { w.light.push(minecraft.environment.read_track(t, NEVER, period)?) }
+        if tracks.get_field("minecraft:gameplay/turtle_egg_hatch_chance")? is .Some(t) { w.hatching.push(minecraft.environment.read_track(t, NEVER, period)?) }
+        if tracks.get_field("minecraft:gameplay/eyeblossom_open")? is .Some(t) {
+            w.day = period
+            let frames = t.field("keyframes")?
+            while frames.next_elem()? is .Some(frame) { w.blossoms.push((frame.field("ticks")?.as_i64()?, frame.field("value")?.as_bool()?)) }
+        }
+    }
+    w.darken()
+    w
+}
+
+fn along(alpha: f32, from: f32, to: f32) -> f32 { from + alpha * (to - from) }
+
+pub fn Weather.darken(mut w: Weather) {
+    let level = w.sky
+    for t in w.light { level = t.modifier.apply(NEVER, [level, 0.0, 0.0, 0.0], t.sample(w.clock))[0] }
+    let rain = w.rain * 1.0 - w.storm()
+    if rain > 0.0 { level = along(rain, level, along(0.3125, level, 4.0)) }
+    if w.storm() > 0.0 { level = along(w.storm(), level, along(0.52734375, level, 4.0)) }
+    w.darker = (15.0f32 - minecraft.mth.clamp(level, 0.0, 15.0)).to_i32()
+}
+
+fn Weather.storm(w: Weather) -> f32 { w.thunder * w.rain }
+
+pub fn Weather.is_raining(w: Weather) -> bool { w.rain.to_f64() > 0.2 }
+
+fn Weather.hatches(w: Weather) -> f32 {
+    let chance: f32 = 0.002
+    for t in w.hatching { chance = t.modifier.apply(NEVER, [chance, 0.0, 0.0, 0.0], t.sample(w.clock))[0] }
+    chance
+}
+
+fn Weather.opens(w: Weather) -> Option<bool> {
+    if w.blossoms.is_empty() { return .None }
+    let now = ((w.clock % w.day) + w.day) % w.day
+    let open = w.blossoms[w.blossoms.len() - 1].1
+    for (from, value) in w.blossoms {
+        if now >= from { open = value }
+    }
+    .Some(open)
+}
+
+fn World.is_damp(mut w: World, p: minecraft.pos.Pos) -> bool {
+    w.focus(p)
+    w.weather.damp[w.level.biome(p)]
+}
+
+fn World.falling_on(mut w: World, biome: u64, p: minecraft.pos.Pos) -> Falling {
+    if !w.level.terrain.biomes.list[biome].has_precipitation { return .Nothing }
+    if w.level.terrain.biomes.warm_enough_to_rain(biome, p.x, p.y, p.z, w.level.world.sea_level) { .Rain } else { .Snow }
+}
+
+pub fn World.rains_on(mut w: World, p: minecraft.pos.Pos) -> bool {
+    if !w.weather.is_raining() || w.light.sky_light(p.x, p.y, p.z) < 15 { return false }
+    w.focus(p)
+    if w.level.height(.MotionBlocking, p.x, p.z) > p.y { return false }
+    w.falling_on(w.level.biome(p), p) == .Rain
+}
+
+fn World.holds_water(w: World, p: minecraft.pos.Pos) -> bool { w.is_water(w.fluid(p)) }
+
+fn World.freeze_or_snow(mut w: World, x: i32, z: i32) {
+    w.focus(minecraft.pos.at(x, 0, z))
+    let top = minecraft.pos.at(x, w.level.height(.MotionBlocking, x, z), z)
+    let below = top.below()
+    let biome = w.level.biome(top)
+    if w.level.freezes(biome, below) && w.light.block_light(x, below.y, z) < 10 {
+        let shore = false
+        for side in minecraft.survival.HORIZONTAL { shore = shore || !w.holds_water(below.plus(minecraft.survival.step(side))) }
+        if shore { let _ = w.set(below, w.named("ice")) }
+    }
+    if !w.weather.is_raining() { return }
+    if w.weather.snow_layers > 0 && w.level.snows(biome, top) && w.light.block_light(x, top.y, z) < 10 {
+        let state = w.get(top)
+        if w.level.traits.is_snow(state) {
+            let layers = w.number(state, "layers")
+            if layers < std.num.min(w.weather.snow_layers, 8) {
+                let next = w.with(state, "layers", "${layers + 1}")
+                w.push_up(state, next, top)
+                let _ = w.set(top, next)
+            }
+        } else { let _ = w.set(top, w.named("snow")) }
+    }
+    let falls = w.falling_on(biome, below)
+    if falls != .Nothing { w.fill_cauldron(below, falls) }
+}
+
+fn World.fill_cauldron(mut w: World, p: minecraft.pos.Pos, falls: Falling) {
+    let state = w.get(p)
+    let name = w.short_name(state)
+    if name != "cauldron" && name != "water_cauldron" && name != "powder_snow_cauldron" { return }
+    if w.chance() >= (if falls == .Rain { 0.05f32 } else { 0.1f32 }) { return }
+    if name == "cauldron" {
+        let _ = w.set(p, w.named(if falls == .Rain { "water_cauldron" } else { "powder_snow_cauldron" }))
+    } else if !w.is(state, "level", "3") && (name == "water_cauldron") == (falls == .Rain) {
+        let _ = w.set(p, w.cycled(state, "level"))
+    }
+}

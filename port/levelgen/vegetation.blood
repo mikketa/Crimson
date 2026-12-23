@@ -134,7 +134,9 @@ fn Recipes.simple_block(r: Recipes, mut l: minecraft.level.Level, mut random: mi
         let upper = soaked(l, l.terrain.generator.states.with(state, "half", "upper"), p.above())
         let _ = l.set(p.above(), upper)
     } else if l.terrain.generator.states.same_block(state, l.carpet) {
+        if l.watched { l.random = random.clone() }
         lay_carpet(mut l, p)
+        if l.watched { random = l.random.clone() }
     } else {
         let _ = l.set(p, state)
     }

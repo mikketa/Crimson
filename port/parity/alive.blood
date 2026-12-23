@@ -1,0 +1,272 @@
+// The living world on its own, in the same order as tools/AliveOracle.java: random ticks of every block that has them, fire and lava,
+// saplings that become trees, and whole chunks that tick under changing weather, time of day and biomes.
+namespace minecraft.play_parity
+
+const GROUND: str = """
+    grass_block dirt farmland sand soul_sand end_stone netherrack dripstone_block sulfur mud
+    stone jungle_log mycelium podzol budding_amethyst crimson_nylium oak_leaves moss_block
+    """
+const AROUND: str = """
+    air air air short_grass water torch glowstone stone dirt oak_leaves netherrack snow
+    copper_block weathered_copper oxidized_cut_copper poppy vine glass
+    """
+const LANDS: str = """
+    plains snowy_plains jungle desert frozen_peaks swamp forest mushroom_fields flower_forest
+    pale_garden
+    """
+const FUEL: str = """
+    oak_planks oak_log white_wool oak_leaves netherrack short_grass hay_block bookshelf coal_block
+    vine soul_sand stone oak_stairs air air air magma_block chest obsidian oak_door
+    """
+const SAPLINGS: str = """
+    oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling cherry_sapling dark_oak_sapling
+    pale_oak_sapling poplar_sapling mangrove_propagule
+    """
+
+fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in text.replace("\n", " ").split(" ") {
+        if !word.is_empty() { out.push(word.clone()) }
+    }
+    out
+}
+
+fn Stage.one_of(mut t: Stage, names: str) -> minecraft.block.State {
+    let list = words(names)
+    let i = t.roll(list.len().to_i32()).to_u64()
+    t.block(list[i])
+}
+
+fn Stage.climate(mut t: Stage) {
+    let rain = t.roll(3).to_f32() * 0.5
+    t.g.world.weather.rain = rain
+    t.g.world.weather.thunder = t.roll(2).to_f32()
+    t.g.world.weather.clock = t.roll(24000).to_i64()
+    t.g.world.weather.difficulty = t.roll(4)
+    t.g.world.weather.darken()
+    t.g.world.dice = t.roll(1000000)
+    let lands = words(LANDS)
+    let land = lands[t.roll(lands.len().to_i32()).to_u64()].clone()
+    let id: u32 = 0
+    for i in 0..t.g.world.level.terrain.biomes.list.len() {
+        if t.g.world.level.terrain.biomes.list[i].name == "minecraft:$land" { id = i.to_u32() }
+    }
+    for i in 0..t.g.world.level.slots.len() { t.g.world.level.slots[i].biomes = Vec.filled(1536, id) }
+}
+
+fn Stage.floor(mut t: Stage, center: minecraft.pos.Pos, radius: i32, state: minecraft.block.State) {
+    for z in -radius..=radius {
+        for x in -radius..=radius { t.quietly(center.offset(x, -1, z), state) }
+    }
+}
+
+fn Stage.near(mut t: Stage, center: minecraft.pos.Pos) -> minecraft.pos.Pos {
+    let x = t.roll(3) - 1
+    let y = t.roll(3) - 1
+    let z = t.roll(3) - 1
+    center.offset(x, y, z)
+}
+
+fn Stage.sprout(mut t: Stage) {
+    for block in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        let first = t.g.world.level.terrain.generator.states.blocks[block].first
+        let count = t.g.world.level.terrain.generator.states.kinds[t.g.world.level.terrain.generator.states.blocks[block].kind].traits.len()
+        let ticks = false
+        for i in 0..count { ticks = ticks || t.g.world.level.terrain.generator.states.ticks_randomly(t.g.world.level.terrain.generator.states.at(first + i)) }
+        if !ticks { continue }
+        t.say("alive_block", text(t.g.world.level.terrain.generator.states.blocks[block].name[10..]))
+        for n in 0..24u64 {
+            let center = t.somewhere()
+            t.clear(center, 8)
+            t.climate()
+            if n % 3 == 0 { t.scene(center, block, 1) } else {
+                let soil = t.one_of(GROUND)
+                t.floor(center, 2, soil)
+                for _ in 0..6u64 {
+                    let at = t.near(center)
+                    let state = if t.r.next_boolean() { t.one_of(AROUND) } else { t.any_state(block) }
+                    t.quietly(at, state)
+                }
+            }
+            let own = t.any_state(block)
+            t.quietly(center, own)
+            t.g.world.settle()
+            for i in 0..48u64 {
+                let at = if t.r.next_boolean() { center } else { t.near(center) }
+                t.seed()
+                t.g.world.random_tick(at)
+                if i % 8 == 7 { t.look(center, 4) }
+            }
+            for _ in 0..8u64 { t.tick() }
+            t.look(center, 6)
+            t.lacks()
+        }
+    }
+}
+
+fn Stage.blaze(mut t: Stage) {
+    for _ in 0..240u64 {
+        let center = t.somewhere()
+        t.clear(center, 9)
+        t.climate()
+        for y in -2..=2i32 {
+            for z in -2..=2i32 {
+                for x in -2..=2i32 {
+                    let state = t.one_of(FUEL)
+                    t.quietly(center.offset(x, y, z), state)
+                }
+            }
+        }
+        if t.roll(3) == 0 { t.quietly(center.offset(0, 2, 0), minecraft.block.LAVA) }
+        for _ in 0..3u64 {
+            let at = t.near(center)
+            t.seed()
+            let fire = t.g.world.fire_at(at)
+            let _ = t.g.world.set(at, fire)
+        }
+        t.look(center, 4)
+        for i in 0..160u64 {
+            t.tick()
+            if i % 20 == 0 {
+                t.seed()
+                t.g.world.random_tick(center.offset(0, 2, 0))
+            }
+            if i % 10 == 9 { t.look(center, 8) }
+        }
+        t.shine(center, 6)
+        t.lacks()
+    }
+}
+
+fn Stage.gates(mut t: Stage) {
+    for _ in 0..300u64 {
+        let center = t.somewhere()
+        t.clear(center, 7)
+        let wide = t.roll(4) + 1
+        let tall = t.roll(4) + 2
+        let on_x = t.r.next_boolean()
+        for i in -1..=wide {
+            for y in -1..=tall {
+                let rim = i == -1 || y == -1 || i == wide || y == tall
+                let corner = (i == -1 || i == wide) && (y == -1 || y == tall)
+                if !rim || (corner && t.r.next_boolean()) || t.roll(60) == 0 { continue }
+                t.quietly(if on_x { center.offset(i, y, 0) } else { center.offset(0, y, i) }, t.block("obsidian"))
+            }
+        }
+        let along = t.roll(wide)
+        let at = if on_x { center.offset(along, 0, 0) } else { center.offset(0, 0, along) }
+        t.seed()
+        let _ = t.g.world.set(at, t.g.world.fire_at(at))
+        t.look(center, 6)
+        let side = t.roll(wide + 2) - 1
+        let up = t.roll(tall + 2) - 1
+        t.seed()
+        let _ = t.g.world.set(if on_x { center.offset(side, up, 0) } else { center.offset(0, up, side) }, minecraft.block.AIR)
+        t.look(center, 6)
+        t.lacks()
+    }
+}
+
+fn Stage.wipe(mut t: Stage, center: minecraft.pos.Pos) {
+    t.clear(center, 7)
+    for y in -4..=36i32 {
+        for z in -14..=14i32 {
+            for x in -14..=14i32 {
+                let p = center.offset(x, y, z)
+                if !t.g.world.get(p).is_air() { t.quietly(p, minecraft.block.AIR) }
+            }
+        }
+    }
+}
+
+fn Stage.survey(mut t: Stage, center: minecraft.pos.Pos) {
+    let out: u64 = 0
+    for y in -4..=36i32 {
+        for z in -14..=14i32 {
+            for x in -14..=14i32 { out = mix(out, t.g.world.get(center.offset(x, y, z)).id.to_u64()) }
+        }
+    }
+    t.say("alive_tree", out)
+    t.look(center, 3)
+}
+
+fn Stage.woods(mut t: Stage) {
+    for n in 0..200u64 {
+        let center = t.somewhere()
+        t.wipe(center)
+        t.climate()
+        t.g.world.weather.clock = 6000
+        t.g.world.weather.darken()
+        let soil = t.roll(4)
+        t.floor(center, 7, t.block(if soil == 0 { "podzol" } else if soil == 1 { "dirt" } else { "grass_block" }))
+        let sapling = t.block(words(SAPLINGS)[n % 10])
+        let square = t.r.next_boolean() || sapling == t.block("dark_oak_sapling") || sapling == t.block("pale_oak_sapling")
+        for i in 0..(if square { 4i32 } else { 1i32 }) { t.quietly(center.offset(i & 1, 0, i >> 1), sapling) }
+        for _ in 0..t.roll(5) {
+            let x = t.roll(5) - 2
+            let y = t.roll(5)
+            let at = center.offset(x, y, t.roll(5) - 2)
+            let state = t.one_of(AROUND)
+            if t.g.world.get(at).is_air() { t.quietly(at, state) }
+        }
+        t.g.world.settle()
+        for _ in 0..60u64 {
+            if t.g.world.block_of(t.g.world.get(center)) != t.g.world.block_of(sapling) { break }
+            t.seed()
+            t.g.world.random_tick(center)
+        }
+        t.survey(center)
+        for _ in 0..6u64 { t.tick() }
+        t.survey(center)
+        t.shine(center, 8)
+        t.lacks()
+    }
+}
+
+fn Stage.seasons(mut t: Stage) {
+    for _ in 0..60u64 {
+        let center = minecraft.pos.at(0, 200, 0)
+        t.wipe(center)
+        t.climate()
+        for z in -10..=10i32 {
+            for x in -10..=10i32 {
+                let soil = t.one_of(GROUND)
+                t.quietly(center.offset(x, -1, z), soil)
+                let above = t.one_of(AROUND)
+                if t.r.next_boolean() { t.quietly(center.offset(x, 0, z), above) }
+            }
+        }
+        for _ in 0..6u64 {
+            let x = t.roll(17) - 8
+            let at = center.offset(x, 0, t.roll(17) - 8)
+            let lava = t.r.next_boolean()
+            t.quietly(at, if lava { minecraft.block.LAVA } else { minecraft.block.WATER })
+        }
+        t.g.world.settle()
+        t.g.world.random_speed = 30
+        t.g.world.ticking = [(-1, -1), (-1, 0), (0, -1), (0, 0)]
+        for _ in 0..12u64 {
+            t.tick()
+            t.say("alive_dark", signed(t.g.world.weather.darker))
+            t.survey(center)
+        }
+        t.g.world.ticking.clear()
+        t.shine(center, 9)
+        t.lacks()
+    }
+}
+
+pub fn dump_alive(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.sprout()
+    t.blaze()
+    t.gates()
+    t.woods()
+    t.seasons()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}

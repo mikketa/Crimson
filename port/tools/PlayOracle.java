@@ -41,9 +41,9 @@ class PlayOracle {
     static final BlockPos ARENA = new BlockPos(0, 200, 0);
     static final Set<String> GAPS = Set.of(
         "comparator", "piston", "sticky_piston", "piston_head", "moving_piston", "dispenser", "dropper", "crafter", "tripwire", "tripwire_hook",
-        "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "frosted_ice", "creaking_heart", "tnt", "command_block", "chain_command_block",
-        "repeating_command_block", "structure_block", "test_block", "sniffer_egg", "dried_ghast", "nether_portal", "potent_sulfur", "frogspawn",
-        "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "fire", "void_air");
+        "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "creaking_heart", "command_block", "chain_command_block",
+        "repeating_command_block", "structure_block", "test_block", "sniffer_egg", "potent_sulfur", "frogspawn",
+        "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "void_air");
     static final Set<String> MENUS = Set.of(
         "furnace", "blast_furnace", "smoker", "barrel", "brewing_stand", "grindstone", "hopper", "loom", "stonecutter", "dragon_egg", "daylight_detector",
         "decorated_pot", "crafting_table", "cartography_table", "enchanting_table", "smithing_table", "beacon", "lectern", "jukebox", "respawn_anchor",
@@ -198,6 +198,8 @@ class PlayOracle {
                 hash = mix(mix(mix(hash, Double.doubleToRawLongBits(e.getX())), Double.doubleToRawLongBits(e.getY())), Double.doubleToRawLongBits(e.getZ()));
             } else if (e instanceof FallingBlockEntity falling) {
                 hash = mix(mix(hash, falling.getStartPos()), Block.getId(falling.getBlockState()));
+            } else if (e instanceof PrimedTnt tnt) {
+                hash = mix(mix(hash, tnt.blockPosition()), Double.doubleToRawLongBits(tnt.getDeltaMovement().x));
             } else if (e instanceof ExperienceOrb orb) {
                 try {
                     experience += (long) orb.getValue() * field(ExperienceOrb.class, "count").getInt(orb);
@@ -472,10 +474,12 @@ class PlayOracle {
         }
     }
 
-    static void dump() throws Exception {
+    static void dump() throws Exception { dump(PlayOracle::run); }
+
+    static void dump(java.util.function.Consumer<WorldOracle.Server> work) throws Exception {
         org.apache.logging.log4j.core.config.Configurator.setAllLevels("", org.apache.logging.log4j.Level.FATAL);
         try {
-            FeaturesOracle.serve(42, PlayOracle::run);
+            FeaturesOracle.serve(42, work);
         } catch (Throwable e) {
             e.printStackTrace(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.err), true));
             Runtime.getRuntime().halt(1);

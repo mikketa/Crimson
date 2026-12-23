@@ -5,11 +5,11 @@
 namespace minecraft.play_parity
 
 const QUIET: u32 = 818
-const GAPS: [str; 32] = [
+const GAPS: [str; 27] = [
     "comparator", "piston", "sticky_piston", "piston_head", "moving_piston", "dispenser", "dropper", "crafter", "tripwire",
-    "tripwire_hook", "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "frosted_ice", "creaking_heart", "tnt", "command_block",
-    "chain_command_block", "repeating_command_block", "structure_block", "test_block", "sniffer_egg", "dried_ghast", "nether_portal",
-    "potent_sulfur", "frogspawn", "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "fire", "void_air",
+    "tripwire_hook", "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "creaking_heart", "command_block",
+    "chain_command_block", "repeating_command_block", "structure_block", "test_block", "sniffer_egg",
+    "potent_sulfur", "frogspawn", "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "void_air",
 ]
 const MENUS: [str; 27] = [
     "furnace", "blast_furnace", "smoker", "barrel", "brewing_stand", "grindstone", "hopper", "loom", "stonecutter", "dragon_egg",
@@ -78,6 +78,7 @@ fn Stage.new(root: str) -> Stage
         }
     }
     world.settle()
+    world.weather.advances = false
     Stage {
         g: minecraft.play.Play.new(move world, false), r: minecraft.random.RandomSource.xoroshiro(263)
         player: minecraft.player.Player.new(minecraft.phys.Vec3 { x: 0.0, y: 0.0, z: 0.0 }), out: std.bytes.Bytes.new()
@@ -156,6 +157,7 @@ fn Stage.told(mut t: Stage) -> u64 {
                 out = mix(mix(mix(out, drop.at.x.to_bits()), drop.at.y.to_bits()), drop.at.z.to_bits())
             },
             .Falling { at, state } => { out = mix(spot(out, at), state.id.to_u64()) },
+            .Primed { at, turn } => { out = mix(spot(out, at), (minecraft.libm.sin(turn) * -1.0 * 0.02).to_bits()) },
             .Experience { at: _, amount } => { experience += amount },
             _ => (),
         }

@@ -1,0 +1,154 @@
+// Pointed dripstone and sulfur spikes that grow, and the water and lava that drip from them into cauldrons: port of SpeleothemBlock.
+namespace minecraft.living
+
+const WATER_DRIPS: f32 = 0.17578125
+const LAVA_DRIPS: f32 = 0.05859375
+
+fn World.hangs_down(w: World, state: minecraft.block.State) -> bool { minecraft.neighbors.points(w.level, state, .Down) }
+
+fn World.starts_spike(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool { w.hangs_down(state) && !w.same(w.get(p.above()), state) }
+
+fn World.spike_tip(w: World, state: minecraft.block.State, p: minecraft.pos.Pos, longest: i32) -> Option<minecraft.pos.Pos> {
+    if w.is(state, "thickness", "tip") { return .Some(p) }
+    for i in 1..longest {
+        let next = w.get(p.below(i))
+        if w.level.traits.has(w.soils.speleothems, next) && w.is(next, "thickness", "tip") { return .Some(p.below(i)) }
+        if !w.level.inside(p.y - i) || !w.same(next, state) || !w.hangs_down(next) { return .None }
+    }
+    .None
+}
+
+fn World.is_free_tip(w: World, state: minecraft.block.State) -> bool {
+    w.hangs_down(state) && w.is(state, "thickness", "tip") && !w.on(state, "waterlogged")
+}
+
+fn World.meets_tip(w: World, state: minecraft.block.State, block: minecraft.block.State, up: bool) -> bool {
+    w.same(state, block) && w.is(state, "thickness", "tip") && w.is(state, "vertical_direction", if up { "up" } else { "down" })
+}
+
+fn World.tip_can_grow(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let up = w.is(state, "vertical_direction", "up")
+    let ahead = if up { p.above() } else { p.below() }
+    let next = w.get(ahead)
+    w.fluid(ahead).kind == .Empty && (next.is_air() || w.meets_tip(next, state, !up))
+}
+
+fn World.grow_spike(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, longest: i32, drips: bool) {
+    let above = w.get(p.above())
+    if !w.named_like(above, if drips { "dripstone_block" } else { "sulfur" }) { return }
+    let water = w.fluid(p.above(2))
+    if drips && water.kind != .Water { return }
+    let tip = w.spike_tip(state, p, longest) ?? return
+    let end = w.get(tip)
+    if !w.is_free_tip(end) || !w.tip_can_grow(end, tip) { return }
+    if w.level.random.next_boolean() {
+        w.lengthen(state, tip, false)
+        return
+    }
+    for down in 1..=10i32 {
+        let at = tip.below(down)
+        let found = w.get(at)
+        if w.fluid(at).kind != .Empty { return }
+        if w.meets_tip(found, state, true) && w.tip_can_grow(found, at) {
+            w.lengthen(state, at, true)
+            return
+        }
+        let held = w.get(at.below())
+        let stands = w.supports(at.below(), .Up) || (w.same(held, state) && w.is(held, "vertical_direction", "up"))
+        if stands && !w.holds_water(at.below()) {
+            w.lengthen(state, at.below(), true)
+            return
+        }
+        if drips && !w.drips_through(found, at) { return }
+    }
+}
+
+fn World.lengthen(mut w: World, block: minecraft.block.State, from: minecraft.pos.Pos, up: bool) {
+    let at = if up { from.above() } else { from.below() }
+    let found = w.get(at)
+    if w.meets_tip(found, block, !up) {
+        let top = if up { at } else { at.above() }
+        let upper = if w.is(found, "vertical_direction", "up") { at.above() } else { at }
+        let _ = top
+        w.put_spike(block, upper, false, "tip_merge")
+        w.put_spike(block, upper.below(), true, "tip_merge")
+    } else if found.is_air() || w.named_like(found, "water") { w.put_spike(block, at, up, "tip") }
+}
+
+fn World.put_spike(mut w: World, block: minecraft.block.State, p: minecraft.pos.Pos, up: bool, thickness: str) {
+    let state = w.with(w.level.terrain.generator.states.default_of(block), "vertical_direction", if up { "up" } else { "down" })
+    let _ = w.set(p, w.switched(w.with(state, "thickness", thickness), "waterlogged", w.fluid(p).kind == .Water))
+}
+
+fn World.drips_through(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    if state.is_air() { return true }
+    if w.level.terrain.generator.states.solid_render(state) || w.fluid(p).kind != .Empty { return false }
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let drop = minecraft.phys.Aabb { x0: x + 0.375, y0: y, z0: z + 0.375, x1: x + 0.625, y1: y + 1.0, z1: z + 0.625 }
+    !w.shapes.meets(w.shapes.collision(state, minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }, minecraft.shapes.Viewer.nobody()), drop)
+}
+
+fn World.source_above(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Option<(minecraft.pos.Pos, minecraft.block.FluidKind, bool)> {
+    if !w.hangs_down(state) { return .None }
+    for i in 1..11i32 {
+        let next = w.get(p.above(i))
+        if w.same(next, state) {
+            if !w.hangs_down(next) { return .None }
+            continue
+        }
+        let at = p.above(i + 1)
+        let muddy = w.named_like(w.get(at), "mud")
+        return .Some((at, if muddy && !w.weather.dry { .Water } else { w.fluid(at).kind }, muddy))
+    }
+    .None
+}
+
+fn World.cauldron_takes(w: World, state: minecraft.block.State, fluid: minecraft.block.FluidKind) -> bool {
+    match w.short_name(state) {
+        "cauldron" => true,
+        "water_cauldron" => fluid == .Water,
+        _ => false,
+    }
+}
+
+fn World.drip(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, draw: f32) {
+    if draw > WATER_DRIPS || !w.starts_spike(state, p) { return }
+    let (source, fluid, muddy) = w.source_above(state, p) ?? return
+    if (fluid != .Water && fluid != .Lava) || draw >= (if fluid == .Water { WATER_DRIPS } else { LAVA_DRIPS }) { return }
+    let tip = w.spike_tip(state, p, 11) ?? return
+    if muddy && fluid == .Water {
+        let mud = w.get(source)
+        let clay = w.named("clay")
+        let _ = w.set(source, clay)
+        w.push_up(mud, clay, source)
+        return
+    }
+    for down in 1..11i32 {
+        let at = tip.below(down)
+        let found = w.get(at)
+        if w.cauldron_takes(found, fluid) {
+            w.ask(at, found, 50 + down)
+            return
+        }
+        if !w.level.inside(at.y) || !w.drips_through(found, at) { return }
+    }
+}
+
+fn World.tick_cauldron(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    for up in 1..11i32 {
+        let at = p.above(up)
+        let found = w.get(at)
+        if !w.is_free_tip(found) {
+            if !w.level.inside(at.y) || !w.drips_through(found, at) { return }
+            continue
+        }
+        let (_, fluid, _) = w.source_above(found, at) ?? return
+        if (fluid != .Water && fluid != .Lava) || !w.cauldron_takes(state, fluid) { return }
+        if w.named_like(state, "cauldron") {
+            let _ = w.set(p, w.named(if fluid == .Water { "water_cauldron" } else { "lava_cauldron" }))
+        } else if !w.is(state, "level", "3") { let _ = w.set(p, w.cycled(state, "level")) }
+        return
+    }
+}

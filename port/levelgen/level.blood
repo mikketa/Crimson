@@ -37,6 +37,13 @@ pub struct Slot {
 @derive(Copy)
 pub struct Change { at: minecraft.pos.Pos, state: minecraft.block.State, seen: bool }
 
+@derive(Copy)
+pub enum Written {
+    Set { at: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State, marked: bool }
+    Asked { at: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool }
+    Broken { at: minecraft.pos.Pos, old: minecraft.block.State }
+}
+
 pub struct Level {
     terrain: minecraft.terrain.Terrain
     traits: minecraft.traits.Traits
@@ -56,6 +63,8 @@ pub struct Level {
     climates: minecraft.structure_mobs.Climates
     random: minecraft.random.RandomSource
     changes: Vec<Change> = []
+    watched: bool = false
+    journal: Vec<Written> = []
 }
 
 pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
@@ -229,6 +238,7 @@ pub fn Level.set(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.Stat
         if state == minecraft.block.AIR && l.empty_section(slot, p.y) { return true }
         let i = l.slots[slot].chunk.index(p.x & 15, p.y, p.z & 15)
         if l.slots[slot].guard == .Lit { l.changes.push(Change { at: p, state: state, seen: true }) }
+        if l.watched { l.journal.push(.Set { at: p, old: l.slots[slot].chunk.blocks[i], state: state, marked: mark }) }
         l.follow_entity(slot, p, l.slots[slot].chunk.blocks[i], state)
         l.slots[slot].chunk.blocks[i] = state
         for map in 0..4u64 {
@@ -281,6 +291,7 @@ pub fn Level.set_in_section(mut l: Level, p: minecraft.pos.Pos, state: minecraft
 }
 
 pub fn Level.mark(mut l: Level, p: minecraft.pos.Pos) {
+    if l.watched { return }
     let slot = l.target(p)
     if slot != UNLOADED && l.inside(p.y) { l.slots[slot].chunk.update_fluid_later(p.x & 15, p.y, p.z & 15) }
 }
@@ -321,6 +332,10 @@ pub fn Level.schedule_fluid(mut l: Level, p: minecraft.pos.Pos) {
 }
 
 pub fn Level.schedule(mut l: Level, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool) {
+    if l.watched {
+        l.journal.push(.Asked { at: p, state: state, fluid: fluid })
+        return
+    }
     let slot = l.target(p)
     if slot == UNLOADED { return }
     if l.slots[slot].ticked.insert(l.tick_key(p, state, fluid)) {

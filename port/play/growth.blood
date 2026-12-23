@@ -1,0 +1,708 @@
+// What random ticks do to blocks: plants that grow and spread, leaves that fall, ice and snow that melt, copper that rusts, eggs that hatch.
+// Port of ServerLevel.tickChunk and of randomTick in each block, with every draw of the game in its order.
+// World.tick runs the chunks of "ticking", in that order. The game takes them in the order of a hash table, after it has tried to spawn
+// creatures, which draws numbers too. The first position that a world picks comes from "dice", which the game never saves.
+// Trees and giant mushrooms are in sprouts.blood, fire and lava in fire.blood, rain, snow and frost in weather.blood.
+namespace minecraft.living
+
+@derive(Copy)
+enum Growth {
+    Nothing
+    Bamboo
+    BambooShoot
+    Crop { last: i32, slow: bool }
+    Amethyst
+    Cactus
+    Chorus
+    Cocoa
+    DriedGhast
+    Eyeblossom { open: bool }
+    Potted { open: bool }
+    Farmland
+    Tip { chance: f64, up: bool, wet: bool, berries: bool }
+    Ice
+    Leaves
+    Lava
+    Propagule
+    Mushroom
+    Portal
+    Wart
+    Nylium
+    Pitcher
+    Spike { longest: i32, drips: bool }
+    Ore
+    Sapling
+    Snow
+    Spread { base: minecraft.block.State }
+    Stem { melon: bool }
+    Cane
+    Berries
+    Egg
+    Vine
+    Copper { age: i32, next: Option<minecraft.block.State> }
+}
+
+const COPPER: str = """
+    copper_block cut_copper chiseled_copper cut_copper_slab cut_copper_stairs copper_door copper_trapdoor copper_bars copper_grate copper_bulb
+    copper_lantern copper_chest copper_golem_statue lightning_rod copper_chain
+    """
+const RUST: [str; 4] = ["", "exposed_", "weathered_", "oxidized_"]
+
+@derive(Copy)
+struct Soils { crops: u64, moist: u64, pumpkin: u64, melon: u64, chorus: u64, chorus_plant: u64, sand: u64, snow: u64, speleothems: u64, frame: u64, stops_lava: u64, souls: u64 }
+
+fn Soils.new(mut t: minecraft.traits.Traits, s: minecraft.block.States) -> Soils
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Soils {
+        crops: t.tag(s, "grows_crops")?, moist: t.tag(s, "maintains_farmland")?, pumpkin: t.tag(s, "supports_pumpkin_stem_fruit")?
+        melon: t.tag(s, "supports_melon_stem_fruit")?, chorus: t.tag(s, "supports_chorus_flower")?, chorus_plant: t.tag(s, "supports_chorus_plant")?, sand: t.tag(s, "sand")?
+        snow: t.tag(s, "snow")?, speleothems: t.tag(s, "speleothems")?, frame: t.tag(s, "nether_portal_frame")?
+        stops_lava: t.tag(s, "blocks_lava_fire_spread")?, souls: t.tag(s, "soul_fire_base_blocks")?
+    }
+}
+
+fn growths_of(s: minecraft.block.States) -> Vec<Growth> {
+    let out: Vec<Growth> = []
+    for block in s.blocks {
+        let name = block.name[10..block.name.len()]
+        out.push(match name {
+            "bamboo" => .Bamboo,
+            "bamboo_sapling" => .BambooShoot,
+            "wheat" | "carrots" | "potatoes" => .Crop { last: 7, slow: false },
+            "beetroots" => .Crop { last: 3, slow: true },
+            "torchflower_crop" => .Crop { last: 2, slow: true },
+            "budding_amethyst" => .Amethyst,
+            "cactus" => .Cactus,
+            "chorus_flower" => .Chorus,
+            "cocoa" => .Cocoa,
+            "dried_ghast" => .DriedGhast,
+            "open_eyeblossom" => .Eyeblossom { open: true },
+            "closed_eyeblossom" => .Eyeblossom { open: false },
+            "potted_open_eyeblossom" => .Potted { open: true },
+            "potted_closed_eyeblossom" => .Potted { open: false },
+            "farmland" => .Farmland,
+            "kelp" => .Tip { chance: 0.14, up: true, wet: true, berries: false },
+            "twisting_vines" => .Tip { chance: 0.1, up: true, wet: false, berries: false },
+            "weeping_vines" => .Tip { chance: 0.1, up: false, wet: false, berries: false },
+            "cave_vines" => .Tip { chance: 0.1, up: false, wet: false, berries: true },
+            "ice" | "frosted_ice" => .Ice,
+            "lava" => .Lava,
+            "mangrove_propagule" => .Propagule,
+            "brown_mushroom" | "red_mushroom" => .Mushroom,
+            "nether_portal" => .Portal,
+            "nether_wart" => .Wart,
+            "crimson_nylium" | "warped_nylium" => .Nylium,
+            "pitcher_crop" => .Pitcher,
+            "pointed_dripstone" => .Spike { longest: 7, drips: true },
+            "sulfur_spike" => .Spike { longest: 2, drips: false },
+            "redstone_ore" | "deepslate_redstone_ore" => .Ore,
+            "snow" => .Snow,
+            "grass_block" | "mycelium" => .Spread { base: s.intern("dirt") },
+            "pumpkin_stem" => .Stem { melon: false },
+            "melon_stem" => .Stem { melon: true },
+            "sugar_cane" => .Cane,
+            "sweet_berry_bush" => .Berries,
+            "turtle_egg" => .Egg,
+            "vine" => .Vine,
+            _ => if name.ends_with("_leaves") { .Leaves } else if name.ends_with("_sapling") { .Sapling } else { .Nothing },
+        })
+    }
+    for word in COPPER.replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        let states: Vec<minecraft.block.State> = []
+        for i in 0..4u64 {
+            let name = if i > 0 && word == "copper_block" { "${RUST[i]}copper" } else { "${RUST[i]}$word" }
+            states.push(s.intern(name))
+        }
+        for i in 0..4u64 { out[s.block(states[i])] = .Copper { age: i.to_i32(), next: if i < 3 { .Some(states[i + 1]) } else { .None } } }
+    }
+    out
+}
+
+fn World.roll(mut w: World, bound: i32) -> i32 { w.level.random.next_int_bounded(bound) }
+
+fn World.chance(mut w: World) -> f32 { w.level.random.next_float() }
+
+fn World.is_air(w: World, p: minecraft.pos.Pos) -> bool { w.get(p).is_air() }
+
+fn World.named_like(w: World, state: minecraft.block.State, name: str) -> bool { w.level.terrain.generator.states.name(state)[10..] == name }
+
+fn World.light_here(w: World, p: minecraft.pos.Pos) -> i32 { w.light.brightness(p.x, p.y, p.z, w.weather.darker.to_u32()).to_i32() }
+
+fn World.any_way(mut w: World) -> minecraft.block.Side { minecraft.survival.HORIZONTAL[w.roll(4).to_u64()] }
+
+fn scan(low: minecraft.pos.Pos, high: minecraft.pos.Pos) -> Vec<minecraft.pos.Pos> {
+    let out: Vec<minecraft.pos.Pos> = []
+    for cx in low.x >> 4..=high.x >> 4 {
+        for cz in low.z >> 4..=high.z >> 4 {
+            for cy in low.y >> 4..=high.y >> 4 {
+                for y in std.num.max(low.y, cy * 16)..=std.num.min(high.y, cy * 16 + 15) {
+                    for z in std.num.max(low.z, cz * 16)..=std.num.min(high.z, cz * 16 + 15) {
+                        for x in std.num.max(low.x, cx * 16)..=std.num.min(high.x, cx * 16 + 15) { out.push(minecraft.pos.at(x, y, z)) }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn World.crowded(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let found: i32 = 0
+    for y in -1..=1i32 {
+        for z in -4..=4i32 {
+            for x in -4..=4i32 {
+                if w.same(w.get(p.offset(x, y, z)), state) { found += 1 }
+            }
+        }
+    }
+    found > 4
+}
+
+@overflow(wrap)
+fn World.pick(mut w: World, x: i32, y: i32, z: i32) -> minecraft.pos.Pos {
+    w.dice = w.dice * 3 + 1013904223
+    let value = w.dice >> 2
+    minecraft.pos.at(x + (value & 15), y + (value >> 16 & 15), z + (value >> 8 & 15))
+}
+
+pub fn World.tick_chunk(mut w: World, x: i32, z: i32) {
+    if w.level.slot(x, z) == minecraft.level.UNLOADED { return }
+    for _ in 0..w.random_speed {
+        if w.roll(48) == 0 {
+            let at = w.pick(x * 16, 0, z * 16)
+            w.freeze_or_snow(at.x, at.z)
+        }
+    }
+    let lowest = w.level.terrain.generator.world_min_y
+    for section in 0..(w.level.terrain.generator.world_height / 16).to_u64() {
+        if !w.is_busy(x, z, section) { continue }
+        for _ in 0..w.random_speed {
+            let p = w.pick(x * 16, lowest + section.to_i32() * 16, z * 16)
+            w.random_tick(p)
+        }
+    }
+}
+
+fn World.is_busy(w: World, x: i32, z: i32, section: u64) -> bool {
+    let slot = w.level.slot(x, z)
+    slot < w.busy.len() && w.busy[slot][section] > 0
+}
+
+fn World.census(w: World, chunk: minecraft.chunk.Chunk) -> Vec<i32> {
+    let s: view minecraft.block.States = w.level.terrain.generator.states
+    let lowest = w.level.terrain.generator.world_min_y
+    let counts: Vec<i32> = Vec.filled((w.level.terrain.generator.world_height / 16).to_u64(), 0)
+    for y in lowest..lowest + w.level.terrain.generator.world_height {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                if s.ticks_randomly(chunk.get(x, y, z)) { counts[((y - lowest) >> 4).to_u64()] += 1 }
+            }
+        }
+    }
+    counts
+}
+
+fn World.count(mut w: World, p: minecraft.pos.Pos, old: minecraft.block.State, state: minecraft.block.State) {
+    let was = w.level.terrain.generator.states.ticks_randomly(old)
+    let now = w.level.terrain.generator.states.ticks_randomly(state)
+    if was == now { return }
+    let section = ((p.y - w.level.terrain.generator.world_min_y) >> 4).to_u64()
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot < w.busy.len() { w.busy[slot][section] += if now { 1i32 } else { -1 } }
+}
+
+pub fn World.random_tick(mut w: World, p: minecraft.pos.Pos) {
+    let state = w.get(p)
+    if !w.level.terrain.generator.states.ticks_randomly(state) { return }
+    let growth = w.growths[w.block_of(state)]
+    match growth {
+        .Nothing => w.missing(state),
+        .Bamboo => {
+            if w.roll(3) != 0 || !w.is_air(p.above()) || w.brightness(p.above()) < 9 { return }
+            let height = w.bamboo_below(p) + 1
+            if height < 16 { w.grow_bamboo(state, p, height) }
+        },
+        .BambooShoot => if w.roll(3) == 0 && w.is_air(p.above()) && w.brightness(p.above()) >= 9 { w.sprout_bamboo(p) },
+        .Crop { last, slow } => {
+            if slow && w.roll(3) == 0 { return }
+            if w.brightness(p) < 9 { return }
+            let age = w.number(state, "age")
+            if age >= last { return }
+            let bound = (25.0f32 / w.growth_speed(state, p)).to_i32() + 1
+            if w.roll(bound) == 0 { let _ = w.set(p, w.aged(state, age + 1), 2) }
+        },
+        .Amethyst => w.grow_amethyst(p),
+        .Cactus => w.grow_cactus(state, p),
+        .Chorus => w.grow_chorus(state, p),
+        .Cocoa => if w.roll(5) == 0 { let _ = w.set(p, w.older(state), 2) },
+        .DriedGhast => {
+            if (w.on(state, "waterlogged") || !w.is(state, "hydration", "0")) && !w.blocks.is_waiting(p, w.block_of(state)) { w.ask(p, state, 5000) }
+        },
+        .Eyeblossom { open } => { let _ = w.turn_eyeblossom(state, p, open) },
+        .Potted { open } => {
+            let wanted = w.weather.opens() ?? open
+            if wanted == open { return }
+            let _ = w.set(p, w.named(if open { "potted_closed_eyeblossom" } else { "potted_open_eyeblossom" }))
+            w.trail()
+        },
+        .Farmland => w.dampen(state, p),
+        .Tip { chance, up, wet, berries } => {
+            if w.level.random.next_double() >= chance { return }
+            let next = if up { p.above() } else { p.below() }
+            if !w.takes_tip(next, wet) { return }
+            let grown = w.older(state)
+            if berries { grown = w.switched(grown, "berries", w.chance() < 0.11) }
+            let _ = w.set(next, grown)
+        },
+        .Ice => if w.light.block_light(p.x, p.y, p.z).to_i32() > 11 - w.level.terrain.generator.states.dampening(state).to_i32() { w.melt(p) },
+        .Leaves => {
+            w.drop(state, p, minecraft.items.NONE)
+            let _ = w.remove(p)
+        },
+        .Lava => {
+            w.spit_fire(p)
+            w.spit_fire(p)
+        },
+        .Propagule => {
+            if w.on(state, "hanging") { let _ = w.set(p, w.older(state), 2) } else if w.roll(7) == 0 { w.advance_tree(state, p) }
+        },
+        .Mushroom => w.spread_mushroom(state, p),
+        .Portal => {
+            if w.weather.difficulty == 0 || !w.weather.piglins { return }
+            if w.roll(2000) < w.weather.difficulty { w.note("minecraft:zombified_piglin") }
+        },
+        .Wart => if w.roll(10) == 0 { let _ = w.set(p, w.older(state), 2) },
+        .Nylium => if !w.breathes(state, p) { let _ = w.set(p, w.named("netherrack")) },
+        .Pitcher => {
+            let bound = (25.0f32 / w.growth_speed(state, p)).to_i32() + 1
+            if w.roll(bound) == 0 { w.grow_pitcher(state, p) }
+        },
+        .Spike { longest, drips } => {
+            if drips {
+                let draw = w.chance()
+                w.drip(state, p, draw)
+            }
+            if w.chance() < 0.011377778 && w.starts_spike(state, p) { w.grow_spike(state, p, longest, drips) }
+        },
+        .Ore => { let _ = w.set(p, w.switched(state, "lit", false)) },
+        .Sapling => if w.light_here(p.above()) >= 9 && w.roll(7) == 0 { w.advance_tree(state, p) },
+        .Snow => if w.light.block_light(p.x, p.y, p.z) > 11 {
+            w.drop(state, p, minecraft.items.NONE)
+            let _ = w.remove(p)
+        },
+        .Spread { base } => w.spread_grass(state, p, base),
+        .Stem { melon } => w.grow_stem(state, p, melon),
+        .Cane => {
+            if !w.is_air(p.above()) { return }
+            let height: i32 = 1
+            while w.same(w.get(p.below(height)), state) { height += 1 }
+            if height >= 3 { return }
+            if w.is(state, "age", "15") {
+                let _ = w.set(p.above(), w.level.terrain.generator.states.default_of(state))
+                let _ = w.set(p, w.with(state, "age", "0"), 260)
+            } else { let _ = w.set(p, w.older(state), 260) }
+        },
+        .Berries => if w.roll(5) == 0 && w.brightness(p.above()) >= 9 { let _ = w.set(p, w.older(state), 2) },
+        .Egg => w.crack_egg(state, p),
+        .Vine => w.spread_vine(state, p),
+        .Copper { age, next } => w.rust(state, p, age, next),
+    }
+}
+
+fn World.older(w: World, state: minecraft.block.State) -> minecraft.block.State { w.cycled(state, "age") }
+
+fn World.aged(w: World, state: minecraft.block.State, age: i32) -> minecraft.block.State {
+    if age == 2 && w.named_like(state, "torchflower_crop") { return w.named("torchflower") }
+    w.with(state, "age", "$age")
+}
+
+fn World.growth_speed(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> f32 {
+    let speed: f32 = 1.0
+    for x in -1..=1i32 {
+        for z in -1..=1i32 {
+            let soil = w.get(p.offset(x, -1, z))
+            let own: f32 = 0.0
+            if w.level.traits.has(w.soils.crops, soil) { own = if w.has(soil, "moisture") && !w.is(soil, "moisture", "0") { 3.0 } else { 1.0 } }
+            if x != 0 || z != 0 { own /= 4.0 }
+            speed += own
+        }
+    }
+    let along_x = w.same(w.get(p.offset(-1, 0, 0)), state) || w.same(w.get(p.offset(1, 0, 0)), state)
+    let along_z = w.same(w.get(p.offset(0, 0, -1)), state) || w.same(w.get(p.offset(0, 0, 1)), state)
+    let slanted = false
+    for (x, z) in [(-1i32, -1i32), (1, -1), (1, 1), (-1, 1)] { slanted = slanted || w.same(w.get(p.offset(x, 0, z)), state) }
+    if (along_x && along_z) || slanted { speed / 2.0 } else { speed }
+}
+
+fn World.bamboo_below(w: World, p: minecraft.pos.Pos) -> i32 {
+    let height: i32 = 0
+    while height < 16 && w.named_like(w.get(p.below(height + 1)), "bamboo") { height += 1 }
+    height
+}
+
+fn World.bamboo_above(w: World, p: minecraft.pos.Pos) -> i32 {
+    let height: i32 = 0
+    while height < 16 && w.named_like(w.get(p.above(height + 1)), "bamboo") { height += 1 }
+    height
+}
+
+fn World.sprout_bamboo(mut w: World, p: minecraft.pos.Pos) { let _ = w.set(p.above(), w.with(w.named("bamboo"), "leaves", "small")) }
+
+fn World.grow_bamboo(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, height: i32) {
+    let below = w.get(p.below())
+    let lower = w.get(p.below(2))
+    let stands = w.named_like(lower, "bamboo")
+    let leaves = "none"
+    if height >= 1 {
+        if !w.named_like(below, "bamboo") || w.is(below, "leaves", "none") { leaves = "small" } else {
+            leaves = "large"
+            if stands {
+                let _ = w.set(p.below(), w.with(below, "leaves", "small"))
+                let _ = w.set(p.below(2), w.with(lower, "leaves", "none"))
+            }
+        }
+    }
+    let thick = w.is(state, "age", "1") || stands
+    let last = (height >= 11 && w.chance() < 0.25) || height == 15
+    let top = w.with(w.with(w.named("bamboo"), "age", if thick { "1" } else { "0" }), "leaves", leaves)
+    let _ = w.set(p.above(), w.with(top, "stage", if last { "1" } else { "0" }))
+}
+
+fn World.grow_amethyst(mut w: World, p: minecraft.pos.Pos) {
+    if w.roll(5) != 0 { return }
+    let side = minecraft.survival.SIDES[w.roll(6).to_u64()]
+    let at = p.plus(minecraft.survival.step(side))
+    let old = w.get(at)
+    let faces = w.has(old, "facing") && w.facing(old) == side
+    let next = if old.is_air() || (w.named_like(old, "water") && w.fluid(at).amount == 8) { "small_amethyst_bud" } else if !faces { return } else {
+        match w.short_name(old) {
+            "small_amethyst_bud" => "medium_amethyst_bud",
+            "medium_amethyst_bud" => "large_amethyst_bud",
+            "large_amethyst_bud" => "amethyst_cluster",
+            _ => return,
+        }
+    }
+    let _ = w.set(at, w.switched(w.toward(w.named(next), side), "waterlogged", w.fluid(at).kind == .Water))
+}
+
+fn World.grow_cactus(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let above = p.above()
+    if !w.is_air(above) { return }
+    let age = w.number(state, "age")
+    let height: i32 = 1
+    while w.same(w.get(p.below(height)), state) {
+        height += 1
+        if height == 3 && age == 15 { return }
+    }
+    let young = w.with(state, "age", "0")
+    if age == 8 && w.survives(young, above) {
+        if w.level.random.next_double() <= (if height >= 3 { 0.25 } else { 0.1 }) { let _ = w.set(above, w.named("cactus_flower")) }
+    } else if age == 15 && height < 3 {
+        let _ = w.set(above, young)
+        let _ = w.set(p, young, 260)
+        w.update_given(young, above, w.block_of(state))
+    }
+    if age < 15 { let _ = w.set(p, w.with(state, "age", "${age + 1}"), 260) }
+}
+
+fn World.open_around(w: World, p: minecraft.pos.Pos, except: Option<minecraft.block.Side>) -> bool {
+    for side in minecraft.survival.HORIZONTAL {
+        if except is .Some(skipped) && skipped == side { continue }
+        if !w.is_air(p.plus(minecraft.survival.step(side))) { return false }
+    }
+    true
+}
+
+fn World.chorus_stalk(mut w: World, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let plant = w.named("chorus_plant")
+    let found = plant
+    for i in 0..6u64 {
+        let near = w.get(p.plus(minecraft.pos.DIRECTIONS[i]))
+        let joins = w.same(near, plant) || w.named_like(near, "chorus_flower") || (i == 0 && w.level.traits.has(w.soils.chorus_plant, near))
+        found = w.switched(found, minecraft.survival.side_name(minecraft.survival.SIDES[i]), joins)
+    }
+    found
+}
+
+fn World.grow_chorus(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let above = p.above()
+    if !w.is_air(above) || above.y > w.top() { return }
+    let age = w.number(state, "age")
+    if age >= 5 { return }
+    let below = w.get(p.below())
+    let up = false
+    let rooted = false
+    if w.level.traits.has(w.soils.chorus, below) || below.is_air() { up = true } else if w.named_like(below, "chorus_plant") {
+        let height: i32 = 1
+        for _ in 0..4u64 {
+            let lower = w.get(p.below(height + 1))
+            if !w.same(lower, below) {
+                rooted = w.level.traits.has(w.soils.chorus, lower)
+                break
+            }
+            height += 1
+        }
+        up = height < 2 || height <= w.roll(if rooted { 5 } else { 4 })
+    }
+    if up && w.open_around(above, .None) && w.is_air(p.above(2)) {
+        let _ = w.set(p, w.chorus_stalk(p), 2)
+        let _ = w.set(above, w.with(state, "age", "$age"), 2)
+        return
+    }
+    let grew = false
+    if age < 4 {
+        let tries = w.roll(4) + (if rooted { 1 } else { 0 })
+        for _ in 0..tries {
+            let side = w.any_way()
+            let at = p.plus(minecraft.survival.step(side))
+            if w.is_air(at) && w.is_air(at.below()) && w.open_around(at, .Some(minecraft.survival.opposite(side))) {
+                let _ = w.set(at, w.older(state), 2)
+                grew = true
+            }
+        }
+    }
+    let _ = w.set(p, if grew { w.chorus_stalk(p) } else { w.with(state, "age", "5") }, 2)
+}
+
+fn World.trail(mut w: World) {
+    for _ in 0..4u64 { let _ = w.level.random.next_double() }
+}
+
+fn World.turn_eyeblossom(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, open: bool) -> bool {
+    let wanted = w.weather.opens() ?? open
+    if wanted == open { return false }
+    let _ = w.set(p, w.named(if open { "closed_eyeblossom" } else { "open_eyeblossom" }))
+    w.trail()
+    for at in scan(p.offset(-3, -2, -3), p.offset(3, 2, 3)) {
+        if w.get(at) != state { continue }
+        let x = (p.x - at.x).to_f64()
+        let y = (p.y - at.y).to_f64()
+        let z = (p.z - at.z).to_f64()
+        let distance = (x * x + y * y + z * z).sqrt()
+        let delay = w.level.random.next_int_between_inclusive((distance * 5.0).to_i32(), (distance * 10.0).to_i32())
+        w.ask(at, state, delay)
+    }
+    true
+}
+
+fn World.dampen(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let moisture = w.number(state, "moisture")
+    let wet = false
+    for y in 0..=1i32 {
+        for z in -4..=4i32 {
+            for x in -4..=4i32 { wet = wet || w.holds_water(p.offset(x, y, z)) }
+        }
+    }
+    if wet || w.rains_on(p.above()) {
+        if moisture < 7 { let _ = w.set(p, w.with(state, "moisture", "7"), 2) }
+    } else if moisture > 0 {
+        let _ = w.set(p, w.with(state, "moisture", "${moisture - 1}"), 2)
+    } else if !w.level.traits.has(w.soils.moist, w.get(p.above())) { w.turn_to_dirt(state, p) }
+}
+
+fn World.push_up(mut w: World, old: minecraft.block.State, next: minecraft.block.State, p: minecraft.pos.Pos) { }
+
+fn World.turn_to_dirt(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let dirt = w.named("dirt")
+    w.push_up(state, dirt, p)
+    let _ = w.set(p, dirt)
+}
+
+fn World.takes_tip(w: World, p: minecraft.pos.Pos, wet: bool) -> bool {
+    let state = w.get(p)
+    if wet { w.named_like(state, "water") } else { state.is_air() }
+}
+
+fn World.melt(mut w: World, p: minecraft.pos.Pos) {
+    if w.weather.dry {
+        let _ = w.remove(p)
+        return
+    }
+    let _ = w.set(p, minecraft.block.WATER)
+    w.update_one(p, w.block_of(minecraft.block.WATER))
+}
+
+fn World.spread_mushroom(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.roll(25) != 0 || w.crowded(state, p) { return }
+    let at = p
+    for i in 0..5u64 {
+        let x = w.roll(3) - 1
+        let up = w.roll(2)
+        let y = up - w.roll(2)
+        let next = at.offset(x, y, w.roll(3) - 1)
+        let fits = w.is_air(next) && w.survives(state, next)
+        if i == 4 && fits { let _ = w.set(next, state, 2) }
+        if fits { at = next }
+    }
+}
+
+fn World.breathes(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let above = w.get(p.above())
+    w.light.rules.dampening_into(state, above, 1, w.level.terrain.generator.states.dampening(above)) < 15
+}
+
+fn World.grass_lives(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let above = w.get(p.above())
+    if w.named_like(above, "snow") && w.is(above, "layers", "1") { return true }
+    if w.fluid(p.above()).amount == 8 { return false }
+    w.breathes(state, p)
+}
+
+fn World.spread_grass(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, base: minecraft.block.State) {
+    if !w.grass_lives(state, p) {
+        let _ = w.set(p, base)
+        return
+    }
+    if w.light_here(p.above()) < 9 { return }
+    let grown = w.level.terrain.generator.states.default_of(state)
+    for _ in 0..4u64 {
+        let x = w.roll(3) - 1
+        let y = w.roll(5) - 3
+        let at = p.offset(x, y, w.roll(3) - 1)
+        if !w.same(w.get(at), base) || !w.grass_lives(grown, at) || w.holds_water(at.above()) { continue }
+        let _ = w.set(at, w.switched(grown, "snowy", w.level.traits.has(w.soils.snow, w.get(at.above()))))
+    }
+}
+
+fn World.grow_pitcher(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if !w.can_grow_pitcher(state, p) { return }
+    let grown = w.older(state)
+    let _ = w.set(p, grown, 2)
+    if w.number(grown, "age") >= 3 { let _ = w.set(p.above(), w.with(grown, "half", "upper")) }
+}
+
+fn World.can_grow_pitcher(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let age = w.number(state, "age") + 1
+    if age > 4 || w.brightness(p) < 8 || !w.level.inside(p.y + 1) { return false }
+    let above = w.get(p.above())
+    age < 3 || above.is_air() || w.same(above, state)
+}
+
+fn World.grow_stem(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, melon: bool) {
+    if w.brightness(p) < 9 { return }
+    let bound = (25.0f32 / w.growth_speed(state, p)).to_i32() + 1
+    if w.roll(bound) != 0 { return }
+    if !w.is(state, "age", "7") {
+        let _ = w.set(p, w.older(state), 2)
+        return
+    }
+    let side = w.any_way()
+    let at = p.plus(minecraft.survival.step(side))
+    if !w.is_air(at) || !w.level.traits.has(if melon { w.soils.melon } else { w.soils.pumpkin }, w.get(at.below())) { return }
+    let _ = w.set(at, w.named(if melon { "melon" } else { "pumpkin" }))
+    let _ = w.set(p, w.toward(w.named(if melon { "attached_melon_stem" } else { "attached_pumpkin_stem" }), side))
+}
+
+fn World.crack_egg(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let chance = w.weather.hatches()
+    if chance <= 0.0 || w.chance() >= chance || !w.level.traits.has(w.soils.sand, w.get(p.below())) { return }
+    let _ = w.chance()
+    if !w.is(state, "hatch", "2") {
+        let _ = w.set(p, w.cycled(state, "hatch"), 2)
+        return
+    }
+    let _ = w.remove(p)
+    w.missing(state)
+}
+
+fn World.vine_holds(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool { w.attaches(p, side) }
+
+fn turned(side: minecraft.block.Side, right: bool) -> minecraft.block.Side {
+    let clockwise = minecraft.neighbors.clockwise(side)
+    if right { clockwise } else { minecraft.survival.opposite(clockwise) }
+}
+
+fn World.spread_vine(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.roll(4) != 0 { return }
+    let side = minecraft.survival.SIDES[w.roll(6).to_u64()]
+    let vine = w.level.terrain.generator.states.default_of(state)
+    let name = minecraft.survival.side_name(side)
+    if level_side(side) && !w.on(state, name) {
+        if w.crowded(state, p) { return }
+        let at = p.plus(minecraft.survival.step(side))
+        if !w.is_air(at) {
+            if minecraft.survival.attaches(w.level, w.get(at), minecraft.survival.opposite(side)) { let _ = w.set(p, w.switched(state, name, true), 2) }
+            return
+        }
+        for right in [true, false] {
+            let way = turned(side, right)
+            let face = minecraft.survival.side_name(way)
+            if w.on(state, face) && w.vine_holds(at, way) {
+                let _ = w.set(at, w.switched(vine, face, true), 2)
+                return
+            }
+        }
+        let back = minecraft.survival.opposite(side)
+        for right in [true, false] {
+            let way = turned(side, right)
+            let corner = at.plus(minecraft.survival.step(way))
+            let support = w.get(p.plus(minecraft.survival.step(way)))
+            if w.on(state, minecraft.survival.side_name(way)) && w.is_air(corner) && minecraft.survival.attaches(w.level, support, side) {
+                let _ = w.set(corner, w.switched(vine, minecraft.survival.side_name(back), true), 2)
+                return
+            }
+        }
+        if w.chance().to_f64() < 0.05 && w.vine_holds(at, .Up) { let _ = w.set(at, w.switched(vine, "up", true), 2) }
+        return
+    }
+    if side == .Up && p.y < w.top() {
+        if w.vine_holds(p, .Up) {
+            let _ = w.set(p, w.switched(state, "up", true), 2)
+            return
+        }
+        if w.is_air(p.above()) {
+            if w.crowded(state, p) { return }
+            let grown = state
+            for way in minecraft.survival.HORIZONTAL {
+                if w.level.random.next_boolean() || !w.vine_holds(p.above(), way) { grown = w.switched(grown, minecraft.survival.side_name(way), false) }
+            }
+            if w.holds_sideways(grown) { let _ = w.set(p.above(), grown, 2) }
+            return
+        }
+    }
+    if p.y <= w.level.terrain.generator.world_min_y { return }
+    let below = w.get(p.below())
+    if !below.is_air() && !w.same(below, state) { return }
+    let before = if below.is_air() { vine } else { below }
+    let after = before
+    for way in minecraft.survival.HORIZONTAL {
+        let face = minecraft.survival.side_name(way)
+        if w.level.random.next_boolean() && w.on(state, face) { after = w.switched(after, face, true) }
+    }
+    if after != before && w.holds_sideways(after) { let _ = w.set(p.below(), after, 2) }
+}
+
+fn World.holds_sideways(w: World, state: minecraft.block.State) -> bool {
+    for side in minecraft.survival.HORIZONTAL {
+        if w.on(state, minecraft.survival.side_name(side)) { return true }
+    }
+    false
+}
+
+fn World.rust(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, age: i32, next: Option<minecraft.block.State>) {
+    let name = w.short_name(state)
+    if name.ends_with("copper_door") && w.is(state, "half", "upper") { return }
+    if name.ends_with("copper_chest") && w.is(state, "type", "right") { return }
+    if w.chance() >= 0.05688889 { return }
+    let same: i32 = 0
+    let older: i32 = 0
+    for y in -4..=4i32 {
+        for x in -4..=4i32 {
+            for z in -4..=4i32 {
+                let distance = x.abs() + y.abs() + z.abs()
+                if distance == 0 || distance > 4 { continue }
+                if w.growths[w.block_of(w.get(p.offset(x, y, z)))] is .Copper { age: other, next: _ } {
+                    if other < age { return }
+                    if other > age { older += 1 } else { same += 1 }
+                }
+            }
+        }
+    }
+    let chance = (older + 1).to_f32() / (older + same + 1).to_f32()
+    let actual = chance * chance * (if age == 0 { 0.75f32 } else { 1.0f32 })
+    if w.chance() >= actual { return }
+    let _ = w.set(p, minecraft.recipes.copied(w.level.terrain.generator.states, state, next ?? return))
+}

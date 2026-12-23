@@ -95,6 +95,7 @@ pub struct HugeFungus {
     decor: minecraft.block.State
     replaceable: u64
     vines: bool
+    planted: bool
 }
 
 pub struct Woods { trees: Vec<Tree>, fallen: Vec<FallenTree>, mushrooms: Vec<HugeMushroom>, fungi: Vec<HugeFungus> }
@@ -127,12 +128,11 @@ fn Recipes.wood(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.
             .HugeMushroom(r.woods.mushrooms.len() - 1)
         },
         "minecraft:huge_fungus" => {
-            if c.bool_or("planted", false)? { fail unsupported("planted huge fungus") }
             let replaceable = r.predicate_field(mut l, c, "replaceable_blocks")?
             let hat = Recipes.state(mut l, c, "hat_state")?
             r.woods.fungi.push(HugeFungus {
                 base: Recipes.state(mut l, c, "valid_base_block")?, stem: Recipes.state(mut l, c, "stem_state")?, hat: hat
-                decor: Recipes.state(mut l, c, "decor_state")?, replaceable: replaceable
+                decor: Recipes.state(mut l, c, "decor_state")?, replaceable: replaceable, planted: c.bool_or("planted", false)?
                 vines: l.terrain.generator.states.name(hat) == "minecraft:nether_wart_block"
             })
             .HugeFungus(r.woods.fungi.len() - 1)

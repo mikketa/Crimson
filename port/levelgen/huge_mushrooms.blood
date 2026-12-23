@@ -71,8 +71,8 @@ fn Recipes.fungus(
     if !l.terrain.generator.states.same_block(l.get(origin.below()), f.base) { return false }
     let height = 4 + random.next_int_bounded(10)
     if random.next_int_bounded(12) == 0 { height *= 2 }
-    if origin.y + height + 1 >= l.world.height { return false }
-    let huge = random.next_float() < 0.06
+    if !f.planted && origin.y + height + 1 >= l.world.height { return false }
+    let huge = !f.planted && random.next_float() < 0.06
     let _ = l.set(origin, minecraft.block.AIR)
     let radius: i32 = if huge { 1 } else { 0 }
     for x in -radius..=radius {
@@ -81,12 +81,23 @@ fn Recipes.fungus(
                 let p = origin.offset(x, y, z)
                 if !l.terrain.generator.states.replaceable(l.get(p)) && !r.allows(l, f.replaceable, p) { continue }
                 if huge && x != 0 && z != 0 && random.next_float() >= STEM_CORNERS { continue }
+                if f.planted { clear_way(mut l, p) }
                 let _ = l.set(p, f.stem)
             }
         }
     }
     grow_hat(mut l, mut random, f, origin, height, huge)
     true
+}
+
+fn clear_way(mut l: minecraft.level.Level, p: minecraft.pos.Pos) {
+    let old = l.get(p)
+    let fluid = l.terrain.generator.states.fluid(old)
+    if l.is_air(p.below()) || old.is_air() || old.is_fluid() { return }
+    l.journal.push(.Broken { at: p, old: old })
+    l.watched = false
+    let _ = l.set(p, if fluid.kind == .Water { minecraft.block.WATER } else { minecraft.block.AIR }, false)
+    l.watched = true
 }
 
 fn grow_hat(
@@ -102,6 +113,7 @@ fn grow_hat(
             for z in -radius..=radius {
                 let p = origin.offset(x, y, z)
                 if !l.terrain.generator.states.replaceable(l.get(p)) { continue }
+                if f.planted { clear_way(mut l, p) }
                 let edge_x = x.abs() == radius
                 let edge_z = z.abs() == radius
                 let inside = !edge_x && !edge_z && y != height

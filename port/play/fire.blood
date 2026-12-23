@@ -1,0 +1,281 @@
+// Fire that burns, spreads and dies out, lava that lights what is near it, and the portals that fire opens.
+// Port of FireBlock, BaseFireBlock, LavaFluid.randomTick and PortalShape. ODDS gives how fast each block catches fire, then how fast it is gone.
+namespace minecraft.living
+
+const ODDS: str = """
+    5:20: *oak_fence *oak_planks *oak_stairs *oak_fence_gate bamboo_mosaic_* acacia_fence acacia_fence_gate acacia_planks
+      acacia_slab acacia_stairs bamboo_fence bamboo_fence_gate bamboo_mosaic bamboo_planks bamboo_slab bamboo_stairs beehive
+      birch_fence birch_fence_gate birch_planks birch_slab birch_stairs cherry_fence cherry_fence_gate cherry_planks cherry_slab
+      cherry_stairs composter dark_oak_slab jungle_fence jungle_fence_gate jungle_planks jungle_slab jungle_stairs mangrove_fence
+      mangrove_fence_gate mangrove_planks mangrove_roots mangrove_slab mangrove_stairs oak_slab pale_oak_slab poplar_fence
+      poplar_fence_gate poplar_planks poplar_slab poplar_stairs spruce_fence spruce_fence_gate spruce_planks spruce_slab
+      spruce_stairs
+    5:5: *log *wood *bamboo_block coal_block
+    30:60: *wool *wool_slab *wool_stairs *leaves *azalea dried_kelp_block hanging_roots straw_bed
+    60:100: *_grass big_* allium azure_bluet blue_orchid bush cactus_flower closed_eyeblossom cornflower dandelion dead_bush fern
+      firefly_bush golden_dandelion large_fern leaf_litter lilac lily_of_the_valley open_eyeblossom orange_tulip oxeye_daisy peony
+      pink_petals pink_tulip pitcher_plant poppy red_shrub red_tulip rose_bush small_dripleaf spore_blossom sunflower
+      sweet_berry_bush torchflower white_tulip wildflowers wither_rose
+    15:100: glow_lichen tnt vine
+    30:20: *oak_shelf acacia_shelf bamboo_shelf bee_nest birch_shelf bookshelf cherry_shelf jungle_shelf lectern mangrove_shelf
+      poplar_shelf spruce_shelf
+    60:20: *gray_carpet *blue_carpet black_carpet brown_carpet cyan_carpet green_carpet hay_block lime_carpet magenta_carpet
+      orange_carpet pink_carpet purple_carpet red_carpet white_carpet yellow_carpet
+    60:60: bamboo scaffolding
+    15:20: target
+    15:60: cave_vines cave_vines_plant
+    5:100: pale_moss_* pale_hanging_moss
+    """
+
+const LIT_BY_LAVA: str = """
+    yes: *banner *log *wood *bed *wool *wool_slab *wool_stairs *shelf *leaves *_grass *oak_sign *oak_door *oak_fence *oak_stairs
+      *oak_planks *oak_trapdoor *oak_wall_sign *oak_fence_gate *oak_hanging_sign *oak_pressure_plate *oak_wall_hanging_sign
+      *campfire pale_moss_* birch_wall_* *blue_carpet *gray_carpet jungle_wall_* spruce_wall_* poplar_wall_* *bamboo_block
+      cherry_wall_* bamboo_wall_* acacia_wall_* bamboo_mosaic_* mangrove_wall_* *mushroom_block acacia_door acacia_fence
+      acacia_fence_gate acacia_hanging_sign acacia_planks acacia_pressure_plate acacia_sign acacia_slab acacia_stairs
+      acacia_trapdoor bamboo bamboo_door bamboo_fence bamboo_fence_gate bamboo_hanging_sign bamboo_mosaic bamboo_planks
+      bamboo_pressure_plate bamboo_sapling bamboo_sign bamboo_slab bamboo_stairs bamboo_trapdoor barrel bee_nest beehive
+      birch_door birch_fence birch_fence_gate birch_hanging_sign birch_planks birch_pressure_plate birch_sign birch_slab
+      birch_stairs birch_trapdoor black_carpet brown_carpet bush cactus_flower cartography_table cherry_door cherry_fence
+      cherry_fence_gate cherry_hanging_sign cherry_planks cherry_pressure_plate cherry_sign cherry_slab cherry_stairs
+      cherry_trapdoor chest composter crafting_table cyan_carpet dark_oak_slab daylight_detector dead_bush fern firefly_bush
+      fletching_table glow_lichen green_carpet hanging_roots jukebox jungle_door jungle_fence jungle_fence_gate
+      jungle_hanging_sign jungle_planks jungle_pressure_plate jungle_sign jungle_slab jungle_stairs jungle_trapdoor large_fern
+      lectern lilac lime_carpet loom magenta_carpet mangrove_door mangrove_fence mangrove_fence_gate mangrove_hanging_sign
+      mangrove_planks mangrove_pressure_plate mangrove_roots mangrove_sign mangrove_slab mangrove_stairs mangrove_trapdoor
+      mushroom_stem note_block oak_slab orange_carpet pale_hanging_moss pale_oak_slab peony pink_carpet pitcher_plant poplar_door
+      poplar_fence poplar_fence_gate poplar_hanging_sign poplar_planks poplar_pressure_plate poplar_sign poplar_slab poplar_stairs
+      poplar_trapdoor purple_carpet red_carpet red_shrub resin_clump rose_bush smithing_table spruce_door spruce_fence
+      spruce_fence_gate spruce_hanging_sign spruce_planks spruce_pressure_plate spruce_sign spruce_slab spruce_stairs
+      spruce_trapdoor sunflower tnt trapped_chest vine white_carpet yellow_carpet
+    """
+
+pub struct Kindling { catches: Vec<i32>, burns: Vec<i32>, by_lava: Vec<bool> }
+
+fn Kindling.new(s: minecraft.block.States) -> Kindling {
+    let k = Kindling { catches: [], burns: [], by_lava: [] }
+    for group in minecraft.hardness.groups(s, ODDS) {
+        let cut = group.find(":") ?? 0
+        k.catches.push((try std.num.parse_i32(group[0..cut])).ok() ?? 0)
+        k.burns.push(if cut == 0 { 0 } else { (try std.num.parse_i32(group[cut + 1..group.len()])).ok() ?? 0 })
+    }
+    for group in minecraft.hardness.groups(s, LIT_BY_LAVA) { k.by_lava.push(group == "yes") }
+    k
+}
+
+fn World.catches(w: World, state: minecraft.block.State) -> i32 {
+    if w.on(state, "waterlogged") { 0 } else { w.kindling.catches[w.block_of(state)] }
+}
+
+fn World.has_fuel(w: World, p: minecraft.pos.Pos) -> bool {
+    for d in minecraft.pos.DIRECTIONS {
+        if w.catches(w.get(p.plus(d))) > 0 { return true }
+    }
+    false
+}
+
+fn World.fire_at(w: World, p: minecraft.pos.Pos, age: i32 = 0) -> minecraft.block.State {
+    if w.level.traits.has(w.soils.souls, w.get(p.below())) { return w.named("soul_fire") }
+    minecraft.neighbors.fire(w.level, w.with(w.named("fire"), "age", "$age"), p)
+}
+
+fn World.rains_near(mut w: World, p: minecraft.pos.Pos) -> bool {
+    w.rains_on(p) || w.rains_on(p.offset(-1, 0, 0)) || w.rains_on(p.offset(1, 0, 0)) || w.rains_on(p.offset(0, 0, -1)) || w.rains_on(p.offset(0, 0, 1))
+}
+
+fn World.burn(mut w: World, start: minecraft.block.State, p: minecraft.pos.Pos) {
+    let state = start
+    let delay = 30 + w.roll(10)
+    w.ask(p, state, delay)
+    if !w.weather.fire_spreads { return }
+    if !w.survives(state, p) { let _ = w.remove(p) }
+    let endless = w.level.traits.has(w.weather.endless, w.get(p.below()))
+    let age = w.number(state, "age")
+    if !endless && w.weather.is_raining() && w.rains_near(p) && w.chance() < 0.2f32 + age.to_f32() * 0.03f32 {
+        let _ = w.remove(p)
+        return
+    }
+    let aged = std.num.min(15, age + w.roll(3) / 2)
+    if age != aged {
+        state = w.with(state, "age", "$aged")
+        let _ = w.set(p, state, 260)
+    }
+    if !endless {
+        if !w.has_fuel(p) {
+            if !w.supports(p.below(), .Up) || age > 3 { let _ = w.remove(p) }
+            return
+        }
+        if age == 15 && w.roll(4) == 0 && w.catches(w.get(p.below())) == 0 {
+            let _ = w.remove(p)
+            return
+        }
+    }
+    let damp = w.is_damp(p)
+    let extra: i32 = if damp { -50 } else { 0 }
+    w.burn_out(p.offset(1, 0, 0), 300 + extra, age)
+    w.burn_out(p.offset(-1, 0, 0), 300 + extra, age)
+    w.burn_out(p.below(), 250 + extra, age)
+    w.burn_out(p.above(), 250 + extra, age)
+    w.burn_out(p.offset(0, 0, -1), 300 + extra, age)
+    w.burn_out(p.offset(0, 0, 1), 300 + extra, age)
+    for x in -1..=1i32 {
+        for z in -1..=1i32 {
+            for y in -1..=4i32 {
+                if x == 0 && y == 0 && z == 0 { continue }
+                let rate: i32 = if y > 1 { y * 100 } else { 100 }
+                let at = p.offset(x, y, z)
+                let best = w.kindles(at)
+                if best <= 0 { continue }
+                let odds = (best + 40 + w.weather.difficulty * 7) / (age + 30)
+                if damp { odds /= 2 }
+                if odds <= 0 || w.roll(rate) > odds || (w.weather.is_raining() && w.rains_near(at)) { continue }
+                let spread = std.num.min(15, age + w.roll(5) / 4)
+                let _ = w.set(at, w.fire_at(at, spread))
+            }
+        }
+    }
+}
+
+fn World.kindles(w: World, p: minecraft.pos.Pos) -> i32 {
+    if !w.is_air(p) { return 0 }
+    let best: i32 = 0
+    for d in minecraft.pos.DIRECTIONS { best = std.num.max(best, w.catches(w.get(p.plus(d)))) }
+    best
+}
+
+fn World.burn_out(mut w: World, p: minecraft.pos.Pos, bound: i32, age: i32) {
+    let old = w.get(p)
+    let odds = if w.on(old, "waterlogged") { 0 } else { w.kindling.burns[w.block_of(old)] }
+    if w.roll(bound) >= odds { return }
+    if w.roll(age + 10) < 5 && !w.rains_on(p) {
+        let next = std.num.min(age + w.roll(5) / 4, 15)
+        let _ = w.set(p, w.fire_at(p, next))
+    } else { let _ = w.remove(p) }
+    if w.named_like(old, "tnt") { let _ = w.prime(p) }
+}
+
+fn World.prime(mut w: World, p: minecraft.pos.Pos) -> bool {
+    let turn = w.level.random.next_double() * 6.2831854820251465
+    w.events.push(.Primed { at: p, turn: turn })
+    true
+}
+
+fn World.is_loaded(w: World, p: minecraft.pos.Pos) -> bool { w.level.inside(p.y) && w.level.slot(p.x >> 4, p.z >> 4) != minecraft.level.UNLOADED }
+
+fn World.lava_lights(w: World, p: minecraft.pos.Pos) -> bool { w.kindling.by_lava[w.block_of(w.get(p))] }
+
+fn World.spit_fire(mut w: World, p: minecraft.pos.Pos) {
+    if !w.weather.fire_spreads { return }
+    let passes = w.roll(3)
+    let at = p
+    for _ in 0..passes {
+        let x = w.roll(3) - 1
+        at = at.offset(x, 1, w.roll(3) - 1)
+        if !w.is_loaded(at) { return }
+        let state = w.get(at)
+        if state.is_air() {
+            let near = false
+            for d in minecraft.pos.DIRECTIONS { near = near || w.lava_lights(at.plus(d)) }
+            if near {
+                let _ = w.set(at, w.fire_at(at))
+                return
+            }
+        } else if w.level.traits.has(w.soils.stops_lava, state) { return }
+    }
+    if passes > 0 { return }
+    for _ in 0..3u64 {
+        let x = w.roll(3) - 1
+        let near = p.offset(x, 0, w.roll(3) - 1)
+        if !w.is_loaded(near) { return }
+        if w.is_air(near.above()) && w.lava_lights(near) { let _ = w.set(near.above(), w.fire_at(near)) }
+    }
+}
+
+@derive(Copy)
+struct Gate { corner: minecraft.pos.Pos, along: minecraft.block.Side, width: i32, height: i32, filled: i32 }
+
+fn Gate.stands(g: Gate) -> bool { g.width >= 2 && g.width <= 21 && g.height >= 3 && g.height <= 21 }
+
+fn World.frames(w: World, p: minecraft.pos.Pos) -> bool { w.level.traits.has(w.soils.frame, w.get(p)) }
+
+fn World.is_hollow(w: World, p: minecraft.pos.Pos) -> bool {
+    let state = w.get(p)
+    state.is_air() || w.level.traits.has(w.sets.fire, state) || w.named_like(state, "nether_portal")
+}
+
+fn toward_side(p: minecraft.pos.Pos, side: minecraft.block.Side, far: i32) -> minecraft.pos.Pos {
+    let d = minecraft.survival.step(side)
+    p.offset(d.x * far, d.y * far, d.z * far)
+}
+
+fn World.edge(w: World, p: minecraft.pos.Pos, side: minecraft.block.Side) -> i32 {
+    for far in 0..=21i32 {
+        let at = toward_side(p, side, far)
+        if !w.is_hollow(at) { return if w.frames(at) { far } else { 0 } }
+        if !w.frames(at.below()) { return 0 }
+    }
+    0
+}
+
+fn World.gate(w: World, p: minecraft.pos.Pos, on_x: bool) -> Gate {
+    let along: minecraft.block.Side = if on_x { .West } else { .South }
+    let back = minecraft.survival.opposite(along)
+    let corner = p
+    let lowest = std.num.max(w.level.terrain.generator.world_min_y, p.y - 21)
+    while corner.y > lowest && w.is_hollow(corner.below()) { corner = corner.below() }
+    let left = w.edge(corner, back) - 1
+    let none = Gate { corner: p, along: along, width: 0, height: 0, filled: 0 }
+    if left < 0 { return none }
+    corner = toward_side(corner, back, left)
+    let width = w.edge(corner, along)
+    if width < 2 || width > 21 { return none }
+    let filled: i32 = 0
+    let height: i32 = 0
+    while height < 21 && w.row(corner.above(height), along, width) is .Some(more) {
+        filled += more
+        height += 1
+    }
+    let closed = height >= 3
+    for i in 0..width { closed = closed && w.frames(toward_side(corner.above(height), along, i)) }
+    Gate { corner: corner, along: along, width: width, height: if closed { height } else { 0 }, filled: filled }
+}
+
+fn World.row(w: World, p: minecraft.pos.Pos, along: minecraft.block.Side, width: i32) -> Option<i32> {
+    if !w.frames(toward_side(p, along, -1)) || !w.frames(toward_side(p, along, width)) { return .None }
+    let filled: i32 = 0
+    for i in 0..width {
+        let at = toward_side(p, along, i)
+        if !w.is_hollow(at) { return .None }
+        if w.named_like(w.get(at), "nether_portal") { filled += 1 }
+    }
+    .Some(filled)
+}
+
+fn World.empty_gate(w: World, p: minecraft.pos.Pos, on_x: bool) -> Option<Gate> {
+    for axis in [on_x, !on_x] {
+        let g = w.gate(p, axis)
+        if g.stands() && g.filled == 0 { return .Some(g) }
+    }
+    .None
+}
+
+fn World.opens_portal(mut w: World, p: minecraft.pos.Pos) -> bool {
+    if w.level.terrain.dimension.ends_with("the_end") { return false }
+    let g = w.empty_gate(p, true) ?? return false
+    let on_x = g.along == .West
+    let portal = w.with(w.named("nether_portal"), "axis", if on_x { "x" } else { "z" })
+    let far = toward_side(g.corner, g.along, g.width - 1)
+    for z in std.num.min(g.corner.z, far.z)..=std.num.max(g.corner.z, far.z) {
+        for y in g.corner.y..g.corner.y + g.height {
+            for x in std.num.min(g.corner.x, far.x)..=std.num.max(g.corner.x, far.x) { let _ = w.set(minecraft.pos.at(x, y, z), portal, 18) }
+        }
+    }
+    true
+}
+
+fn World.keeps_portal(w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side, other: minecraft.block.State) -> bool {
+    let on_x = w.is(state, "axis", "x")
+    if (level_side(side) && minecraft.neighbors.on_x(side) != on_x) || w.same(other, state) { return true }
+    let g = w.gate(p, on_x)
+    g.stands() && g.filled == g.width * g.height
+}

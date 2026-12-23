@@ -47,6 +47,12 @@ pub enum Act {
     Target
     Composter
     Sponge
+    Thaw
+    Blossom { open: bool }
+    Cauldron
+    Tnt
+    Portal
+    Ghast
     Gap
 }
 
@@ -109,14 +115,21 @@ fn acts_of(s: minecraft.block.States) -> Vec<Act> {
             "lightning_rod" => .Rod,
             "target" => .Target,
             "composter" => .Composter,
+            "frosted_ice" => .Thaw,
+            "tnt" => .Tnt,
+            "nether_portal" => .Portal,
+            "dried_ghast" => .Ghast,
             "comparator" | "piston" | "piston_head" | "moving_piston" | "dispenser" | "crafter" | "tripwire" | "tripwire_hook" | "shelf"
-                | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" | "frosted_ice" | "creaking_heart" | "tnt" | "command_block"
-                | "structure_block" | "test_block" | "sniffer_egg" | "dried_ghast" | "nether_portal" | "potent_sulfur" => .Gap,
+                | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" | "creaking_heart" | "command_block"
+                | "structure_block" | "test_block" | "sniffer_egg" | "potent_sulfur" => .Gap,
             _ => match name {
                 "sand" | "red_sand" | "gravel" => .Falls { delay: HEAVY_TICKS },
                 "soul_fire" => .SoulFire,
                 "dirt_path" => .Ground,
                 "sponge" => .Sponge,
+                "open_eyeblossom" => .Blossom { open: true },
+                "closed_eyeblossom" => .Blossom { open: false },
+                "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => .Cauldron,
                 "big_dripleaf_stem" | "twisting_vines_plant" | "weeping_vines_plant" => .Fragile,
                 "frogspawn" | "carved_pumpkin" | "jack_o_lantern" => .Gap,
                 _ => if name.ends_with("_concrete_powder") { .Falls { delay: HEAVY_TICKS } } else if name.contains("coral") && !name.starts_with("dead_") {
@@ -137,11 +150,11 @@ fn World.placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
         .Dust => w.ask(p, state, 2),
         .Liquid => w.liquid_changed(state, p),
         .Fire => {
-            if fresh && !w.survives(state, p) { let _ = w.remove(p) }
+            if fresh { w.fire_placed(state, p) }
             let delay = 30 + w.level.random.next_int_bounded(10)
             w.ask(p, state, delay)
         },
-        .SoulFire => if fresh && !w.survives(state, p) { let _ = w.remove(p) },
+        .SoulFire => if fresh { w.fire_placed(state, p) },
         .Scaffold => w.ask(p, state, 1),
         .Wire => if fresh { w.wire_placed(state, p) },
         .Torch | .WallTorch => w.notify_all(p, block),
@@ -159,6 +172,11 @@ fn World.placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
         .Target => if fresh && w.number(state, "power") > 0 && !w.blocks.is_waiting(p, block) { let _ = w.set(p, w.with(state, "power", "0"), 18) },
         .Composter => if w.is(state, "level", "7") { w.ask(p, state, 20) },
         .Sponge => if fresh { w.soak(p) },
+        .Thaw => {
+            let delay = w.level.random.next_int_between_inclusive(60, 120)
+            w.ask(p, state, delay)
+        },
+        .Tnt => if fresh { w.set_off(p) },
         .Gap => w.missing(state),
         _ => (),
     }
@@ -247,6 +265,8 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
             }
         },
         .Sponge => w.soak(p),
+        .Thaw => if by == w.block_of(state) && w.ices_around(state, p) < 2 { w.melt(p) },
+        .Tnt => w.set_off(p),
         .Gap => w.missing(state),
         _ => (),
     }
@@ -324,6 +344,18 @@ fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos
             w.update_front(state, p)
         },
         .Composter => if w.is(state, "level", "7") { let _ = w.set(p, w.with(state, "level", "8")) },
+        .Thaw => w.thaw(state, p),
+        .Blossom { open } => { let _ = w.turn_eyeblossom(state, p, open) },
+        .Cauldron => w.tick_cauldron(state, p),
+        .Ghast => {
+            let hydration = w.number(state, "hydration")
+            if !w.on(state, "waterlogged") {
+                if hydration > 0 { let _ = w.set(p, w.with(state, "hydration", "${hydration - 1}"), 2) }
+            } else if hydration < 3 { let _ = w.set(p, w.with(state, "hydration", "${hydration + 1}"), 2) } else {
+                let _ = w.remove(p)
+                w.missing(state)
+            }
+        },
         .Gap => w.missing(state),
         _ => (),
     }
@@ -403,10 +435,49 @@ fn World.tick_speleothem(mut w: World, state: minecraft.block.State, p: minecraf
     }
 }
 
-fn World.burn(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
-    let delay = 30 + w.level.random.next_int_bounded(10)
+fn World.fire_placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.opens_portal(p) { return }
+    if !w.survives(state, p) { let _ = w.remove(p) }
+}
+
+fn World.set_off(mut w: World, p: minecraft.pos.Pos) {
+    if w.has_signal(p) && w.prime(p) { let _ = w.remove(p) }
+}
+
+fn World.ices_around(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> i32 {
+    let found: i32 = 0
+    for d in minecraft.pos.DIRECTIONS {
+        if w.same(w.get(p.plus(d)), state) { found += 1 }
+    }
+    found
+}
+
+fn World.slightly_melt(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    if w.is(state, "age", "3") {
+        w.melt(p)
+        return true
+    }
+    let _ = w.set(p, w.older(state), 2)
+    false
+}
+
+fn World.thaw(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.roll(3) == 0 || w.ices_around(state, p) < 4 {
+        let dim = 11 - w.number(state, "age") - w.level.terrain.generator.states.dampening(state).to_i32()
+        let light = if w.level.terrain.dimension.ends_with("the_end") { w.light.block_light(p.x, p.y, p.z).to_i32() } else { w.light_here(p) }
+        if light > dim && w.slightly_melt(state, p) {
+            for d in minecraft.pos.DIRECTIONS {
+                let at = p.plus(d)
+                let near = w.get(at)
+                if !w.same(near, state) || w.slightly_melt(near, at) { continue }
+                let delay = w.level.random.next_int_between_inclusive(20, 40)
+                w.ask(at, near, delay)
+            }
+            return
+        }
+    }
+    let delay = w.level.random.next_int_between_inclusive(20, 40)
     w.ask(p, state, delay)
-    w.missing(state)
 }
 
 fn World.soak(mut w: World, start: minecraft.pos.Pos) {

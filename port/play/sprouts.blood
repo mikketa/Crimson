@@ -1,0 +1,259 @@
+// Saplings, mushrooms and moss that call the generator's features in a living world: port of TreeGrower and of ServerLevel's Feature.place.
+// A feature writes in minecraft.level as during generation, with its writes in a journal. They are then undone and made again one by one, so
+// that light, neighbors, ticks and heights follow. What a neighbor does to that is thus seen by the feature only once it is finished.
+namespace minecraft.living
+
+const GROWERS: str = """
+    oak | oak:9 fancy_oak:1 | | oak_bees_005:9 fancy_oak_bees_005:1
+    spruce | spruce:1 | mega_spruce:1 mega_pine:1 |
+    mangrove | mangrove:15 tall_mangrove:85 | |
+    azalea | azalea_tree:1 | |
+    birch | birch:1 | | birch_bees_005:1
+    jungle | jungle_tree_no_vine:1 | mega_jungle_tree:1 |
+    acacia | acacia:1 | |
+    cherry | cherry:1 | | cherry_bees_005:1
+    dark_oak | | dark_oak:1 |
+    pale_oak | | pale_oak_bonemeal:1 |
+    poplar | red_poplar:1 orange_poplar:1 yellow_poplar:1 | |
+    """
+
+struct Choice { features: Vec<u64>, weights: Vec<i32>, total: i32 }
+
+struct Grower { name: str, single: Choice, huge: Choice, flowery: Choice, least: i32 }
+
+pub struct Forest {
+    recipes: minecraft.recipes.Recipes
+    growers: Vec<Grower>
+    flowers: u64
+    red: u64
+    brown: u64
+    crimson: u64
+    warped: u64
+    moss: u64
+    pale_moss: u64
+    nylium: u64
+    grass: u64
+    blooms: Vec<Vec<u64>>
+}
+
+enum Habit { Tree, Mushroom, Fungus, Plants }
+
+fn read_feature(mut r: minecraft.recipes.Recipes, mut l: minecraft.level.Level, name: str) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let bytes = std.bytes.of_str("\"minecraft:$name\"")
+    r.feature(mut l, std.json.Cursor.new(bytes))?
+}
+
+fn Choice.read(mut r: minecraft.recipes.Recipes, mut l: minecraft.level.Level, words: str) -> Choice
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let c = Choice { features: [], weights: [], total: 0 }
+    for word in words.trim().split(" ") {
+        let cut = word.find(":") ?? continue
+        c.features.push(read_feature(mut r, mut l, word[0..cut].clone())?)
+        let weight = (try std.num.parse_i32(word[cut + 1..word.len()])).ok() ?? 0
+        c.weights.push(weight)
+        c.total += weight
+    }
+    c
+}
+
+fn Choice.pick(c: Choice, mut random: minecraft.random.RandomSource) -> Option<u64> {
+    if c.total == 0 { return .None }
+    let left = random.next_int_bounded(c.total)
+    for i in 0..c.features.len() {
+        left -= c.weights[i]
+        if left < 0 { return .Some(c.features[i]) }
+    }
+    .None
+}
+
+fn Forest.load(root: str, mut l: minecraft.level.Level) -> Forest
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let r = minecraft.recipes.Recipes.new(root)
+    let growers: Vec<Grower> = []
+    for line in GROWERS.trim().lines() {
+        let parts: Vec<str> = []
+        for part in line.split("|") { parts.push(part.trim().clone()) }
+        if parts.len() < 4 { continue }
+        let single = Choice.read(mut r, mut l, parts[1])?
+        let huge = Choice.read(mut r, mut l, parts[2])?
+        let flowery = Choice.read(mut r, mut l, parts[3])?
+        let least: i32 = if single.features.is_empty() { 0 } else { r.least_height(single.features[0]) }
+        growers.push(Grower { name: parts[0].clone(), single: move single, huge: move huge, flowery: move flowery, least: least })
+    }
+    let flowers = l.traits.tag(l.terrain.generator.states, "flowers")?
+    let red = read_feature(mut r, mut l, "huge_red_mushroom")?
+    let brown = read_feature(mut r, mut l, "huge_brown_mushroom")?
+    let crimson = read_feature(mut r, mut l, "crimson_fungus_planted")?
+    let warped = read_feature(mut r, mut l, "warped_fungus_planted")?
+    let moss = read_feature(mut r, mut l, "moss_patch_bonemeal")?
+    let pale_moss = read_feature(mut r, mut l, "pale_moss_patch_bonemeal")?
+    let nylium = read_feature(mut r, mut l, "nylium_bonemeal")?
+    let grass = r.placed_feature(mut l, "minecraft:grass_bonemeal")?
+    let blooms = blooms_of(root, mut r, mut l)?
+    Forest {
+        recipes: move r, growers: move growers, flowers: flowers, red: red, brown: brown, crimson: crimson, warped: warped, moss: moss
+        pale_moss: pale_moss, nylium: nylium, grass: grass, blooms: move blooms
+    }
+}
+
+fn blooms_of(root: str, mut r: minecraft.recipes.Recipes, mut l: minecraft.level.Level) -> Vec<Vec<u64>>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let wanted: Vec<str> = []
+    let text = std.sys.Fs.read_text("$root/minecraft/tags/worldgen/feature/can_spawn_from_bone_meal.json")?
+    let bytes = std.bytes.of_str(text)
+    let values = std.json.Cursor.new(bytes).field("values")?
+    while values.next_elem()? is .Some(entry) { wanted.push(entry.as_str()?) }
+    let known: Map<str, Option<u64>> = Map.new()
+    let names: Vec<str> = []
+    for biome in l.terrain.biomes.list { names.push(biome.name.clone()) }
+    let out: Vec<Vec<u64>> = []
+    for name in names {
+        let own: Vec<u64> = []
+        let biome = std.sys.Fs.read_text(minecraft.environment.path_of(root, "worldgen/biome", name)?)?
+        let biome_bytes = std.bytes.of_str(biome)
+        let steps = std.json.Cursor.new(biome_bytes).field("features")?
+        while steps.next_elem()? is .Some(step) {
+            let list = step
+            while list.next_elem()? is .Some(entry) {
+                let id = entry.as_str()?
+                if known.lookup(id) is .None {
+                    let placed = std.sys.Fs.read_text(minecraft.environment.path_of(root, "worldgen/placed_feature", id)?)?
+                    let placed_bytes = std.bytes.of_str(placed)
+                    let feature = std.json.Cursor.new(placed_bytes).field("feature")?
+                    let found: Option<u64> = .None
+                    if feature.kind()? == std.json.Kind.Str && wanted.contains(feature.as_str()?) { found = .Some(r.feature(mut l, feature)?) }
+                    known.insert(id.clone(), found)
+                }
+                if known.lookup(id) is .Some(feature) && feature is .Some(index) { own.push(index) }
+            }
+        }
+        out.push(move own)
+    }
+    out
+}
+
+fn Habit.flags(h: Habit, first: bool, marked: bool, vine: bool) -> u32 {
+    match h {
+        .Tree => if marked { 2 } else { 19 },
+        .Mushroom => 3,
+        .Fungus => if first { 260 } else if vine { 2 } else { 3 },
+        .Plants => 2,
+    }
+}
+
+fn World.grow(mut w: World, feature: u64, p: minecraft.pos.Pos, habit: Habit, placed: bool = false) -> bool {
+    w.focus(p)
+    let random = w.level.random.clone()
+    w.level.watched = true
+    let done = if placed { w.forest.recipes.place(mut w.level, mut random, feature, p) } else {
+        w.forest.recipes.grow(mut w.level, mut random, feature, p)
+    }
+    w.level.watched = false
+    w.level.random = random
+    let steps = std.mem.replace(mut w.level.journal, [])
+    for i in 0..steps.len() {
+        match steps[steps.len() - 1 - i] {
+            .Set { at, old, .. } | .Broken { at, old } => { let _ = w.level.set(at, old, false) },
+            .Asked { .. } => (),
+        }
+    }
+    let first = true
+    for step in steps {
+        match step {
+            .Set { at, old: _, state, marked } => {
+                let vine = w.level.terrain.generator.states.name(state).starts_with("minecraft:weeping_vines")
+                let _ = w.set(at, state, habit.flags(first, marked, vine))
+            },
+            .Broken { at, .. } => { let _ = w.destroy(at, true) },
+            .Asked { at, state, fluid } => {
+                let before = w.level.random.clone()
+                w.ask_again(at, state, fluid, before)
+            },
+        }
+        first = false
+    }
+    done
+}
+
+fn World.grower(w: World, state: minecraft.block.State) -> u64 {
+    let name = w.short_name(state)
+    for i in 0..w.forest.growers.len() {
+        let own: view str = w.forest.growers[i].name
+        if name == "${own}_sapling" || name == "${own}_propagule" || name == own || (own == "azalea" && name == "flowering_azalea") { return i }
+    }
+    0
+}
+
+fn World.advance_tree(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.is(state, "stage", "0") {
+        let _ = w.set(p, w.cycled(state, "stage"), 260)
+        return
+    }
+    let _ = w.grow_tree(state, p)
+}
+
+fn World.square(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Option<minecraft.pos.Pos> {
+    for x in 0..2i32 {
+        for z in 0..2i32 {
+            let corner = p.offset(-x, 0, -z)
+            let whole = true
+            for i in 0..4i32 { whole = whole && w.same(w.get(corner.offset(i & 1, 0, i >> 1)), state) }
+            if whole { return .Some(corner) }
+        }
+    }
+    .None
+}
+
+fn World.has_flowers(w: World, p: minecraft.pos.Pos) -> bool {
+    for y in -1..=1i32 {
+        for z in -2..=2i32 {
+            for x in -2..=2i32 {
+                if w.level.traits.has(w.forest.flowers, w.get(p.offset(x, y, z))) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn World.grow_tree(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let kind = w.grower(state)
+    if w.forest.growers[kind].huge.pick(mut w.level.random) is .Some(feature) && w.square(state, p) is .Some(corner) {
+        let old: Vec<minecraft.block.State> = []
+        for i in 0..4i32 {
+            let at = corner.offset(i & 1, 0, i >> 1)
+            old.push(w.get(at))
+        }
+        for i in 0..4i32 {
+            let at = corner.offset(i & 1, 0, i >> 1)
+            let _ = w.set(at, w.left_by(w.get(at)), 818)
+        }
+        if w.grow(feature, corner, .Tree) { return true }
+        for i in 0..4i32 { let _ = w.set(corner.offset(i & 1, 0, i >> 1), old[i.to_u64()], 260) }
+        return false
+    }
+    let flowery = w.has_flowers(p) && w.forest.growers[kind].flowery.total > 0
+    let picked = if flowery { w.forest.growers[kind].flowery.pick(mut w.level.random) } else { w.forest.growers[kind].single.pick(mut w.level.random) }
+    let feature = picked ?? return false
+    let _ = w.set(p, w.left_by(w.get(p)), 818)
+    if w.grow(feature, p, .Tree) { return true }
+    let _ = w.set(p, state, 260)
+    false
+}
+
+fn World.can_grow_tree(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let kind = w.grower(state)
+    let flowery = w.has_flowers(p) && w.forest.growers[kind].flowery.total > 0
+    let single = if flowery { w.forest.growers[kind].flowery.pick(mut w.level.random) } else { w.forest.growers[kind].single.pick(mut w.level.random) }
+    let huge = w.forest.growers[kind].huge.pick(mut w.level.random)
+    if single.is_none() && huge.is_some() && w.square(state, p).is_none() { return false }
+    w.level.inside(p.y + w.forest.growers[kind].least)
+}

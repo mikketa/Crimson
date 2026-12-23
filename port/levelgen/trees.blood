@@ -69,6 +69,10 @@ fn Recipes.free_height(l: minecraft.level.Level, t: Tree, height: i32, p: minecr
     height
 }
 
+pub fn Recipes.least_height(r: Recipes, feature: u64) -> i32 {
+    if r.features[feature] is .Tree(i) { r.woods.trees[i].base_height } else { 0 }
+}
+
 fn Recipes.raise_tree(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos, mut g: TreeGrowth,
 ) -> bool {
@@ -117,7 +121,9 @@ fn Recipes.grow_tree(
     let box = Box { low: low, x: high.x - low.x + 1, y: high.y - low.y + 1, z: high.z - low.z + 1, full: [] }
     box.full = Vec.filled((box.x * box.y * box.z).to_u64(), false)
     count_distances(mut l, g, mut box)
+    if l.watched { l.random = random.clone() }
     reshape_edges(mut l, box)
+    if l.watched { random = l.random.clone() }
     true
 }
 

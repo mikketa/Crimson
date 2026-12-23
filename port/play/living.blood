@@ -41,6 +41,7 @@ pub enum Event {
     Falling { at: minecraft.pos.Pos, state: minecraft.block.State }
     Thrown(minecraft.items.Stack)
     Lifted { to: f64 }
+    Primed { at: minecraft.pos.Pos, turn: f64 }
 }
 
 @derive(Copy)
@@ -68,6 +69,15 @@ pub struct World {
     running: u64
     wiring: bool
     toggles: Vec<Toggle>
+    weather: Weather
+    growths: Vec<Growth>
+    soils: Soils
+    kindling: Kindling
+    forest: Forest
+    busy: Vec<Vec<i32>>
+    dice: i32
+    random_speed: i32
+    ticking: Vec<(i32, i32)>
     changed: Vec<minecraft.pos.Pos>
     events: Vec<Event>
     gaps: Vec<str>
@@ -89,11 +99,17 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let acts = acts_of(s)
     let sources = sources_of(s)
     let sets = Sets.new(mut l.traits, l.terrain.generator.states)?
+    let soils = Soils.new(mut l.traits, l.terrain.generator.states)?
+    let growths = growths_of(l.terrain.generator.states)
+    let kindling = Kindling.new(l.terrain.generator.states)
+    let weather = Weather.load(root, mut l)?
+    let forest = Forest.load(root, mut l)?
     l.random = minecraft.random.RandomSource.legacy(seed)
     World {
         level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
-        asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], changed: [], events: [], gaps: []
+        asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
+        forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], changed: [], events: [], gaps: []
     }
 }
 
@@ -105,9 +121,12 @@ impl minecraft.collision.Level for World {
 
 pub fn World.add(mut w: World, move chunk: minecraft.chunk.Chunk, move biomes: Vec<u32>) {
     w.light.load(chunk)
+    let counts = w.census(chunk)
     w.unlit.push((chunk.x, chunk.z))
     w.level.near = [minecraft.level.UNLOADED; 9]
-    let _ = w.level.keep(move chunk, move biomes)
+    let slot = w.level.keep(move chunk, move biomes)
+    while w.busy.len() <= slot { w.busy.push([]) }
+    w.busy[slot] = move counts
 }
 
 pub fn World.settle(mut w: World) {
@@ -221,23 +240,26 @@ fn World.updated(
     let next = minecraft.neighbors.updated(mut w.level, state, p, side, other)
     let ticks = std.mem.replace(mut w.level.slots[slot].ticks, [])
     w.level.slots[slot].ticked = Set.new()
-    for t in ticks {
-        if t.fluid {
-            let kind = w.level.terrain.generator.states.fluid(t.state).kind
-            w.ask_fluid(t.at, kind, w.fluid_delay(kind))
-            continue
-        }
-        w.ask(t.at, t.state, match w.act(t.state) {
+    for t in ticks { w.ask_again(t.at, t.state, t.fluid, before) }
+    next
+}
+
+fn World.ask_again(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, fluid: bool, before: minecraft.random.RandomSource) {
+    if fluid {
+        let kind = w.level.terrain.generator.states.fluid(state).kind
+        w.ask_fluid(p, kind, w.fluid_delay(kind))
+        return
+    }
+    let random = before.clone()
+    w.ask(p, state, match w.act(state) {
             .Falls { delay } => delay,
             .Dust | .Observer => 2,
             .Liquid => 20,
             .Column => 5,
-            .Coral { .. } => 60 + before.next_int_bounded(40),
+            .Coral { .. } => 60 + random.next_int_bounded(40),
             .Speleothem => if w.is(state, "vertical_direction", "down") { 2 } else { 1 },
             _ => 1,
-        })
-    }
-    next
+    })
 }
 
 fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, flags: u32) -> Option<minecraft.block.State> {
@@ -248,6 +270,7 @@ fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, f
     let _ = w.level.set(p, state, false)
     w.light.set_block(p.x, p.y, p.z, state)
     w.changed.push(p)
+    w.count(p, old, state)
     let moved = flags & MOVED != 0
     if !w.same(old, state) && flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state) }
     if (!w.same(old, state) || w.act(state) is .Rail { .. }) && (flags & NEIGHBORS != 0 || moved) { w.removed(old, p, moved) }
@@ -380,6 +403,8 @@ fn World.liquid(w: World, fluid: minecraft.block.Fluid) -> minecraft.block.State
 }
 
 pub fn World.tick(mut w: World) {
+    if w.weather.advances { w.weather.clock += 1 }
+    w.weather.darken()
     w.time += 1
     w.blocks.collect(w.time)
     while w.blocks.take() is .Some(due) {
@@ -391,5 +416,6 @@ pub fn World.tick(mut w: World) {
         let fluid = w.fluid(due.at)
         if fluid_number(fluid.kind) == due.kind { w.tick_fluid(due.at, fluid) }
     }
+    for (x, z) in w.ticking.clone() { w.tick_chunk(x, z) }
     w.settle()
 }

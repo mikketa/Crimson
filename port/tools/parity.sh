@@ -27,7 +27,7 @@ cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
 "$blood" build minecraft.main -o "$out/crimson" &
 build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
-(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table/blocks data/minecraft/predicate data/minecraft/tags/item)
+(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table/blocks data/minecraft/predicate data/minecraft/tags/item data/minecraft/timeline data/minecraft/tags/timeline)
 wait "$build"
 mkdir -p "$out/saves" "$out/sizes" "$out/far" "$cache"
 key="$({ find "$MC_LIBS" -name '*.jar' -printf '%f %s\n' | LC_ALL=C sort; "$MC_JAVA/bin/java" -version 2>&1; echo "$JDK_JAVA_OPTIONS"; sha256sum < "$MC_JAR"; sha256sum tools/*.java parity/*.txt; } | sha256sum | cut -c1-32)"
@@ -92,6 +92,7 @@ menus() {
     (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/recipe data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment)
     compare menus menus
 }
+alive() { compare alive alive; }
 
 saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
 
@@ -139,7 +140,7 @@ light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
 
 mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
 
-lanes=(numbers ground structures corners play menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
+lanes=(numbers ground structures corners play alive menus saves features view decorated world settled far_normal far_amplified far_large light mesh mobs items)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &
