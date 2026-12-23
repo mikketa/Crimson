@@ -54,11 +54,13 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | |
 | [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
-| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structure blocks |
-| [`levelgen/decoration`](port/levelgen/decoration.blood) | Order and placement of features, ores, disks, springs, lava lakes, ice, icebergs, boulders, large dripstones | Other plants, geodes, dungeons, other features, Nether, End, saving decorated chunks |
-| [`levelgen/trees`](port/levelgen/trees.blood) | Every tree, fallen trees, huge mushrooms and huge fungi, as world generation grows them | Pale moss on the ground, planted fungi, bees in their nests |
-| [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, redstone wire, locked repeaters, Nether portals |
-| [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | Structure blocks, mansion layout |
+| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | |
+| [`levelgen/decoration`](port/levelgen/decoration.blood) | Every feature and structure of the three dimensions, with their block entities | Saving decorated chunks |
+| [`levelgen/trees`](port/levelgen/trees.blood) | Every tree, fallen trees, huge mushrooms and huge fungi, as world generation grows them | Planted fungi |
+| [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, locked repeaters, Nether portals |
+| [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | |
+| [`levelgen/structure_placer`](port/levelgen/structure_placer.blood) | Blocks, block entities and entities of every structure, in a new world on normal difficulty | Extra pumpkins on 31 October |
+| [`levelgen/structure_save`](port/levelgen/structure_save.blood) | Structure starts and references as chunks save them | Writing them in saved worlds |
 | [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
 | [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | |
