@@ -331,9 +331,9 @@ pub fn run(move l: window.launch.Launch)
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
     let d = minecraft.dimension.Dimension.read(l.data, l.preset, l.dimension)?
-    let terrain = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
+    let explorer = minecraft.explorer.Explorer.new(minecraft.decoration.Decorator.open(l.data, d, l.seed)?, l.bare)
     let names: Vec<str> = []
-    for biome in terrain.biomes.list { names.push(biome.name.clone()) }
+    for biome in explorer.decorator.level.terrain.biomes.list { names.push(biome.name.clone()) }
     let mesher = minecraft.mesh.Mesher.load(l.assets, l.data, minecraft.block.States.new(), names)?
     let g = window.gpu.Gpu.open(l.width, l.height, l.shot.is_some())?
     let seed = l.seed
@@ -342,27 +342,43 @@ pub fn run(move l: window.launch.Launch)
     let output = l.shot.clone()
     let width = l.width.to_u64()
     let height = l.height.to_u64()
+    let near_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
+    let far_ground = minecraft.terrain.Terrain.open(l.data, d, l.seed)?
     let s = Stage.new(move l, g, mesher, move names, d)?
-    let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(1)
+    let explorers: std.sync.Channel<minecraft.explorer.Explorer> = std.sync.Channel.new(1)
+    let terrains: std.sync.Channel<minecraft.terrain.Terrain> = std.sync.Channel.new(2)
+    let supply = window.builder.Supply { wanted: std.sync.Channel.unbounded(), columns: std.sync.Channel.unbounded() }
     let centers: std.sync.Channel<window.builder.Center> = std.sync.Channel.unbounded()
     let news: std.sync.Channel<window.builder.News> = std.sync.Channel.new(256)
     let jobs: std.sync.Channel<window.builder.Job> = std.sync.Channel.new(8)
     let pixels: Vec<u32> = []
     scope {
-        let _ = terrains.send(move terrain)
+        let _ = explorers.send(move explorer)
+        let _ = terrains.send(move near_ground)
+        let _ = terrains.send(move far_ground)
         let _ = centers.send(s.center)
-        let making = fork { window.builder.generate(terrains, centers, news, jobs, seed, radius, sky, !sky) }
+        let making = fork { window.builder.build(explorers, supply, centers, news, jobs, seed, radius, sky) }
+        let near = fork { window.builder.generate(terrains, supply) }
+        let away = fork { window.builder.generate(terrains, supply) }
         let first = fork { window.builder.mesh(mesher, jobs, news) }
         let second = fork { window.builder.mesh(mesher, jobs, news) }
         if output.is_some() { pixels = s.shoot(news, centers) } else { s.live(news, centers) }
         std.sync.Channel.close(centers)
+        std.sync.Channel.close(supply.wanted)
+        std.sync.Channel.close(supply.columns)
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(news)
         making.join_ok()
+        near.join_ok()
+        away.join_ok()
         first.join_ok()
         second.join_ok()
     }
+    std.sync.Channel.release(move explorers)
     std.sync.Channel.release(move terrains)
+    let window.builder.Supply { wanted, columns } = move supply
+    std.sync.Channel.release(move wanted)
+    std.sync.Channel.release(move columns)
     std.sync.Channel.release(move centers)
     std.sync.Channel.release(move news)
     std.sync.Channel.release(move jobs)

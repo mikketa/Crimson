@@ -1,14 +1,20 @@
-// Makes the world away from the frames: one task generates and lights chunks, others turn sections into vertices, and all of it arrives as `News`.
-// Chunks come nearest first. A section is built once the light around it is final: the chunks two away are lit, those three away are generated.
-// Moving is telling a new center, which interrupts what isn't needed any more: what is too far is forgotten, on both sides by the same rule, and made again when the player comes back.
-// Trees, plants and structures aren't placed: generated chunks stop at the terrain step.
+// Makes the world away from the frames, and all of it arrives as `News`. One task decorates and lights chunks, others generate their terrain
+// or turn sections into vertices. Chunks come nearest first. A section is built once the light around it is final: the chunks two away are lit,
+// those three away have all their trees, plants, ores and structures, and will never change again.
+// Moving is telling a new center, which interrupts what isn't needed any more. What is too far is forgotten, on both sides by the same rule,
+// except that minecraft.explorer keeps every chunk it touched, packed, and gives it back as it was when the player returns.
+// With `bare`, chunks stop at the terrain step.
 namespace window.builder
 
 pub const KEPT: i32 = 4
 const BORDER: i32 = 3
+const AHEAD: i32 = 6
+const PENDING: u64 = 12
 
 @derive(Copy)
 pub struct Center { x: i32, z: i32 }
+
+pub struct Supply { wanted: std.sync.Channel<minecraft.explorer.Spot>, columns: std.sync.Channel<minecraft.terrain.Column> }
 
 pub struct Job { at: minecraft.sections.Place, around: minecraft.surroundings.Surroundings }
 
@@ -22,7 +28,8 @@ pub enum News {
 struct Slot { column: minecraft.terrain.Column, lit: bool }
 
 struct Builder {
-    terrain: minecraft.terrain.Terrain
+    explorer: minecraft.explorer.Explorer
+    asked: Map<u64, bool>
     light: minecraft.light.Light
     slots: Vec<Slot>
     places: Map<u64, u64>
@@ -73,9 +80,47 @@ fn Builder.next(b: Builder) -> Option<Center> {
     best
 }
 
+fn Builder.ask(mut b: Builder, from: Supply, s: minecraft.explorer.Spot) {
+    if b.explorer.known(s.x, s.z) || b.asked.contains(key(s.x, s.z)) { return }
+    b.asked.insert(key(s.x, s.z), true)
+    let _ = from.wanted.send(s)
+}
+
+fn Builder.look_ahead(mut b: Builder, from: Supply) {
+    for reach in 0..=b.radius + AHEAD {
+        for dz in -reach..=reach {
+            let stride = if dz.abs() == reach { 1 } else { reach * 2 }
+            let dx = -reach
+            while dx <= reach {
+                if b.asked.len() >= PENDING { return }
+                b.ask(from, minecraft.explorer.Spot { x: b.center.x + dx, z: b.center.z + dz })
+                dx += stride
+            }
+        }
+    }
+}
+
+fn Builder.supply(mut b: Builder, x: i32, z: i32, from: Supply, centers: std.sync.Channel<Center>) -> bool {
+    let needs = b.explorer.needs(x, z, 0)
+    for s in needs { b.ask(from, s) }
+    loop {
+        while from.columns.try_recv() is .Ok(column) { b.receive(move column) }
+        b.look_ahead(from)
+        if centers.len() != 0 || centers.is_closed() { return false }
+        if (needs.all { s => b.explorer.known(s.x, s.z) }) { return true }
+        b.receive(from.columns.recv() catch { std.sync.ChannelClosed { .. } => return false })
+    }
+}
+
+fn Builder.receive(mut b: Builder, move column: minecraft.terrain.Column) {
+    let _ = b.asked.remove(key(column.chunk.x, column.chunk.z))
+    b.explorer.receive(move column)
+}
+
 fn Builder.ground(mut b: Builder, x: i32, z: i32, news: std.sync.Channel<News>) -> bool {
-    if b.places.contains(key(x, z)) { return true }
-    let column = b.terrain.generate(x, z)
+    let from = b.explorer.slot(x, z)
+    let made: view minecraft.level.Slot = b.explorer.decorator.level.slots[from]
+    let column = minecraft.terrain.Column { chunk: made.chunk.clone(), biomes: made.biomes.clone() }
     b.light.load(column.chunk)
     if news.send(News.Ground { x: x, z: z, column: column.clone() }).is_err() { return false }
     let slot = Slot { column: move column, lit: false }
@@ -97,14 +142,19 @@ fn is_empty(c: minecraft.chunk.Chunk, section: i32) -> bool {
     true
 }
 
-fn Builder.build(mut b: Builder, at: Center, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool {
+fn Builder.build(mut b: Builder, at: Center, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>) -> bool {
+    b.explorer.trim(at.x, at.z)
     for reach in 0..=BORDER {
         for dz in -reach..=reach {
             for dx in -reach..=reach {
+                if b.places.contains(key(at.x + dx, at.z + dz)) { continue }
+                if !b.supply(at.x + dx, at.z + dz, from, centers) { return !centers.is_closed() }
+                while b.explorer.step(at.x + dx, at.z + dz) {
+                    if centers.len() != 0 || centers.is_closed() { return !centers.is_closed() }
+                }
                 if !b.ground(at.x + dx, at.z + dz, news) { return false }
             }
         }
-        if centers.len() != 0 || centers.is_closed() { return true }
     }
     for dz in 1 - BORDER..BORDER {
         for dx in 1 - BORDER..BORDER {
@@ -139,22 +189,30 @@ fn Builder.build(mut b: Builder, at: Center, centers: std.sync.Channel<Center>, 
     true
 }
 
-pub fn generate(
-    terrains: std.sync.Channel<minecraft.terrain.Terrain>, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64
-    radius: i32, has_sky: bool, dim_sky: bool,
-) {
+pub fn generate(terrains: std.sync.Channel<minecraft.terrain.Terrain>, to: Supply) {
     let terrain = terrains.recv() catch { std.sync.ChannelClosed { .. } => return }
+    loop {
+        let s = to.wanted.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if to.columns.send(terrain.generate(s.x, s.z)).is_err() { return }
+    }
+}
+
+pub fn build(
+    explorers: std.sync.Channel<minecraft.explorer.Explorer>, from: Supply, centers: std.sync.Channel<Center>, news: std.sync.Channel<News>, jobs: std.sync.Channel<Job>, seed: i64, radius: i32, has_sky: bool
+) {
+    let explorer = explorers.recv() catch { std.sync.ChannelClosed { .. } => return }
     let center = centers.recv() catch { std.sync.ChannelClosed { .. } => return }
-    let light = minecraft.light.Light.new(terrain.generator.states, terrain.generator.world_min_y, terrain.generator.world_height, has_sky)
+    let g: view minecraft.generator.Generator = explorer.decorator.level.terrain.generator
+    let light = minecraft.light.Light.new(g.states, g.world_min_y, g.world_height, has_sky)
     let b = Builder {
-        terrain: move terrain, light: move light, slots: [], places: Map.new(), free: [], built: Map.new(), center: center, radius: radius
-        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: dim_sky, jobs: 0
+        explorer: move explorer, asked: Map.new(), light: move light, slots: [], places: Map.new(), free: [], built: Map.new(), center: center, radius: radius
+        zoom: minecraft.biome.obfuscate_seed(seed), dim_sky: !has_sky, jobs: 0
     }
     loop {
         while centers.try_recv() is .Ok(to) { b.follow(to) }
         if centers.is_closed() { return }
         if b.next() is .Some(at) {
-            if !b.build(at, centers, news, jobs) { return }
+            if !b.build(at, from, centers, news, jobs) { return }
             continue
         }
         if news.send(News.Rested { jobs: b.jobs }).is_err() { return }

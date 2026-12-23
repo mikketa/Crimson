@@ -56,5 +56,6 @@ pub fn World.floor(w: World, states: minecraft.block.States, x: i32, z: i32, cov
         return .None
     }
     let y = chunk.surface(x & 15, z & 15)
-    if y == w.low || states.fluid(chunk.get(x & 15, y - 1, z & 15)).kind is .Water | .FlowingWater { .None } else { .Some(y) }
+    let blocked = chunk.get(x & 15, y, z & 15).blocks_motion() || chunk.get(x & 15, y + 1, z & 15).blocks_motion()
+    if y == w.low || blocked || states.fluid(chunk.get(x & 15, y - 1, z & 15)).kind is .Water | .FlowingWater { .None } else { .Some(y) }
 }

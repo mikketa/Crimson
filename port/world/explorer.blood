@@ -5,7 +5,8 @@
 // a search that reaches the least far: a chunk never waits for one more than 7 away.
 // A chunk is final when its eight neighbors are decorated too. Nothing is ever made twice: chunks out of use are packed, with the blocks they got
 // from their neighbors and their block entities, and structures keep the height they were given.
-// `needs` lists the terrain to generate elsewhere and give to `receive`. `finish` generates what is still missing.
+// `needs` lists the terrain to generate elsewhere and give to `receive`. `step` decorates one more chunk that (x, z) waits for, if any is left,
+// and generates what is still missing around it. `finish` does all the steps.
 namespace minecraft.explorer
 
 const RANKS: [u8; 9] = [0, 1, 8, 5, 3, 4, 6, 2, 7]
@@ -84,8 +85,6 @@ pub fn Explorer.slot(mut e: Explorer, x: i32, z: i32) -> u64 {
 }
 
 fn Explorer.decorate(mut e: Explorer, s: Spot) {
-    if e.is_decorated(s) { return }
-    for o in e.waits(s) { e.decorate(o) }
     let near: Map<u64, u64> = Map.new()
     for o in around(s.x, s.z, 1) { near.insert(minecraft.level.place_key(o.x, o.z), e.slot(o.x, o.z)) }
     let all = std.mem.replace(mut e.decorator.level.places, move near)
@@ -94,10 +93,22 @@ fn Explorer.decorate(mut e: Explorer, s: Spot) {
     e.decorated.insert(minecraft.level.place_key(s.x, s.z), true)
 }
 
-pub fn Explorer.finish(mut e: Explorer, x: i32, z: i32) -> u64 {
-    if !e.bare {
-        for s in around(x, z, 1) { e.decorate(s) }
+pub fn Explorer.step(mut e: Explorer, x: i32, z: i32) -> bool {
+    if e.bare { return false }
+    let left = around(x, z, 1).filter { s => !e.is_decorated(s) }
+    if left.is_empty() { return false }
+    let next = left[0]
+    loop {
+        let before = e.waits(next)
+        if before.is_empty() { break }
+        next = before[0]
     }
+    e.decorate(next)
+    true
+}
+
+pub fn Explorer.finish(mut e: Explorer, x: i32, z: i32) -> u64 {
+    while e.step(x, z) {}
     e.slot(x, z)
 }
 

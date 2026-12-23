@@ -1,5 +1,6 @@
 // The arguments of the offline mode: the assets folder, the data folder and the folder of the shaders, then options anywhere.
 // --seed N, --dimension NAME, --preset NAME, --chunks N (the render distance), --time TICKS (0 is sunrise, 6000 is noon), --fly,
+// --bare for the terrain without trees, ores nor structures,
 // --at X,Y,Z and --look YAW,PITCH to choose where to start, --size WIDTH,HEIGHT.
 // --shot FILE.bmp draws one picture without any window, once everything around is built, after walking forward for --walk TICKS.
 // --fade SHARE, from 0 to 1, stops the appearance of new sections there in that picture.
@@ -23,6 +24,7 @@ pub struct Launch {
     shot: Option<str> = .None
     walk: i32 = 0
     details: bool = false
+    bare: bool = false
     fade: f32 = 1.0
 }
 
@@ -80,13 +82,14 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             },
         }
     }
-    let minecraft.options.Options { plain, dimensions, preset, .. } = minecraft.options.Options.read(rest)?
+    let minecraft.options.Options { plain, dimensions, preset, bare } = minecraft.options.Options.read(rest)?
     if plain.len() != 3 { fail std.Malformed { at: plain.len() } }
     if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions at once" } }
     l.assets = plain[0].clone()
     l.data = plain[1].clone()
     l.shaders = plain[2].clone()
     l.preset = preset
+    l.bare = bare
     if dimensions.len() == 1 { l.dimension = dimensions[0].clone() }
     l
 }
