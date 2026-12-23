@@ -67,7 +67,27 @@ pub enum Kind { Jigsaw(minecraft.jigsaw.Rules), Stronghold, Small(minecraft.smal
 
 pub struct Structure { name: str, kind: Kind, allowed: Vec<bool>, adjustment: minecraft.beardifier.Adjustment }
 
-pub enum Pieces { Jigsaw(Vec<minecraft.jigsaw.Piece>), Stronghold(Vec<minecraft.stronghold.Piece>), Small(Vec<minecraft.small_structures.Part>) }
+pub enum Pieces {
+    Jigsaw(Vec<minecraft.jigsaw.Piece>)
+    Stronghold(Vec<minecraft.stronghold.Piece>)
+    Small(Vec<minecraft.small_structures.Part>)
+    Fortress(Vec<minecraft.fortress.Piece>)
+    Mineshaft(Vec<minecraft.mineshaft.Piece>)
+    Monument(minecraft.monument.Building)
+}
+
+pub fn Pieces.boxes(p: Pieces) -> Vec<minecraft.structure_template.Box> {
+    let out: Vec<minecraft.structure_template.Box> = []
+    match p {
+        .Jigsaw(pieces) => { for piece in pieces { out.push(piece.box) } },
+        .Stronghold(pieces) => { for piece in pieces { out.push(piece.box) } },
+        .Small(pieces) => { for piece in pieces { out.push(piece.box) } },
+        .Fortress(pieces) => { for piece in pieces { out.push(piece.box) } },
+        .Mineshaft(pieces) => { for piece in pieces { out.push(piece.box) } },
+        .Monument(building) => out.push(building.box),
+    }
+    out
+}
 
 pub struct Start { structure: u64, x: i32, z: i32, box: minecraft.structure_template.Box, pieces: Pieces }
 
@@ -165,11 +185,12 @@ fn Structures.generate(s: Structures, ground: Ground, index: u64, x: i32, z: i32
         .Small(shape) => {
             let r = minecraft.random.RandomSource.legacy(0)
             r.set_large_feature_seed(seed, x, z)
-            let parts = shape.place(s.store, ground, s.list[index].allowed, mut r, x, z)
-            if parts.is_empty() { return .None }
-            let box = parts[0].box
-            for p in parts { box = box.union(p.box) }
-            .Some(Start { structure: index, x: x, z: z, box: box, pieces: Pieces.Small(move parts) })
+            let pieces = shape.place(s.store, ground, s.list[index].allowed, mut r, x, z)
+            let boxes = pieces.boxes()
+            if boxes.is_empty() { return .None }
+            let box = boxes[0]
+            for b in boxes { box = box.union(b) }
+            .Some(Start { structure: index, x: x, z: z, box: box, pieces: move pieces })
         },
         .Jigsaw(rules) => {
             let r = minecraft.random.RandomSource.legacy(0)
@@ -233,13 +254,7 @@ pub fn Structures.keep(mut s: Structures, set: u64, x: i32, z: i32, move pieces:
     }
 }
 
-pub fn Start.first_box(s: Start) -> minecraft.structure_template.Box {
-    match s.pieces {
-        .Jigsaw(pieces) => pieces[0].box,
-        .Stronghold(pieces) => pieces[0].box,
-        .Small(parts) => parts[0].box,
-    }
-}
+pub fn Start.first_box(s: Start) -> minecraft.structure_template.Box { s.pieces.boxes()[0] }
 
 pub fn Structures.adapts(s: Structures, set: u64) -> bool {
     for c in s.placements.sets[set].choices {
@@ -328,16 +343,6 @@ pub fn Structures.beardifier(mut s: Structures, ground: Ground, x: i32, z: i32) 
         let .Some(start) = s.start(r.set, r.x, r.z) else { continue }
         let adjustment = s.list[r.structure].adjustment
         match start.pieces {
-            .Small(parts) => {
-                for p in parts {
-                    if p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(p.box, adjustment, 0) }
-                }
-            },
-            .Stronghold(pieces) => {
-                for p in pieces {
-                    if p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(p.box, adjustment, 0) }
-                }
-            },
             .Jigsaw(pieces) => {
                 for p in pieces {
                     if !p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { continue }
@@ -345,6 +350,11 @@ pub fn Structures.beardifier(mut s: Structures, ground: Ground, x: i32, z: i32) 
                     for j in p.junctions {
                         if j.x > min_x - CLOSE && j.z > min_z - CLOSE && j.x < min_x + 15 + CLOSE && j.z < min_z + 15 + CLOSE { b.add_junction(j) }
                     }
+                }
+            },
+            _ => {
+                for box in start.pieces.boxes() {
+                    if box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(box, adjustment, 0) }
                 }
             },
         }

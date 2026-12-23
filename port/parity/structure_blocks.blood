@@ -106,6 +106,53 @@ fn dump_start(mut b: std.bytes.Bytes, p: minecraft.structure_placer.Placer, mut 
             }
         }
         for slot in 0..l.slots.len() { dump_slot(mut b, l, slot) }
+        dump_saved(mut b, l, set, spot.x, spot.z)
+    }
+}
+
+pub fn spelled(t: minecraft.nbt.Tag) -> str {
+    match t {
+        .End => "",
+        .Byte(v) => "b$v",
+        .Short(v) => "s$v",
+        .Int(v) => "i$v",
+        .Long(v) => "l$v",
+        .Float(v) => "f${v.to_bits()}",
+        .Double(v) => "d${v.to_bits()}",
+        .ByteArray(list) => "B${list.len()}",
+        .String(v) => "'$v'",
+        .IntArray(list) => {
+            let out = "I["
+            for v in list { out.push("$v,") }
+            "${out}]"
+        },
+        .LongArray(list) => {
+            let out = "L["
+            for v in list { out.push("$v,") }
+            "${out}]"
+        },
+        .List(list) => {
+            let out = "["
+            for v in list { out.push("${spelled(v)},") }
+            "${out}]"
+        },
+        .Compound(c) => {
+            let words: Vec<str> = []
+            for e in c.entries { words.push("${e.name}:${spelled(e.value)},") }
+            words.sort()
+            let out = "{"
+            for word in words { out.push(word) }
+            "${out}}"
+        },
+    }
+}
+
+fn dump_saved(mut b: std.bytes.Bytes, l: minecraft.level.Level, set: u64, x: i32, z: i32) {
+    let .Some(start) = l.terrain.structures.start(set, x, z) else { return }
+    for e in minecraft.structure_save.start(l.terrain.structures, start).entries {
+        if e.value is .List(pieces) {
+            for piece in pieces { minecraft.parity.line(mut b, "saved_piece", minecraft.features_parity.text_hash(spelled(piece))) }
+        } else { minecraft.parity.line(mut b, "saved_start", minecraft.features_parity.text_hash(spelled(e.value))) }
     }
 }
 

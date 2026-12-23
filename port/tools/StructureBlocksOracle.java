@@ -5,6 +5,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.*;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.*;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.*;
 import net.minecraft.util.StaticCache2D;
@@ -17,6 +18,7 @@ import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.*;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.levelgen.structure.pools.*;
 
 class StructureBlocksOracle {
@@ -25,6 +27,7 @@ class StructureBlocksOracle {
     static final Set<String> PORTED = Set.of(
         "bamboo_in_structure", "flower_plain", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon",
         "pile_pumpkin", "pile_snow", "sculk_patch_ancient_city");
+    static final Map<FeaturePoolElement, Holder<PlacedFeature>> UNPORTED = new IdentityHashMap<>();
     static final Map<Long, ProtoChunk> CHUNKS = new LinkedHashMap<>();
 
     static long mix(long hash, long value) { return hash * 31 + value; }
@@ -94,6 +97,50 @@ class StructureBlocksOracle {
         FeaturesOracle.later(c);
     }
 
+    static String spelled(Tag tag) {
+        StringBuilder out = new StringBuilder();
+        switch (tag) {
+            case ByteTag t -> out.append('b').append(t.byteValue());
+            case ShortTag t -> out.append('s').append(t.shortValue());
+            case IntTag t -> out.append('i').append(t.intValue());
+            case LongTag t -> out.append('l').append(t.longValue());
+            case FloatTag t -> out.append('f').append(Integer.toUnsignedString(Float.floatToRawIntBits(t.floatValue())));
+            case DoubleTag t -> out.append('d').append(Long.toUnsignedString(Double.doubleToRawLongBits(t.doubleValue())));
+            case StringTag t -> out.append('\'').append(t.value()).append('\'');
+            case ByteArrayTag t -> out.append('B').append(t.size());
+            case IntArrayTag t -> {
+                out.append("I[");
+                for (int v : t.getAsIntArray()) out.append(v).append(',');
+                out.append(']');
+            }
+            case LongArrayTag t -> {
+                out.append("L[");
+                for (long v : t.getAsLongArray()) out.append(Long.toUnsignedString(v)).append(',');
+                out.append(']');
+            }
+            case ListTag t -> {
+                out.append('[');
+                for (Tag v : t) out.append(spelled(v)).append(',');
+                out.append(']');
+            }
+            case CompoundTag t -> {
+                List<String> words = new ArrayList<>();
+                for (String key : t.keySet()) words.add(key + ":" + spelled(t.get(key)) + ",");
+                Collections.sort(words);
+                out.append('{');
+                words.forEach(out::append);
+                out.append('}');
+            }
+            default -> {}
+        }
+        return out.toString();
+    }
+
+    static void saved(CompoundTag start) {
+        for (String key : List.of("id", "ChunkX", "ChunkZ", "references")) Oracle.line("saved_start", spelled(start.get(key)).hashCode());
+        for (Tag piece : (ListTag) start.get("Children")) Oracle.line("saved_piece", spelled(piece).hashCode());
+    }
+
     static void start(ServerLevel level, StructuresOracle.World world, StructureStart s, int most) {
         var structures = level.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         BoundingBox box = s.getPieces().getFirst().getBoundingBox();
@@ -118,6 +165,13 @@ class StructureBlocksOracle {
         for (ProtoChunk c : CHUNKS.values()) print(c);
     }
 
+    static void silence(boolean on) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = FeaturePoolElement.class.getDeclaredField("feature");
+        field.setAccessible(true);
+        Holder<PlacedFeature> nothing = Holder.direct(new PlacedFeature(Holder.direct(new FeaturesOracle.Watched(null, "", false)), List.of()));
+        for (var e : UNPORTED.entrySet()) field.set(e.getKey(), on ? nothing : e.getValue());
+    }
+
     static void features(net.minecraft.server.MinecraftServer server) throws ReflectiveOperationException {
         java.lang.reflect.Field field = FeaturePoolElement.class.getDeclaredField("feature");
         field.setAccessible(true);
@@ -129,7 +183,7 @@ class StructureBlocksOracle {
                 if (name.isEmpty() || name.get().identifier().getPath().equals("mega_jungle_tree_checked")) continue;
                 boolean ported = PORTED.contains(name.get().identifier().getPath());
                 names.put(name.get().identifier().toString(), ported ? 1 : 0);
-                if (!ported) field.set(element, Holder.direct(new PlacedFeature(Holder.direct(new FeaturesOracle.Watched(null, "", false)), List.of())));
+                if (!ported) UNPORTED.put(element, (Holder<PlacedFeature>) field.get(element));
             }
         }
         names.forEach((name, ported) -> Oracle.line("pool_feature", mix(name.hashCode(), ported)));
@@ -147,7 +201,11 @@ class StructureBlocksOracle {
                     for (var set : world.sets) {
                         if (!world.possible(set)) continue;
                         StructureStart s = world.start(set, Integer.parseInt(words[1]), Integer.parseInt(words[2]));
-                        if (s != null) start(server.getLevel(LEVELS.get(w)), world, s, Integer.parseInt(words[3]));
+                        if (s == null) continue;
+                        silence(true);
+                        start(server.getLevel(LEVELS.get(w)), world, s, Integer.parseInt(words[3]));
+                        silence(false);
+                        saved(s.createTag(StructurePieceSerializationContext.fromLevel(server.getLevel(LEVELS.get(w))), s.getChunkPos()));
                     }
                 }
             }

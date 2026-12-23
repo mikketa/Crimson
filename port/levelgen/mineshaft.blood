@@ -9,7 +9,7 @@ const START_Y: i32 = 50
 enum Room { Hall, Corridor, Crossing, Stairs }
 
 @derive(Copy)
-struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+pub struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
 
 struct Layout { pieces: Vec<Piece> }
 
@@ -175,7 +175,7 @@ fn Layout.hall(mut l: Layout, mut r: minecraft.random.RandomSource) {
     }
 }
 
-pub struct Mineshaft { dy: i32, boxes: Vec<minecraft.structure_template.Box> }
+pub struct Mineshaft { dy: i32, pieces: Vec<Piece> }
 
 pub fn generate(mut r: minecraft.random.RandomSource, ground: minecraft.structure.Ground, mesa: bool, chunk_x: i32, chunk_z: i32) -> Mineshaft {
     let _ = r.next_double()
@@ -198,7 +198,12 @@ pub fn generate(mut r: minecraft.random.RandomSource, ground: minecraft.structur
     } else {
         dy = whole.sink(mut r, sea - 10, ground.min_y())
     }
-    let boxes: Vec<minecraft.structure_template.Box> = []
-    for p in l.pieces { boxes.push(p.box.up(dy)) }
-    Mineshaft { dy: dy, boxes: move boxes }
+    for p in mut l.pieces { p.box = p.box.up(dy) }
+    Mineshaft { dy: dy, pieces: l.pieces }
 }
+
+pub fn Piece.place(
+    mut p: Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
+) {}
+
+pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }

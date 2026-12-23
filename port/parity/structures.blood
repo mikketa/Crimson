@@ -91,6 +91,9 @@ fn dump_start(mut b: std.bytes.Bytes, s: minecraft.structure.Structures, set: u6
                 minecraft.parity.line(mut b, "small_piece", minecraft.parity.mix(box_hash(p.box), word(minecraft.random.java_hash(p.template))))
             }
         },
+        .Fortress(_) | .Mineshaft(_) | .Monument(_) => {
+            for box in start.pieces.boxes() { minecraft.parity.line(mut b, "small_piece", minecraft.parity.mix(box_hash(box), 0)) }
+        },
         .Jigsaw(pieces) => {
             for p in pieces {
                 minecraft.parity.line(mut b, "piece_element", word(minecraft.random.java_hash(s.store.elements[p.element].name)))

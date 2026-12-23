@@ -75,6 +75,7 @@ pub struct Part {
     pivot: minecraft.structure_template.Pos = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
     mirrored: bool = false
     look: Look = Look.Plain
+    depth: i32 = 0
 }
 
 fn decimal(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.field(key)?.raw()?)? }
@@ -371,7 +372,7 @@ fn monument_fits(around: Vec<bool>, ground: minecraft.structure.Ground, x: i32, 
 pub fn Shape.place(
     shape: Shape, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, allowed: Vec<bool>,
     mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32,
-) -> Vec<Part> {
+) -> minecraft.structure.Pieces {
     let x = chunk_x * 16
     let z = chunk_z * 16
     let map = match shape {
@@ -380,36 +381,32 @@ pub fn Shape.place(
         .OceanRuin { .. } | .Treasure | .Monument(_) => minecraft.jigsaw.Heightmap.OceanFloor,
         .Portal(setups) => {
             let found = portal(s, mut r, ground, setups, x, z)
-            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+            return if ground.allows(allowed, found.stub) { .Small(found.parts) } else { .Small([]) }
         },
         .Fossil(height) => {
-            let .Some(found) = fossil(s, mut r, ground, height, x, z) else { return [] }
-            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+            let .Some(found) = fossil(s, mut r, ground, height, x, z) else { return .Small([]) }
+            return if ground.allows(allowed, found.stub) { .Small(found.parts) } else { .Small([]) }
         },
         .EndCity => {
-            let .Some(found) = end_city(s, mut r, ground, x + 7, z + 7) else { return [] }
-            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+            let .Some(found) = end_city(s, mut r, ground, x + 7, z + 7) else { return .Small([]) }
+            return if ground.allows(allowed, found.stub) { .Small(found.parts) } else { .Small([]) }
         },
         .Fortress => {
-            if !ground.allows(allowed, at(x, 64, z)) { return [] }
-            let out: Vec<Part> = []
-            for b in minecraft.fortress.generate(mut r, chunk_x, chunk_z) { out.push(Part { template: "", box: b }) }
-            return out
+            if !ground.allows(allowed, at(x, 64, z)) { return .Small([]) }
+            return .Fortress(minecraft.fortress.generate(mut r, chunk_x, chunk_z))
         },
         .Mineshaft { mesa } => {
             let found = minecraft.mineshaft.generate(mut r, ground, mesa, chunk_x, chunk_z)
-            if !ground.allows(allowed, at(x + 8, 50 + found.dy, z)) { return [] }
-            let out: Vec<Part> = []
-            for b in found.boxes { out.push(Part { template: "", box: b }) }
-            return out
+            if !ground.allows(allowed, at(x + 8, 50 + found.dy, z)) { return .Small([]) }
+            return .Mineshaft(found.pieces)
         },
     }
-    if !ground.allows(allowed, at(x + 8, ground.first_free(x + 8, z + 8, map) - 1, z + 8)) { return [] }
-    match shape {
+    if !ground.allows(allowed, at(x + 8, ground.first_free(x + 8, z + 8, map) - 1, z + 8)) { return .Small([]) }
+    .Small(match shape {
         .Temple { width, height, depth, above_sea } => {
             if above_sea {
                 for corner in [(0i32, 0i32), (0, depth), (width, 0), (width, depth)] {
-                    if ground.first_free(x + corner.0, z + corner.1, map) - 1 < ground.sea_level() { return [] }
+                    if ground.first_free(x + corner.0, z + corner.1, map) - 1 < ground.sea_level() { return .Small([]) }
                 }
             }
             let side = r.next_int_bounded(4)
@@ -428,9 +425,9 @@ pub fn Shape.place(
         .OceanRuin { warm, large, cluster } => ocean_ruin(s, mut r, warm, large, cluster, x, z),
         .Treasure => [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x + 9, 90, z + 9), at(x + 9, 90, z + 9)), look: .Treasure }],
         .Monument(around) => {
-            if !monument_fits(around, ground, x + 9, z + 9) { return [] }
-            [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x - 29, 39, z - 29), at(x + 28, 61, z + 28)) }]
+            if !monument_fits(around, ground, x + 9, z + 9) { return .Small([]) }
+            return .Monument(minecraft.monument.generate(mut r, x - 29, z - 29))
         },
         _ => [],
-    }
+    })
 }

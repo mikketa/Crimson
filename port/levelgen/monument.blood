@@ -1,0 +1,15 @@
+// Port of net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces.
+namespace minecraft.monument
+
+pub struct Building { box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction }
+
+pub fn generate(mut r: minecraft.random.RandomSource, x: i32, z: i32) -> Building {
+    let box = minecraft.structure_template.Box { min_x: x, min_y: 39, min_z: z, max_x: x + 57, max_y: 61, max_z: z + 57 }
+    Building { box: box, facing: .North }
+}
+
+pub fn Building.place(
+    mut b: Building, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
+) {}
+
+pub fn Building.save(p: Building) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }

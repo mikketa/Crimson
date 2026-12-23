@@ -15,7 +15,7 @@ enum Room {
 }
 
 @derive(Copy)
-struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+pub struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
 
 @derive(Copy)
 struct Weight { room: Room, weight: i32, max: i32, in_row: bool, placed: i32 }
@@ -164,7 +164,7 @@ fn Layout.grow(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
     }
 }
 
-pub fn generate(mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32) -> Vec<minecraft.structure_template.Box> {
+pub fn generate(mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32) -> Vec<Piece> {
     let sides: [minecraft.structure_template.Direction; 4] = [.North, .East, .South, .West]
     let facing = sides[r.next_int_bounded(4).to_u64()]
     let x = chunk_x * 16 + 2
@@ -191,7 +191,12 @@ pub fn generate(mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32
     for p in l.pieces { whole = whole.union(p.box) }
     let room = 23 - whole.y_span()
     let dy = 48 + (if room > 1 { r.next_int_bounded(room) } else { 0 }) - whole.min_y
-    let out: Vec<minecraft.structure_template.Box> = []
-    for p in l.pieces { out.push(p.box.up(dy)) }
-    out
+    for p in mut l.pieces { p.box = p.box.up(dy) }
+    l.pieces
 }
+
+pub fn Piece.place(
+    mut p: Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
+) {}
+
+pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }

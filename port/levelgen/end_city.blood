@@ -167,7 +167,7 @@ pub fn generate(
     let out: Vec<minecraft.small_structures.Part> = []
     for p in pieces { out.push(minecraft.small_structures.Part {
         template: p.name.clone(), box: p.box, at: p.at, turn: minecraft.structure_template.ROTATIONS[p.turn.to_u64()]
-        look: .City { whole: !KEEPING.contains(p.name) }
+        look: .City { whole: !KEEPING.contains(p.name) }, depth: p.depth
     }) }
     out
 }

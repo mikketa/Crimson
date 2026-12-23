@@ -1,0 +1,193 @@
+// Structures as a chunk saves them: its starts with their pieces, and the chunks whose structures reach it. Port of the "structures" part of
+// net.minecraft.world.level.chunk.storage.SerializableChunkData, of StructureStart.createTag and of what each piece adds.
+namespace minecraft.structure_save
+
+fn text(t: str) -> minecraft.nbt.Tag { minecraft.nbt.Tag.text(t) }
+
+pub fn turn_name(r: minecraft.structure_template.Rotation) -> str {
+    match r {
+        .Zero => "NONE",
+        .Clockwise90 => "CLOCKWISE_90",
+        .Clockwise180 => "CLOCKWISE_180",
+        .Counterclockwise90 => "COUNTERCLOCKWISE_90",
+    }
+}
+
+fn vertical_name(v: minecraft.small_structures.Vertical) -> str {
+    match v {
+        .OnLand => "on_land_surface",
+        .PartlyBuried => "partly_buried",
+        .OnOceanFloor => "on_ocean_floor",
+        .InMountain => "in_mountain",
+        .Underground => "underground",
+        .InNether => "in_nether",
+    }
+}
+
+fn scattered(
+    id: str, p: minecraft.small_structures.Part, s: minecraft.small_structures.Scattered, size: [i32; 3], flags: [str],
+) -> minecraft.nbt.Compound {
+    let c = minecraft.structure_piece.saved(id, p.box, .Some(s.facing), 0)
+    c.put("Width", .Int(size[0]))
+    c.put("Height", .Int(size[1]))
+    c.put("Depth", .Int(size[2]))
+    c.put("HPos", .Int(s.height))
+    for i in 0..flags.len() { c.put(flags[i], minecraft.nbt.Tag.bool(s.done[i])) }
+    c
+}
+
+fn templated(id: str, p: minecraft.small_structures.Part) -> minecraft.nbt.Compound {
+    let c = minecraft.structure_piece.saved(id, p.box, .Some(.North), p.depth)
+    c.put("TPX", .Int(p.at.x))
+    c.put("TPY", .Int(p.at.y))
+    c.put("TPZ", .Int(p.at.z))
+    c.put("Template", text(p.template))
+    c.put(if id == "rupo" { "Rotation" } else { "Rot" }, text(turn_name(p.turn)))
+    c
+}
+
+fn part(p: minecraft.small_structures.Part) -> minecraft.nbt.Compound {
+    match p.look {
+        .Plain | .Treasure => minecraft.structure_piece.saved("btp", p.box, .None, 0),
+        .Desert(s) => scattered("tedp", p, s, [21, 15, 21], ["hasPlacedChest0", "hasPlacedChest1", "hasPlacedChest2", "hasPlacedChest3"]),
+        .Jungle(s) => scattered("tejp", p, s, [12, 10, 15], ["placedMainChest", "placedHiddenChest", "placedTrap1", "placedTrap2"]),
+        .Hut(s) => scattered("tesh", p, s, [7, 7, 9], ["Witch", "Cat"]),
+        .Igloo => templated("iglu", p),
+        .Fossil => templated("nefos", p),
+        .City { whole } => {
+            let c = templated("ecp", p)
+            c.put("OW", minecraft.nbt.Tag.bool(whole))
+            c
+        },
+        .Wreck { beached, settled } => {
+            let c = templated("shipwreck", p)
+            c.put("isBeached", minecraft.nbt.Tag.bool(beached))
+            c.put("height_adjusted", minecraft.nbt.Tag.bool(settled))
+            c
+        },
+        .Ruin { warm, large, integrity } => {
+            let c = templated("orp", p)
+            c.put("Integrity", .Float(integrity))
+            c.put("BiomeType", text(if warm { "WARM" } else { "COLD" }))
+            c.put("IsLarge", minecraft.nbt.Tag.bool(large))
+            c
+        },
+        .Portal(w) => {
+            let c = templated("rupo", p)
+            let own = minecraft.nbt.Compound.new()
+            own.put("cold", minecraft.nbt.Tag.bool(w.cold))
+            own.put("mossiness", .Float(w.mossiness))
+            own.put("air_pocket", minecraft.nbt.Tag.bool(w.airy))
+            own.put("overgrown", minecraft.nbt.Tag.bool(w.overgrown))
+            own.put("vines", minecraft.nbt.Tag.bool(w.vines))
+            own.put("replace_with_blackstone", minecraft.nbt.Tag.bool(w.blackstone))
+            c.put("Mirror", text(if p.mirrored { "FRONT_BACK" } else { "NONE" }))
+            c.put("VerticalPlacement", text(vertical_name(w.vertical)))
+            c.put("Properties", .Compound(move own))
+            c
+        },
+    }
+}
+
+fn projection(rigid: bool) -> minecraft.nbt.Tag { text(if rigid { "rigid" } else { "terrain_matching" }) }
+
+fn liquids(soaks: bool) -> minecraft.nbt.Tag { text(if soaks { "apply_waterlogging" } else { "ignore_waterlogging" }) }
+
+fn element(s: minecraft.structure_template.Store, i: u64) -> minecraft.nbt.Compound {
+    let e: view minecraft.structure_template.Element = s.elements[i]
+    let c = minecraft.nbt.Compound.new()
+    match e.content {
+        .Nothing => {
+            c.put("element_type", text("minecraft:empty_pool_element"))
+            return c
+        },
+        .Single(name) => {
+            c.put("element_type", text(if e.keeps_air { "minecraft:single_pool_element" } else { "minecraft:legacy_single_pool_element" }))
+            c.put("location", text(name.clone()))
+            if e.processors == "" {
+                let none = minecraft.nbt.Compound.new()
+                none.put("processors", .List([]))
+                c.put("processors", .Compound(move none))
+            } else { c.put("processors", text(e.processors.clone())) }
+            if e.soaks is .Some(soaks) { c.put("override_liquid_settings", liquids(soaks)) }
+        },
+        .Parts(parts) => {
+            let list: Vec<minecraft.nbt.Tag> = []
+            for part in parts { list.push(.Compound(element(s, part))) }
+            c.put("element_type", text("minecraft:list_pool_element"))
+            c.put("elements", .List(move list))
+        },
+        .Feature(name) => {
+            c.put("element_type", text("minecraft:feature_pool_element"))
+            c.put("feature", text(name.clone()))
+        },
+    }
+    c.put("projection", projection(e.rigid))
+    c
+}
+
+fn jigsaw(s: minecraft.structure_template.Store, p: minecraft.jigsaw.Piece, soaks: bool) -> minecraft.nbt.Compound {
+    let c = minecraft.structure_piece.saved("jigsaw", p.box, .None, 0)
+    c.put("PosX", .Int(p.position.x))
+    c.put("PosY", .Int(p.position.y))
+    c.put("PosZ", .Int(p.position.z))
+    c.put("ground_level_delta", .Int(p.ground_delta))
+    c.put("pool_element", .Compound(element(s, p.element)))
+    c.put("rotation", text(turn_name(p.rotation)))
+    let junctions: Vec<minecraft.nbt.Tag> = []
+    for j in p.junctions {
+        let own = minecraft.nbt.Compound.new()
+        own.put("source_x", .Int(j.x))
+        own.put("source_ground_y", .Int(j.ground_y))
+        own.put("source_z", .Int(j.z))
+        own.put("delta_y", .Int(j.delta_y))
+        own.put("dest_proj", projection(j.rigid))
+        junctions.push(.Compound(move own))
+    }
+    c.put("junctions", .List(move junctions))
+    if !soaks { c.put("liquid_settings", liquids(soaks)) }
+    c
+}
+
+pub fn start(s: minecraft.structure.Structures, from: minecraft.structure.Start) -> minecraft.nbt.Compound {
+    let children: Vec<minecraft.nbt.Tag> = []
+    match from.pieces {
+        .Jigsaw(pieces) => {
+            let soaks = if s.list[from.structure].kind is .Jigsaw(rules) { rules.soaks } else { true }
+            for p in pieces { children.push(.Compound(jigsaw(s.store, p, soaks))) }
+        },
+        .Small(parts) => { for p in parts { children.push(.Compound(part(p))) } },
+        .Stronghold(rooms) => { for p in rooms { children.push(.Compound(p.save())) } },
+        .Fortress(rooms) => { for p in rooms { children.push(.Compound(p.save())) } },
+        .Mineshaft(rooms) => { for p in rooms { children.push(.Compound(p.save())) } },
+        .Monument(building) => children.push(.Compound(building.save())),
+    }
+    let c = minecraft.nbt.Compound.new()
+    c.put("id", text(s.list[from.structure].name))
+    c.put("ChunkX", .Int(from.x))
+    c.put("ChunkZ", .Int(from.z))
+    c.put("references", .Int(0))
+    c.put("Children", .List(move children))
+    c
+}
+
+pub fn chunk(mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, x: i32, z: i32) -> minecraft.nbt.Compound {
+    let near = s.references(ground, x, z, true)
+    let starts = minecraft.nbt.Compound.new()
+    for set in 0..s.placements.sets.len() {
+        if !s.prepare(ground, set, x, z) { continue }
+        if s.start(set, x, z) is .Some(from) { starts.put(s.list[from.structure].name, .Compound(start(s, from))) }
+    }
+    let references = minecraft.nbt.Compound.new()
+    for i in 0..s.list.len() {
+        let own: Vec<u64> = []
+        for r in near {
+            if r.structure == i { own.push(minecraft.structure.chunk_key(r.x, r.z)) }
+        }
+        if !own.is_empty() { references.put(s.list[i].name, .LongArray(move own)) }
+    }
+    let c = minecraft.nbt.Compound.new()
+    c.put("starts", .Compound(move starts))
+    c.put("References", .Compound(move references))
+    c
+}

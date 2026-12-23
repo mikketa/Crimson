@@ -133,15 +133,15 @@ pub fn Placer.place_start(
     box: minecraft.structure_template.Box,
 ) {
     let work: Vec<minecraft.jigsaw.Piece> = []
-    let parts: Vec<minecraft.small_structures.Part> = []
+    let pieces: Option<minecraft.structure.Pieces> = .None
     let reference = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
     let soaks = true
     if l.terrain.structures.start(set, x, z) is .Some(start) {
         let first = start.first_box()
         reference = minecraft.structure_template.Pos { x: first.center().x, y: first.min_y, z: first.center().z }
-        if start.pieces is .Small(small) { parts = small.clone() }
-        if start.pieces is .Jigsaw(pieces) {
-            for piece in pieces {
+        if !(start.pieces is .Jigsaw(_)) { pieces = .Some(start.pieces.clone()) }
+        if start.pieces is .Jigsaw(own) {
+            for piece in own {
                 if piece.box.meets(box) { work.push(piece.clone()) }
             }
             if l.terrain.structures.list[start.structure].kind is .Jigsaw(rules) { soaks = rules.soaks }
@@ -150,11 +150,38 @@ pub fn Placer.place_start(
     for piece in work {
         let _ = p.element(mut l, r, mut random, piece.element, piece.position, reference, piece.rotation, box, soaks)
     }
-    if parts.is_empty() { return }
-    for part in mut parts {
-        if part.box.meets(box) { minecraft.template_pieces.place(mut l, mut random, p.bodies, p.sets, mut part, box, reference) }
+    let .Some(left) = pieces else { return }
+    let kept: minecraft.structure.Pieces = match move left {
+        .Small(own) => {
+            let parts = own
+            for part in mut parts {
+                if part.box.meets(box) { minecraft.template_pieces.place(mut l, mut random, p.bodies, p.sets, mut part, box, reference) }
+            }
+            .Small(move parts)
+        },
+        .Stronghold(own) => {
+            let rooms = own
+            for room in mut rooms { if room.box.meets(box) { room.place(mut l, mut random, box) } }
+            .Stronghold(move rooms)
+        },
+        .Fortress(own) => {
+            let rooms = own
+            for room in mut rooms { if room.box.meets(box) { room.place(mut l, mut random, box) } }
+            .Fortress(move rooms)
+        },
+        .Mineshaft(own) => {
+            let rooms = own
+            for room in mut rooms { if room.box.meets(box) { room.place(mut l, mut random, box) } }
+            .Mineshaft(move rooms)
+        },
+        .Monument(own) => {
+            let building = own
+            if building.box.meets(box) { building.place(mut l, mut random, box) }
+            .Monument(move building)
+        },
+        .Jigsaw(own) => .Jigsaw(own),
     }
-    l.terrain.structures.keep(set, x, z, .Small(move parts))
+    l.terrain.structures.keep(set, x, z, move kept)
 }
 
 pub fn Placer.place(
