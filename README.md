@@ -28,9 +28,9 @@ Crimson is the game you play, not a server. The goal is the same Minecraft: the 
 
 ## Is it really the same?
 
-Every full check of the project generates the same worlds with Crimson and with a real Minecraft server, then compares them. In the last one, every block of 2,733 chunks of bare ground was identical, across the Overworld, the Nether and the End. So was everything in 726 more chunks, with their trees, plants, ores, buildings and chests. A real server then opened these worlds, continued them all around without cutting a tree or a house, and saved them without any error.
+Every full check of the project generates the same worlds with Crimson and with a real Minecraft server, then compares them. In the last one, every block of 2,733 chunks of bare ground was identical, across the Overworld, the Nether and the End. So was everything in 726 more chunks, with their trees, plants, ores, buildings, chests and animals. A real server then opened these worlds, continued them all around without cutting a tree or a house, and saved them without any error.
 
-Animals are not part of it yet: Minecraft adds them when it opens the world. The order in which places are filled also changes small details, such as where two trees touch, so the check makes both sides follow the same order.
+A few values that Minecraft draws anew each time, whatever the seed, are left out: the identifier of an animal, or when a chicken lays its first egg. The order in which places are filled also changes small details, such as where two trees touch, so the check makes both sides follow the same order.
 
 ## Will I need Minecraft?
 

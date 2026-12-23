@@ -86,9 +86,10 @@ To check that our shaders give the same pixels as the client's own:
 | [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | |
 | [`levelgen/decoration`](port/levelgen/decoration.blood) | Every feature and structure of the three dimensions, with their block entities | |
 | [`levelgen/trees`](port/levelgen/trees.blood) | Every tree, fallen trees, huge mushrooms and huge fungi, as world generation grows them | Planted fungi |
-| [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, locked repeaters, Nether portals |
+| [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, Nether portals |
 | [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | |
 | [`levelgen/structure_placer`](port/levelgen/structure_placer.blood) | Blocks, block entities and entities of every structure, in a new world on normal difficulty | Extra pumpkins on 31 October |
+| [`levelgen/spawn`](port/levelgen/spawn.blood) | The animals of new chunks in the three dimensions, with their variants, babies, riders and equipment, on normal difficulty | |
 | [`levelgen/structure_save`](port/levelgen/structure_save.blood) | Structure starts and references as chunks save them | |
 | [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
@@ -97,7 +98,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
-| [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks up to the light step: decoration, light, ticks, entities, structures, and a border that the game continues | Animals of new chunks |
+| [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks as a server has them before their first tick: decoration, light, ticks, entities, structures, animals, and a border that the game continues | What the first tick changes |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
 | [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps, PNG reader | Animated textures, other atlases |
 | [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Other blend radii than the default |
