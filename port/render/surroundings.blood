@@ -52,28 +52,30 @@ pub fn Area.generate(mut t: minecraft.terrain.Terrain, states: minecraft.block.S
     Area { columns: move columns, light: move light, x: x, z: z, width: width }
 }
 
+pub fn Surroundings.fill(mut s: Surroundings, column: minecraft.terrain.Column, light: minecraft.light.Light, dx: i32, dz: i32) {
+    for z in dz * 16..dz * 16 + 16 {
+        for x in dx * 16..dx * 16 + 16 {
+            for y in -16..32i32 {
+                let at = cell(x, y, z)
+                s.light[at] = (light.block_light(s.x + x, s.y + y, s.z + z) | light.sky_light(s.x + x, s.y + y, s.z + z) << 4).to_u8()
+                s.states[at] = column.chunk.get(x & 15, s.y + y, z & 15).id
+            }
+        }
+    }
+    for y in -4..8i32 {
+        let level = std.num.clamp((s.y >> 2) + y - (column.chunk.min_y >> 2), 0, (column.chunk.height >> 2) - 1)
+        for z in 0..4i32 {
+            for x in 0..4i32 { s.biomes[quart(dx * 4 + x, y, dz * 4 + z)] = column.biomes[(x + (z + level * 4) * 4).to_u64()].to_u16() }
+        }
+    }
+}
+
 pub fn Area.surroundings(a: Area, chunk_x: i32, section: i32, chunk_z: i32, zoom: u64) -> Surroundings {
     let s = Surroundings.new(chunk_x * 16, section * 16, chunk_z * 16, zoom)
     for i in 0..9i32 {
         let dx = i % 3 - 1
         let dz = i / 3 - 1
-        let column: view minecraft.terrain.Column = a.columns[(chunk_x + dx - a.x + (chunk_z + dz - a.z) * a.width).to_u64()]
-        let bottom = column.chunk.min_y
-        for z in dz * 16..dz * 16 + 16 {
-            for x in dx * 16..dx * 16 + 16 {
-                for y in -16..32i32 {
-                    let at = cell(x, y, z)
-                    s.light[at] = (a.light.block_light(s.x + x, s.y + y, s.z + z) | a.light.sky_light(s.x + x, s.y + y, s.z + z) << 4).to_u8()
-                    s.states[at] = column.chunk.get(x & 15, s.y + y, z & 15).id
-                }
-            }
-        }
-        for y in -4..8i32 {
-            let level = std.num.clamp(section * 4 + y - (bottom >> 2), 0, (column.chunk.height >> 2) - 1)
-            for z in 0..4i32 {
-                for x in 0..4i32 { s.biomes[quart(dx * 4 + x, y, dz * 4 + z)] = column.biomes[(x + (z + level * 4) * 4).to_u64()].to_u16() }
-            }
-        }
+        s.fill(a.columns[(chunk_x + dx - a.x + (chunk_z + dz - a.z) * a.width).to_u64()], a.light, dx, dz)
     }
     s
 }
