@@ -4,7 +4,7 @@
 // The result depends on which neighbours are already decorated, and the game doesn't fix that order: a finished chunk makes the
 // eight chunks around it generate too, each with its own task, and terrain threads decide which one gets there first.
 // full() takes them x first then z, the order of a task that no other overtakes.
-// Structures aren't ported. They go first in every step, and decorate_with() gives them their place.
+// Structures go first in every step, unless they are disabled.
 namespace minecraft.decoration
 
 const STEPS: u64 = 11
@@ -12,6 +12,7 @@ const STEPS: u64 = 11
 pub struct Decorator {
     level: minecraft.level.Level
     recipes: minecraft.recipes.Recipes
+    structures: minecraft.structure_placer.Placer
     order: minecraft.feature_order.Order
     biomes: Vec<Vec<Vec<u64>>>
     skipped: Vec<u64>
@@ -49,10 +50,12 @@ pub fn Decorator.load(root: str, settings: str, seed: i64) -> Decorator
         biomes.push(move steps)
         recipes.grown.push(move grown)
     }
+    let structures = minecraft.structure_placer.Placer.load(root, mut level, mut recipes)?
     let order = minecraft.feature_order.Order.build(biomes)?
     let skipped: Vec<u64> = Vec.filled(recipes.placed.len(), 0)
     Decorator {
-        level: move level, recipes: move recipes, order: move order, biomes: move biomes, skipped: move skipped, seed: seed
+        level: move level, recipes: move recipes, structures: move structures, order: move order, biomes: move biomes, skipped: move skipped
+        seed: seed
     }
 }
 
@@ -69,17 +72,22 @@ pub fn Decorator.present(d: Decorator, step: u64) -> Vec<u64> {
     present
 }
 
-pub fn Decorator.decorate_with(
-    mut d: Decorator, x: i32, z: i32, structures: (mut minecraft.level.Level, mut minecraft.random.RandomSource, i64, u64) -> (),
-) {
+fn reached(mut l: minecraft.level.Level, x: i32, z: i32) -> Vec<minecraft.structure.Reference> {
+    if !l.terrain.structures.enabled { return [] }
+    let ground = minecraft.structure.Ground { generator: l.terrain.generator, biomes: l.terrain.biomes }
+    l.terrain.structures.references(ground, x, z, true)
+}
+
+pub fn Decorator.decorate(mut d: Decorator, x: i32, z: i32) {
     d.level.center(x, z)
     let center = d.level.near[4]
     if d.level.slots[center].decorated { return }
     let origin = minecraft.pos.at(x * 16, d.level.world.min_y, z * 16)
     let random = minecraft.random.RandomSource.worldgen(d.seed)
     let seed = random.set_decoration_seed(d.seed, origin.x, origin.z)
+    let near = reached(mut d.level, x, z)
     for step in 0..std.num.max(STEPS, d.order.steps.len()) {
-        structures(mut d.level, mut random, seed, step)
+        d.structures.place(mut d.level, d.recipes, mut random, seed, step, near)
         for index in d.present(step) {
             let feature = d.order.steps[step][index]
             if d.recipes.placed[feature].refused.is_some() {
@@ -92,8 +100,6 @@ pub fn Decorator.decorate_with(
     }
     d.level.slots[center].decorated = true
 }
-
-pub fn Decorator.decorate(mut d: Decorator, x: i32, z: i32) { d.decorate_with(x, z) { _, _, _, _ => () } }
 
 pub fn Decorator.full(mut d: Decorator, x: i32, z: i32) {
     for cx in x - 1..=x + 1 {
