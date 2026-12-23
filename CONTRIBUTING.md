@@ -32,6 +32,15 @@ To save a world that the game can open, in a new folder:
 
 Add `--at X,Z` to put the middle of the world on another chunk than `0,0`.
 
+To read a saved world and write it again as it was, or to finish its chunks up to 4 around `0,0`, whether Crimson or the game made it:
+
+```sh
+./crimson resave path/to/data path/to/saves/crimson
+./crimson continue path/to/data path/to/saves/crimson 4 --at 0,0
+```
+
+Both refuse a world that is open or that another version saved. Keep a copy of a world you care about all the same.
+
 Add `--bare` to any of these commands to keep only the terrain, without trees, ores or structures. The game then adds them itself when it opens the world.
 
 To compare the port with the game:
@@ -117,7 +126,10 @@ To check that our shaders give the same pixels as the client's own:
 | [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
 | [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
 | [`play/loot`](port/play/loot.blood) | Block loot, tools and their wear, experience | Enchantments, explosions, item components |
-| [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
+| [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | |
+| [`world/resave`](port/world/resave.blood) | Reading a whole saved world and writing it back: every field is kept, known or not, a stop at any moment damages nothing, and `session.lock` keeps others out | Worlds of other versions |
+| [`world/reopened`](port/world/reopened.blood) | Finishing the missing and unfinished chunks of a saved world, whatever their status | Flat worlds, worlds with their own biomes or terrain settings, chunks from older versions |
+| [`world/waking`](port/world/waking.blood) | What a saved chunk does when it starts to live, in order, and doing it in [`play/living`](port/world/arrival.blood) | What block entities and entities do then |
 | [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks as a server has them before their first tick: decoration, light, ticks, entities, structures, animals, and a border that the game continues | What the first tick changes |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
 | [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps and animations, PNG reader | Other atlases |
@@ -151,6 +163,13 @@ For one seed, the game can give several answers. Crimson always gives the same o
 
 - **Biome ties:** the first point of a chunk can be as near to two biomes, and the game keeps the one its thread found last; Crimson answers like a thread that has searched nothing yet.
 - **Crossing structures:** the game places two structures of one kind that share a chunk in the order of a hash set, which changes when it reads that chunk again, even from its own save; Crimson uses the order of a chunk that was never saved.
+
+## What a reopened world changes
+
+The game doesn't treat a chunk that it reads like one that it just made. Crimson does the same as the game:
+
+- **Biomes beside a full chunk:** the surface of a new chunk ignores a biome that only its full neighbors have.
+- **Ores beside a full chunk:** they are the only blocks of a new chunk that enter a full one, and its light and heightmaps don't notice.
 
 ## Rules
 
