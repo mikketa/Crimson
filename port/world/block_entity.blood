@@ -4,6 +4,7 @@
 namespace minecraft.block_entity
 
 const PLACEHOLDER: str = "DUMMY"
+const BURNING: [str; 4] = ["cooking_time_spent", "cooking_total_time", "lit_time_remaining", "lit_total_time"]
 const SHARED: [(str, str); 11] = [
     ("_hanging_sign", "hanging_sign"), ("_sign", "sign"), ("_banner", "banner"), ("shulker_box", "shulker_box"), ("_shelf", "shelf")
     ("_skull", "skull"), ("_head", "skull"), ("copper_chest", "chest"), ("copper_golem_statue", "copper_golem_statue")
@@ -120,6 +121,73 @@ pub fn spawner(p: minecraft.pos.Pos, mob: str) -> minecraft.nbt.Compound {
     c.put("SpawnData", .Compound(move data))
     c.put("SpawnPotentials", .List([]))
     c
+}
+
+fn listener() -> minecraft.nbt.Tag {
+    let selector = minecraft.nbt.Compound.new()
+    selector.put("tick", .Long(-1))
+    let c = minecraft.nbt.Compound.new()
+    c.put("event_delay", .Int(0))
+    c.put("selector", .Compound(move selector))
+    .Compound(move c)
+}
+
+pub fn empty(id: str, p: minecraft.pos.Pos) -> minecraft.nbt.Compound {
+    let c = filled(id, p)
+    if minecraft.structure_template.holds_items(id) && id != "minecraft:decorated_pot" && id != "minecraft:shulker_box" { c.put("Items", .List([])) }
+    match id {
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            c.put("Items", .List([]))
+            c.put("RecipesUsed", .Compound(minecraft.nbt.Compound.new()))
+            for name in BURNING { c.put(name, .Int(0)) }
+            c.put("speed_multiplier", .Float(1.0))
+        },
+        "minecraft:brewing_stand" => {
+            c.put("Items", .List([]))
+            for name in ["BrewTime", "Fuel", "total_brew_time", "total_fuel"] { c.put(name, .Int(0)) }
+            c.put("speed_multiplier", .Float(1.0))
+        },
+        "minecraft:campfire" => {
+            c.put("Items", .List([]))
+            for name in ["CookingTimes", "CookingTotalTimes"] { c.put(name, .IntArray([0, 0, 0, 0])) }
+        },
+        "minecraft:chiseled_bookshelf" => {
+            c.put("Items", .List([]))
+            c.put("last_interacted_slot", .Int(-1))
+        },
+        "minecraft:hopper" => c.put("TransferCooldown", .Int(-1)),
+        "minecraft:beehive" => c.put("bees", .List([])),
+        "minecraft:beacon" => c.put("Levels", .Int(0)),
+        "minecraft:comparator" => c.put("OutputSignal", .Int(0)),
+        "minecraft:end_gateway" => c.put("Age", .Long(0)),
+        "minecraft:potent_sulfur" => c.put("countdown", .Int(-1)),
+        "minecraft:sculk_catalyst" => c.put("cursors", .List([])),
+        "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
+            c.put("last_vibration_frequency", .Int(0))
+            c.put("listener", listener())
+        },
+        "minecraft:sculk_shrieker" => {
+            c.put("listener", listener())
+            c.put("warning_level", .Int(0))
+        },
+        _ => {},
+    }
+    c
+}
+
+fn whole(c: minecraft.nbt.Compound, name: str) -> i32 {
+    for e in c.entries { if e.name == name && e.value is .Int(v) { return v } }
+    0
+}
+
+pub fn promoted(c: minecraft.nbt.Compound, chunk: minecraft.chunk.Chunk, states: minecraft.block.States) -> minecraft.nbt.Compound {
+    let out = c.clone()
+    if is_placeholder(c) {
+        let p = minecraft.pos.at(whole(c, "x"), whole(c, "y"), whole(c, "z"))
+        if kind_of(states.name(chunk.get(p.x & 15, p.y, p.z & 15))) is .Some(kind) { out = empty(kind, p) }
+    }
+    out.put("keepPacked", minecraft.nbt.Tag.bool(false))
+    out
 }
 
 fn position(p: minecraft.pos.Pos) -> minecraft.nbt.Tag { .IntArray([p.x, p.y, p.z]) }

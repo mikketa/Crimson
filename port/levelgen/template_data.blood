@@ -61,15 +61,6 @@ fn vault(given: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
     .Compound(move to)
 }
 
-fn quiet() -> minecraft.nbt.Compound {
-    let selector = minecraft.nbt.Compound.new()
-    selector.put("tick", .Long(-1))
-    let c = minecraft.nbt.Compound.new()
-    c.put("event_delay", .Int(0))
-    c.put("selector", .Compound(move selector))
-    c
-}
-
 pub fn loaded(id: str, p: minecraft.pos.Pos, from: minecraft.nbt.Compound, seed: i64) -> minecraft.nbt.Compound {
     let c = minecraft.block_entity.filled(id, p)
     if found(from, "components") is .Some(own) { c.put("components", move own) }
@@ -119,7 +110,7 @@ pub fn loaded(id: str, p: minecraft.pos.Pos, from: minecraft.nbt.Compound, seed:
         },
         "minecraft:sculk_sensor" => {
             c.put("last_vibration_frequency", .Int(0))
-            c.put("listener", .Compound(quiet()))
+            c.put("listener", minecraft.block_entity.listener())
         },
         "minecraft:mob_spawner" => copy(mut c, from, [
             "Delay", "MinSpawnDelay", "MaxSpawnDelay", "SpawnCount", "MaxNearbyEntities", "RequiredPlayerRange", "SpawnRange", "SpawnData", "SpawnPotentials"

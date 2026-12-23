@@ -1,12 +1,15 @@
-// Whole chunks for a saved world: decorated, lit and with their structures, as a server leaves them before it adds animals.
+// Whole chunks for a saved world: decorated, lit, with their structures and animals, promoted to "full" as a server does.
 // Order: chunks are decorated row by row, north to south, and from west to east in a row. A server lets its threads decide, so the few places
 // where the trees or ores of two chunks compete can differ from one server to the next, and from Crimson.
-// Chunks are lit one at a time in that order too, which decides the partial light saved around the requested square.
-// Status: a requested chunk is saved as "light", the last step before "spawn", which adds animals and isn't ported. Its eight neighbors are
-// decorated too, so nothing will write into it again. Around the requested square come three kinds of chunks that the game must finish:
-// one ring as "initialize_light", decorated but not lit, one ring as "terrain", with the parts of trees and structures that came from its neighbors,
-// and "structure_starts" for the far chunks whose structures were already placed in part: their pieces remember the height that was chosen.
-// Entities stay in the chunk, without a UUID, until the "full" step moves them to the entities folder. The game gives them a UUID when it reads them.
+// Chunks are lit one at a time in that order too, and each gets its animals before the next is lit. This order also decides the partial light saved
+// around the requested square.
+// Status: a requested chunk is saved as "full", as a server has it before it ticks. What the game does on the first tick stays to be done, in
+// PostProcessing and in the block and fluid ticks: it changes neighbors in the order in which players come near, and the game does it from there.
+// Entities of full chunks go to the entities folder. They have no UUID: the game gives them one when it reads them.
+// The eight neighbors of a requested chunk are decorated too, so nothing will write into it again. Around the requested square come three kinds of
+// chunks that the game must finish: one ring as "initialize_light", decorated but not lit, one ring as "terrain", with the parts of trees and
+// structures that came from its neighbors, and "structure_starts" for the far chunks whose structures were already placed in part: their pieces
+// remember the height that was chosen. These keep their entities.
 // A sweep keeps a few rows in memory. A chunk is written once no structure that starts in it can change any more.
 namespace minecraft.decorated_save
 
@@ -15,15 +18,17 @@ const LIT: i32 = 0
 const READY: i32 = 1
 const EDGE: i32 = 2
 
-pub struct Saved { x: i32, z: i32, tag: minecraft.nbt.Compound }
+pub struct Saved { x: i32, z: i32, tag: minecraft.nbt.Compound, mobs: Option<minecraft.nbt.Compound> }
 
 pub struct Sweep {
     decorator: minecraft.decoration.Decorator
     light: minecraft.light.Light
+    spawner: minecraft.spawn.Spawner
     names: Vec<str>
     radius: i32
     row: i32
     waiting: Map<u64, minecraft.nbt.Compound>
+    mobs: Map<u64, minecraft.nbt.Compound>
     outside: Map<u64, bool>
 }
 
@@ -63,8 +68,7 @@ fn heightmaps(s: minecraft.level.Slot) -> minecraft.nbt.Tag {
     .Compound(move t)
 }
 
-pub fn chunk_tag(move s: minecraft.level.Slot, states: minecraft.block.States, names: Vec<str>, status: str) -> minecraft.nbt.Compound {
-    let own = move s
+pub fn chunk_tag(mut own: minecraft.level.Slot, states: minecraft.block.States, names: Vec<str>, status: str) -> minecraft.nbt.Compound {
     let cells = minecraft.save.BiomeCells { names: names.clone(), cells: std.mem.replace(mut own.biomes, []) }
     let base = minecraft.save.chunk_tag(own.chunk, states, cells)
     let t = minecraft.nbt.Compound.new()
@@ -86,6 +90,40 @@ pub fn chunk_tag(move s: minecraft.level.Slot, states: minecraft.block.States, n
     t
 }
 
+fn section_rank(body: minecraft.nbt.Compound) -> i32 {
+    if minecraft.structure_template.child(body, "Pos") is .Some(t) && t is .List(at) && at.len() == 3 && at[1] is .Double(y) {
+        return (minecraft.mth.floor(y) >> 4) & 0xFFFFF
+    }
+    0
+}
+
+fn promote(mut t: minecraft.nbt.Compound, s: minecraft.level.Slot, states: minecraft.block.States) -> Option<minecraft.nbt.Compound> {
+    let maps = minecraft.nbt.Compound.new()
+    if minecraft.structure_template.child(t, "Heightmaps") is .Some(found) && found is .Compound(all) {
+        for e in all.entries { if !e.name.ends_with("_WG") { maps.put(e.name, e.value.clone()) } }
+    }
+    t.put("Heightmaps", .Compound(move maps))
+    let blocks: Vec<minecraft.nbt.Tag> = []
+    if minecraft.structure_template.child(t, "block_entities") is .Some(found) && found is .List(all) {
+        for e in all { if e is .Compound(c) { blocks.push(.Compound(minecraft.block_entity.promoted(c, s.chunk, states))) } }
+    }
+    t.put("block_entities", .List(move blocks))
+    let kept = minecraft.nbt.Compound.new()
+    for e in t.entries { if e.name != "entities" { kept.put(e.name, e.value.clone()) } }
+    t = move kept
+    if s.entities.is_empty() { return .None }
+    let ranked: Vec<(i32, minecraft.nbt.Compound)> = []
+    for mob in s.entities { ranked.push((section_rank(mob), minecraft.mob_save.loaded(mob.clone()))) }
+    ranked.sort_by { a, b => a.0.cmp(b.0) }
+    let mobs: Vec<minecraft.nbt.Tag> = []
+    for mob in move ranked { mobs.push(.Compound(move mob.1)) }
+    let c = minecraft.nbt.Compound.new()
+    c.put("DataVersion", .Int(minecraft.save.DATA_VERSION))
+    c.put("Entities", .List(move mobs))
+    c.put("Position", .IntArray([s.chunk.x, s.chunk.z]))
+    .Some(move c)
+}
+
 pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius: i32) -> Sweep
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -94,9 +132,10 @@ pub fn Sweep.new(root: str, d: minecraft.dimension.Dimension, seed: i64, radius:
     decorator.level.terrain.structures.kept = std.u64.MAX
     let names = minecraft.save.biome_names(decorator.level.terrain)
     let light = minecraft.light.Light.new(decorator.level.terrain.generator.states, d.min_y, d.height, d.id != "minecraft:the_nether")
+    let spawner = minecraft.spawn.Spawner.new(root, mut decorator.level)?
     Sweep {
-        decorator: move decorator, light: move light, names: move names, radius: radius, row: -radius - READY
-        waiting: Map.new(), outside: Map.new()
+        decorator: move decorator, light: move light, spawner: move spawner, names: move names, radius: radius, row: -radius - READY
+        waiting: Map.new(), mobs: Map.new(), outside: Map.new()
     }
 }
 
@@ -117,6 +156,8 @@ fn Sweep.illuminate(mut s: Sweep, z: i32) {
     for x in -s.radius..=s.radius {
         s.light.spread(x, z - 1)
         s.light.run()
+        let light: view minecraft.light.Light = s.light
+        s.spawner.populate(mut s.decorator.level, s.decorator.seed, x, z - 1, { bx, y, bz => light.brightness(bx, y, bz, 0) })
     }
 }
 
@@ -124,8 +165,9 @@ fn Sweep.finish(mut s: Sweep, z: i32) {
     for x in -s.radius - EDGE..=s.radius + EDGE {
         let .Some(slot) = s.decorator.level.take(x, z) else { continue }
         let far = distance(x, z) - s.radius
-        let status = if far <= LIT { "light" } else if far == READY { "initialize_light" } else { "terrain" }
-        let t = chunk_tag(move slot, s.decorator.level.terrain.generator.states, s.names, status)
+        let status = if far <= LIT { "full" } else if far == READY { "initialize_light" } else { "terrain" }
+        let t = chunk_tag(mut slot, s.decorator.level.terrain.generator.states, s.names, status)
+        if far <= LIT && promote(mut t, slot, s.decorator.level.terrain.generator.states) is .Some(mobs) { s.mobs.insert(key(x, z), move mobs) }
         if far <= READY { s.light.save(x, z, mut t) }
         s.light.unload(x, z - 1)
         s.waiting.insert(key(x, z), move t)
@@ -144,14 +186,14 @@ fn Sweep.flush(mut s: Sweep, z: i32) -> Vec<Saved> {
         let chunk = t
         let starts = s.structures(x, z)
         chunk.put("structures", move starts)
-        out.push(Saved { x: x, z: z, tag: move chunk })
+        out.push(Saved { x: x, z: z, tag: move chunk, mobs: s.mobs.remove(key(x, z)) })
     }
     let far = s.outside.keys()
     far.sort()
     for k in far {
         if key_z(k) != z { continue }
         let starts = s.structures(key_x(k), z)
-        out.push(Saved { x: key_x(k), z: z, tag: s.started(key_x(k), z, move starts) })
+        out.push(Saved { x: key_x(k), z: z, tag: s.started(key_x(k), z, move starts), mobs: .None })
         let _ = s.outside.remove(k)
     }
     s.decorator.level.terrain.structures.forget_before(z - REACH + 1)
