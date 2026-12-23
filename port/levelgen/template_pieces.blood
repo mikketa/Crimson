@@ -104,7 +104,7 @@ fn mark(
             } else if m.text.starts_with("Sentry") {
                 minecraft.structure_piece.spawn(mut l, "shulker", m.at)
             } else if m.text.starts_with("Elytra") {
-                minecraft.structure_piece.spawn(mut l, "item_frame", m.at)
+                minecraft.structure_mobs.frame(mut l, m.at, p.turn, "elytra")
             }
         },
         .Mansion(_) => {

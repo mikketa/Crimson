@@ -44,6 +44,7 @@ pub struct Level {
     seed: i64
     entity_blocks: minecraft.block_tags.BlockSet
     carpet: minecraft.block.State
+    climates: minecraft.structure_mobs.Climates
     random: minecraft.random.RandomSource
 }
 
@@ -54,6 +55,7 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
     let t = move terrain
     let traits = minecraft.traits.Traits.new(root, t.generator.states)?
     let entity_blocks = minecraft.block_entity.holders(t.generator.states)
+    let climates = minecraft.structure_mobs.Climates.load(root, t.biomes.list)?
     let carpet = t.generator.states.intern("pale_moss_carpet")
     let survival = minecraft.survival.Survival.new(mut traits, t.generator.states)?
     let neighbors = minecraft.neighbors.Neighbors.new(mut traits, t.generator.states, survival)?
@@ -62,7 +64,7 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
     Level {
         terrain: move t, traits: move traits, slots: [], places: Map.new(), near: [UNLOADED; 9], center_x: 0, center_z: 0, world: world
         survival: move survival, neighbors: move neighbors, sky: 15, seed: 0, entity_blocks: move entity_blocks, carpet: carpet
-        regions: regions, random: regions.at(0, 0, 0)
+        climates: move climates, regions: regions, random: regions.at(0, 0, 0)
     }
 }
 

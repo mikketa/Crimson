@@ -1,0 +1,261 @@
+// Entities as Entity.save writes them: every field of a kind, from the data it was loaded with or else its default, whatever else the data holds.
+// A field is a name and a default in the notation of the game's text NBT; ? keeps the field only if the data has it.
+// Attributes are sorted by name: the game writes them in the order of identity hashes, which changes at each launch.
+// The game draws some values from a source that no seed controls, so they are left out or fixed here: the UUID is absent, a finalized zombie
+// has the mean spawn_reinforcements and knockback_resistance bonus, a shulker has yaw 0, and a chicken lays its egg after 6000 ticks.
+namespace minecraft.mob_save
+
+const ENTITY: str = "fall_distance 0.0d Fire 0s Air 300s OnGround 0b Invulnerable 0b PortalCooldown 0"
+const LIVING: str = "HurtTime 0s DeathTime 0s AbsorptionAmount 0.0f FallFlying 0b current_impulse_context_reset_grace_time 0 equipment ? attributes []"
+const MOB: str = "CanPickUpLoot 0b PersistenceRequired 0b LeftHanded 0b drop_chances ?"
+const AGED: str = "Age 0 ForcedAge 0 AgeLocked 0b"
+const HORSE: str = "Bred 0b EatingHaystack 0b Temper 0"
+const NETHER: str = "IsImmuneToZombification 0b TimeInOverworld 0"
+const RAIDER: str = "Wave 0 CanJoinRaid 0b PatrolLeader 0b Patrolling 0b"
+const ZOMBIE: str = "IsBaby 0b CanBreakDoors 0b InWaterTime -1 DrownedConversionTime -1"
+const GOSSIPER: str = "FoodLevel 0b Gossips [] LastRestock 0L LastGossipDecay 0L RestocksToday 0"
+const TRADER: str = "VillagerData ? VillagerDataFinalized 1b Xp 0 Offers ?"
+
+@derive(Copy, Eq)
+enum Family { Thing, Living, Mob, Aged, Animal }
+
+struct Kind { name: str, family: Family, health: f32 = 20.0, range: f64 = 16.0, speed: f32 = 0.0, shared: str = "", own: str = "" }
+
+const KINDS: [Kind; 25] = [
+    Kind { name: "cushion", family: Family.Thing, own: "color ?" }
+    Kind { name: "item_frame", family: Family.Thing, own: "ItemRotation 0b ItemDropChance 1.0f Invisible 0b Fixed 0b" }
+    Kind { name: "chest_minecart", family: Family.Thing, own: "FlippedRotation 0b HasTicked 1b" }
+    Kind { name: "armor_stand", family: Family.Living, own: "Invisible 0b Small 0b ShowArms 0b DisabledSlots 0 NoBasePlate 0b Pose ?" }
+    Kind { name: "piglin", family: Family.Mob, health: 16.0, speed: 0.35, shared: NETHER, own: "IsBaby 0b CannotHunt 0b Inventory []" }
+    Kind { name: "piglin_brute", family: Family.Mob, health: 50.0, range: 12.0, shared: NETHER }
+    Kind { name: "hoglin", family: Family.Animal, health: 40.0, shared: NETHER, own: "CannotBeHunted 0b" }
+    Kind { name: "villager", family: Family.Aged, shared: TRADER, own: "$GOSSIPER Inventory []" }
+    Kind { name: "zombie_villager", family: Family.Mob, range: 35.0, speed: 0.23, shared: "$ZOMBIE $TRADER", own: "Gossips ? ConversionTime -1" }
+    Kind { name: "iron_golem", family: Family.Mob, health: 100.0, own: "PlayerCreated 0b anger_end_time -1L" }
+    Kind { name: "allay", family: Family.Mob, own: "Inventory [] DuplicationCooldown 0L" }
+    Kind { name: "cat", family: Family.Animal, health: 10.0, own: "Sitting 0b CollarColor 14b variant black sound_variant classic" }
+    Kind { name: "cow", family: Family.Animal, health: 10.0, own: "variant temperate sound_variant classic" }
+    Kind { name: "pig", family: Family.Animal, health: 10.0, own: "variant temperate sound_variant classic" }
+    Kind { name: "chicken", family: Family.Animal, health: 4.0, own: "variant temperate sound_variant classic IsChickenJockey 0b EggLayTime 6000" }
+    Kind { name: "sheep", family: Family.Animal, health: 8.0, own: "Sheared 0b Color 0b" }
+    Kind { name: "horse", family: Family.Animal, health: 20.0, shared: HORSE, own: "Tame 0b Variant 0" }
+    Kind { name: "camel", family: Family.Animal, health: 32.0, shared: HORSE, own: "Tame 1b LastPoseTick 0L" }
+    Kind { name: "zombie_nautilus", family: Family.Mob, health: 15.0, own: "InLove 0 Sitting 0b variant temperate" }
+    Kind { name: "elder_guardian", family: Family.Mob, health: 80.0 }
+    Kind { name: "shulker", family: Family.Mob, health: 30.0, own: "AttachFace 0b Peek 0b Color 16b" }
+    Kind { name: "witch", family: Family.Mob, health: 26.0, shared: RAIDER }
+    Kind { name: "evoker", family: Family.Mob, health: 24.0, range: 12.0, shared: RAIDER, own: "SpellTicks 0" }
+    Kind { name: "vindicator", family: Family.Mob, health: 24.0, range: 12.0, shared: RAIDER }
+    Kind { name: "drowned", family: Family.Mob, range: 35.0, speed: 0.23, shared: ZOMBIE },
+]
+
+pub struct Mob { kind: u64, body: minecraft.nbt.Compound }
+
+fn kind_of(name: str) -> Option<u64> {
+    for i in 0..KINDS.len() { if KINDS[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn holds(c: minecraft.nbt.Compound, name: str) -> bool { minecraft.structure_template.child(c, name).is_some() }
+
+fn value_of(text: str) -> minecraft.nbt.Tag {
+    if text == "[]" { return .List([]) }
+    let first = text.byte(0)
+    if first != '-' && (first < '0' || first > '9') { return minecraft.nbt.Tag.text("minecraft:$text") }
+    let body = text[0..text.len() - 1]
+    let number = std.text.parse_i64(body) ?? 0
+    match text.byte(text.len() - 1) {
+        'b' => .Byte(number.to_i8()),
+        's' => .Short(number.to_i16()),
+        'L' => .Long(number),
+        'f' => .Float(((try std.num.parse_f64(body)).ok() ?? 0.0).to_f32()),
+        'd' => .Double((try std.num.parse_f64(body)).ok() ?? 0.0),
+        _ => .Int((std.text.parse_i64(text) ?? 0).to_i32()),
+    }
+}
+
+fn fill(mut body: minecraft.nbt.Compound, given: minecraft.nbt.Compound, fields: str) {
+    let words = fields.trim().split(" ")
+    for i in 0..words.len() / 2 {
+        let name = words[i * 2]
+        if minecraft.structure_template.child(given, name) is .Some(found) { body.put(name, found.to_owned()) } else if words[i * 2 + 1] != "?" {
+            body.put(name, value_of(words[i * 2 + 1]))
+        }
+    }
+}
+
+pub fn doubles(x: f64, y: f64, z: f64) -> minecraft.nbt.Tag { .List([.Double(x), .Double(y), .Double(z)]) }
+
+pub fn single(name: str, move value: minecraft.nbt.Tag) -> minecraft.nbt.Compound {
+    let c = minecraft.nbt.Compound.new()
+    c.put(name, move value)
+    c
+}
+
+fn listener() -> minecraft.nbt.Tag {
+    let c = single("event_delay", .Int(0))
+    c.put("selector", .Compound(single("tick", .Long(-1))))
+    .Compound(move c)
+}
+
+pub fn Mob.load(name: str, given: minecraft.nbt.Compound) -> Option<Mob> { .Some(build(kind_of(name)?, given)) }
+
+pub fn Mob.fresh(name: str) -> Mob { build(kind_of(name) ?? 0, minecraft.nbt.Compound.new()) }
+
+fn build(kind: u64, given: minecraft.nbt.Compound) -> Mob {
+    let k: view Kind = KINDS[kind]
+    let name = k.name.clone()
+    let body = single("id", minecraft.nbt.Tag.text("minecraft:$name"))
+    fill(mut body, given, ENTITY)
+    for part in ["Motion", "Rotation", "Brain", "Health"] {
+        if minecraft.structure_template.child(given, part) is .Some(found) { body.put(part, found.to_owned()) }
+    }
+    if !holds(body, "Motion") { body.put("Motion", doubles(0.0, 0.0, 0.0)) }
+    if !holds(body, "Rotation") { body.put("Rotation", .List([.Float(0.0), .Float(0.0)])) }
+    if k.family != .Thing {
+        fill(mut body, given, LIVING)
+        if !holds(body, "Health") { body.put("Health", .Float(k.health)) }
+        if !holds(body, "Brain") { body.put("Brain", .Compound(single("memories", .Compound(minecraft.nbt.Compound.new())))) }
+    }
+    if k.family != .Thing && k.family != .Living { fill(mut body, given, MOB) }
+    if k.family == .Aged || k.family == .Animal { fill(mut body, given, AGED) }
+    if k.family == .Animal { fill(mut body, given, "InLove 0") }
+    fill(mut body, given, k.shared)
+    fill(mut body, given, k.own)
+    if name == "allay" { body.put("listener", listener()) }
+    if minecraft.structure_template.child(given, "Offers") is .Some(t) && t is .Compound(offers) { body.put("Offers", trades(offers)) }
+    Mob { kind: kind, body: move body }
+}
+
+fn trades(offers: minecraft.nbt.Compound) -> minecraft.nbt.Tag {
+    let out: Vec<minecraft.nbt.Tag> = []
+    if minecraft.structure_template.child(offers, "Recipes") is .Some(t) && t is .List(recipes) {
+        for r in recipes {
+            let .Compound(recipe) = r else { continue }
+            let kept = minecraft.nbt.Compound.new()
+            for e in recipe.entries {
+                let usual = match e.value {
+                    .Int(v) => v == match e.name { "maxUses" => 4, "xp" => 1, _ => 0 },
+                    .Byte(v) => v == 1,
+                    .Float(v) => v == 0.0,
+                    _ => false,
+                }
+                if !usual { kept.put(e.name, e.value.clone()) }
+            }
+            out.push(.Compound(move kept))
+        }
+    }
+    .Compound(single("Recipes", .List(move out)))
+}
+
+pub fn Mob.name(m: Mob) -> str { KINDS[m.kind].name.clone() }
+
+pub fn Mob.is_mob(m: Mob) -> bool { KINDS[m.kind].family != .Thing && KINDS[m.kind].family != .Living }
+
+pub fn Mob.stand(mut m: Mob, x: f64, y: f64, z: f64, yaw: f32) {
+    let pitch = m.angle(1)
+    m.body.put("Pos", doubles(x, y, z))
+    m.body.put("Rotation", .List([.Float(yaw), .Float(pitch)]))
+}
+
+pub fn Mob.angle(m: Mob, axis: u64) -> f32 {
+    if minecraft.structure_template.child(m.body, "Rotation") is .Some(t) && t is .List(v) && axis < v.len() && v[axis] is .Float(angle) { angle } else { 0.0 }
+}
+
+pub fn Mob.flag(mut m: Mob, name: str, on: bool) { m.body.put(name, minecraft.nbt.Tag.bool(on)) }
+
+pub fn Mob.is_baby(m: Mob) -> bool { minecraft.structure_template.child(m.body, "IsBaby") is .Some(t) && t is .Byte(v) && v != 0 }
+
+pub fn Mob.item(m: Mob, slot: str) -> str {
+    if minecraft.structure_template.child(m.body, "equipment") is .Some(t) && t is .Compound(items) {
+        if minecraft.structure_template.child(items, slot) is .Some(i) && i is .Compound(item) { return minecraft.structure_template.text_of(item, "id", "") }
+    }
+    ""
+}
+
+pub fn stack(item: str) -> minecraft.nbt.Tag {
+    let c = single("id", minecraft.nbt.Tag.text("minecraft:$item"))
+    c.put("count", .Int(1))
+    .Compound(move c)
+}
+
+pub fn Mob.equip(mut m: Mob, slot: str, item: str) {
+    let items = if minecraft.structure_template.child(m.body, "equipment") is .Some(t) && t is .Compound(c) { c.clone() } else { minecraft.nbt.Compound.new() }
+    items.put(slot, stack(item))
+    m.body.put("equipment", .Compound(move items))
+}
+
+pub fn Mob.remember(mut m: Mob, memory: str, move value: minecraft.nbt.Tag, ttl: Option<i64> = .None) {
+    let entry = single("value", move value)
+    if ttl is .Some(ticks) { entry.put("ttl", .Long(ticks)) }
+    m.body.put("Brain", .Compound(single("memories", .Compound(single("minecraft:$memory", .Compound(move entry))))))
+}
+
+fn Mob.attribute(m: Mob, name: str, base: f64) -> minecraft.nbt.Compound {
+    if minecraft.structure_template.child(m.body, "attributes") is .Some(t) && t is .List(list) {
+        for a in list { if a is .Compound(c) && minecraft.structure_template.text_of(c, "id", "") == name { return c.clone() } }
+    }
+    let c = single("id", minecraft.nbt.Tag.text(name))
+    c.put("base", .Double(base))
+    c
+}
+
+fn Mob.store(mut m: Mob, name: str, move attribute: minecraft.nbt.Compound) {
+    let list: Vec<minecraft.nbt.Compound> = [move attribute]
+    if minecraft.structure_template.child(m.body, "attributes") is .Some(t) && t is .List(old) {
+        for a in old { if a is .Compound(c) && minecraft.structure_template.text_of(c, "id", "") != name { list.push(c.clone()) } }
+    }
+    list.sort_by { a, b => minecraft.structure_template.text_of(a, "id", "").cmp(minecraft.structure_template.text_of(b, "id", "")) }
+    let out: Vec<minecraft.nbt.Tag> = []
+    for c in list { out.push(.Compound(c.clone())) }
+    m.body.put("attributes", .List(move out))
+}
+
+pub fn Mob.set_base(mut m: Mob, name: str, base: f64) {
+    let id = "minecraft:$name"
+    let a = m.attribute(id, base)
+    a.put("base", .Double(base))
+    m.store(id, move a)
+}
+
+pub fn Mob.hold_speed(mut m: Mob) {
+    let speed = KINDS[m.kind].speed
+    if speed == 0.0 { return }
+    let a = m.attribute("minecraft:movement_speed", speed.to_f64())
+    m.store("minecraft:movement_speed", move a)
+}
+
+const BONUS: str = "minecraft:random_spawn_bonus"
+
+fn has_bonus(attribute: minecraft.nbt.Compound) -> bool {
+    if minecraft.structure_template.child(attribute, "modifiers") is .Some(t) && t is .List(list) {
+        for m in list { if m is .Compound(c) && minecraft.structure_template.text_of(c, "id", "") == BONUS { return true } }
+    }
+    false
+}
+
+pub fn Mob.sees_random_range(m: Mob) -> bool { has_bonus(m.attribute("minecraft:follow_range", 0.0)) }
+
+fn Mob.add_bonus(mut m: Mob, name: str, base: f64, amount: f64, operation: str) {
+    let a = m.attribute(name, base)
+    let list: Vec<minecraft.nbt.Tag> = []
+    if minecraft.structure_template.child(a, "modifiers") is .Some(t) && t is .List(old) {
+        for o in old { if o is .Compound(c) && minecraft.structure_template.text_of(c, "id", "") != BONUS { list.push(o.clone()) } }
+    }
+    let c = single("id", minecraft.nbt.Tag.text(BONUS))
+    c.put("amount", .Double(amount))
+    c.put("operation", minecraft.nbt.Tag.text(operation))
+    list.push(.Compound(move c))
+    a.put("modifiers", .List(move list))
+    m.store(name, move a)
+}
+
+pub fn Mob.extend_range(mut m: Mob, amount: f64) {
+    let range = KINDS[m.kind].range
+    m.add_bonus("minecraft:follow_range", range, amount, "add_multiplied_base")
+}
+
+pub fn Mob.harden(mut m: Mob) {
+    m.set_base("spawn_reinforcements", 0.05)
+    m.add_bonus("minecraft:knockback_resistance", 0.0, 0.025, "add_value")
+}

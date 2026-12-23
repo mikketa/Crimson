@@ -8,6 +8,7 @@ pub struct Terrain {
     carvers: minecraft.carver.Carvers
     structures: minecraft.structure.Structures
     stored: Map<u64, Vec<u32>>
+    dimension: str
 }
 
 pub struct Column { chunk: minecraft.chunk.Chunk, biomes: Vec<u32> }
@@ -36,7 +37,7 @@ pub fn Terrain.open(root: str, d: minecraft.dimension.Dimension, seed: i64) -> T
     let structures = minecraft.structure.Structures.load(l, biomes.list, seed)?
     let minecraft.density_json.Loader { graph, .. } = move l
     g.graph = move graph
-    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, structures: move structures, stored: Map.new() }
+    Terrain { generator: move g, biomes: move biomes, carvers: move carvers, structures: move structures, stored: Map.new(), dimension: d.id.clone() }
 }
 
 pub fn Terrain.generate(mut t: Terrain, chunk_x: i32, chunk_z: i32) -> Column {

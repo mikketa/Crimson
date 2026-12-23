@@ -1,0 +1,141 @@
+// The entities of structures, in the same order as tools/StructureMobsOracle.java, which says what is left out and why: those of every structure file
+// under each turn and mirror, with and without finalizeSpawn, then those that the code of a piece creates, all on one chunk whose random goes on.
+namespace minecraft.structure_mobs_parity
+
+const X: i32 = 40
+const Z: i32 = -30
+const ALL: minecraft.structure_template.Box = minecraft.structure_template.Box {
+    min_x: -10000, min_y: -64, min_z: -10000, max_x: 10000, max_y: 319, max_z: 10000,
+}
+const MIRRORS: [minecraft.block.Mirror; 3] = [minecraft.block.Mirror.None, minecraft.block.Mirror.LeftRight, minecraft.block.Mirror.FrontBack]
+const KINDS: [str; 9] = ["drowned", "elder_guardian", "witch", "evoker", "vindicator", "allays", "shulker", "item_frame", "chest_minecart"]
+
+fn known(entity: minecraft.nbt.Compound, drawn: bool) -> minecraft.nbt.Compound {
+    let id = minecraft.structure_template.text_of(entity, "id", "")
+    let out = minecraft.nbt.Compound.new()
+    let zombie = drawn && (id == "minecraft:drowned" || id == "minecraft:zombie_villager")
+    for e in entity.entries {
+        if id == "minecraft:shulker" && e.name == "Rotation" || id == "minecraft:chicken" && e.name == "EggLayTime" { continue }
+        let list: Vec<minecraft.nbt.Compound> = []
+        if e.value is .List(items) { for i in items { if i is .Compound(c) { list.push(c.clone()) } } }
+        match e.name {
+            "attributes" => {
+                let kept: Vec<minecraft.nbt.Tag> = []
+                list.sort_by { a, b => minecraft.structure_template.text_of(a, "id", "").cmp(minecraft.structure_template.text_of(b, "id", "")) }
+                for a in list { kept.push(.Compound(if zombie { undrawn(a) } else { a.clone() })) }
+                out.put(e.name, .List(move kept))
+            },
+            "Passengers" => {
+                let kept: Vec<minecraft.nbt.Tag> = []
+                for rider in list { kept.push(.Compound(known(rider, drawn))) }
+                out.put(e.name, .List(move kept))
+            },
+            _ => out.put(e.name, e.value.clone()),
+        }
+    }
+    out
+}
+
+fn without(c: minecraft.nbt.Compound, name: str) -> minecraft.nbt.Compound {
+    let out = minecraft.nbt.Compound.new()
+    for e in c.entries { if e.name != name { out.put(e.name, e.value.clone()) } }
+    out
+}
+
+fn undrawn(attribute: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
+    let id = minecraft.structure_template.text_of(attribute, "id", "")
+    if id == "minecraft:spawn_reinforcements" { return without(attribute, "base") }
+    let out = attribute.clone()
+    if id != "minecraft:knockback_resistance" { return out }
+    if minecraft.structure_template.child(attribute, "modifiers") is .Some(t) && t is .List(modifiers) {
+        let kept: Vec<minecraft.nbt.Tag> = []
+        for m in modifiers { if m is .Compound(c) { kept.push(.Compound(without(c, "amount"))) } }
+        out.put("modifiers", .List(move kept))
+    }
+    out
+}
+
+pub fn slot_hash(l: minecraft.level.Level, slot: u64, drawn: bool) -> u64 {
+    let hash: u64 = l.slots[slot].entities.len()
+    for entity in l.slots[slot].entities { hash = minecraft.parity.mix(hash, minecraft.world_parity.tag_hash(.Compound(known(entity, drawn)))) }
+    hash
+}
+
+fn flush(mut l: minecraft.level.Level, start: u64, drawn: bool) -> u64 {
+    let hash = start
+    for slot in 0..l.slots.len() {
+        if l.slots[slot].entities.is_empty() { continue }
+        hash = minecraft.parity.mix(hash, slot_hash(l, slot, drawn))
+        l.slots[slot].entities.clear()
+    }
+    hash
+}
+
+fn spread(n: i32, salt: i32) -> i32 { (minecraft.structure_blocks_parity.noise(n, salt, 5) & 15).to_i32() }
+
+fn spot(n: i32) -> minecraft.pos.Pos { minecraft.pos.at(X * 16 + spread(n, 1), 70 + spread(n, 2) * 6, Z * 16 + spread(n, 3)) }
+
+fn bring_near(mut body: minecraft.structure_template.Body) {
+    for i in 0..body.guests.len() {
+        let g = body.guests[i].clone()
+        body.guests[i].x = g.x - (g.block.x & -4).to_f64()
+        body.guests[i].y = g.y - (g.block.y & -4).to_f64()
+        body.guests[i].z = g.z - (g.block.z & -4).to_f64()
+        body.guests[i].block = minecraft.structure_template.Pos { x: g.block.x & 3, y: g.block.y & 3, z: g.block.z & 3 }
+    }
+    body.palettes = [[]]
+}
+
+pub fn prepare(mut l: minecraft.level.Level) {
+    l.clear()
+    for x in X - 2..=X + 2 { for z in Z - 2..=Z + 2 { minecraft.structure_blocks_parity.build(mut l, x, z, 60, false) } }
+    l.center(X, Z)
+}
+
+pub fn dump_file(mut b: std.bytes.Bytes, mut l: minecraft.level.Level, move body: minecraft.structure_template.Body, name: str, mut n: i32) {
+    if body.guests.is_empty() { return }
+    let near = move body
+    bring_near(mut near)
+    let hash: u64 = 0
+    let mobs = false
+    for g in near.guests { if minecraft.structure_template.text_of(g.nbt, "id", "") != "minecraft:cushion" { mobs = true } }
+    for i in 0..if mobs { 240i32 } else { 24i32 } {
+        let at = minecraft.structure_template.local(spot(n))
+        let last = i % 24 >= 12
+        let s = minecraft.structure_template.Settings {
+            turn: minecraft.structure_template.ROTATIONS[(i % 4).to_u64()], box: ALL, mirror: MIRRORS[(i / 4 % 3).to_u64()], known_shape: true
+            pivot: minecraft.structure_template.Pos { x: i % 3, y: 0, z: i % 5 % 4 }, finalizes: last
+        }
+        let random = minecraft.random.RandomSource.worldgen(0)
+        let _ = near.place(mut l, mut random, at, at, s, [], [])
+        hash = flush(mut l, hash, last)
+        n += 1
+    }
+    minecraft.parity.line(mut b, "template_mobs", minecraft.parity.mix(hash, minecraft.features_parity.text_hash(name)))
+    minecraft.parity.line(mut b, "template_mobs_random", l.random.next_long().to_u64())
+}
+
+fn make(mut l: minecraft.level.Level, kind: str, at: minecraft.pos.Pos, turn: minecraft.structure_template.Rotation) {
+    match kind {
+        "allays" => { for _ in 0..=l.random.next_int_bounded(3) { minecraft.structure_mobs.spawned(mut l, "allay", at) } },
+        "item_frame" => minecraft.structure_mobs.frame(mut l, at, turn, "elytra"),
+        "chest_minecart" => {
+            let _ = l.random.next_boolean()
+            let seed = l.random.next_long()
+            minecraft.structure_mobs.minecart(mut l, at, "minecraft:chests/abandoned_mineshaft", seed)
+        },
+        _ => minecraft.structure_mobs.spawned(mut l, kind, at),
+    }
+}
+
+pub fn dump_made(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    for k in 0..KINDS.len() {
+        let hash: u64 = 0
+        for i in 0..if k == 0 { 4000i32 } else { 40i32 } {
+            make(mut l, KINDS[k], spot(k.to_i32() * 10000 + i), minecraft.structure_template.ROTATIONS[(i % 4).to_u64()])
+            hash = flush(mut l, hash, true)
+        }
+        minecraft.parity.line(mut b, "made_mobs_${KINDS[k]}", hash)
+        minecraft.parity.line(mut b, "made_mobs_random", l.random.next_long().to_u64())
+    }
+}

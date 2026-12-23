@@ -1,9 +1,246 @@
-// Entities of structures, written like Entity.save.
+// Entities of structures: those of the structure files (StructureTemplate.placeEntities) and those that the code of a piece creates, stored the way
+// ProtoChunk.addEntity does. finalize() ports the finalizeSpawn of each kind: its draws on the random source of the region come in the game's order.
+// The world is new and its difficulty normal, as in a server's defaults: the special multiplier is 0 (draws compared with it always miss) and the
+// moon is full. The game's extra draws on 31 October are left out. minecraft.mob_save says which values no seed controls.
 namespace minecraft.structure_mobs
 
-pub fn placed(
-    mut l: minecraft.level.Level, g: minecraft.structure_template.Guest, at: minecraft.structure_template.Pos, block: minecraft.structure_template.Pos,
-    s: minecraft.structure_template.Settings,
-) {}
+const COATS: str = "all_black black british_shorthair calico jellie persian ragdoll red siamese tabby white"
+const HUT_COATS: str = "all_black"
+const VOICES: [(str, str); 4] = [("cat", "classic royal"), ("chicken", "classic picky"), ("cow", "classic moody"), ("pig", "big classic mini")]
+const ARMOR: [(str, str); 4] = [("head", "golden_helmet"), ("chest", "golden_chestplate"), ("legs", "golden_leggings"), ("feet", "golden_boots")]
+const WOOLS: [[i8; 5]; 3] = [[15, 7, 8, 12, 0], [7, 8, 0, 15, 12], [8, 7, 0, 12, 15]]
+const PINK: i8 = 6
 
-pub fn spawned(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) {}
+pub struct Climates { cold: Vec<bool>, warm: Vec<bool>, coral: Vec<bool>, rivers: Vec<bool> }
+
+pub fn Climates.load(root: str, biomes: Vec<minecraft.biome.Biome>) -> Climates
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Climates {
+        cold: minecraft.structure_placement.tagged(root, biomes, "#minecraft:spawns_cold_variant_farm_animals")?
+        warm: minecraft.structure_placement.tagged(root, biomes, "#minecraft:spawns_warm_variant_farm_animals")?
+        coral: minecraft.structure_placement.tagged(root, biomes, "#minecraft:spawns_coral_variant_zombie_nautilus")?
+        rivers: minecraft.structure_placement.tagged(root, biomes, "#minecraft:more_frequent_drowned_spawns")?
+    }
+}
+
+struct Spot { x: f64, y: f64, z: f64, yaw: f32 }
+
+fn Spot.block(s: Spot) -> minecraft.pos.Pos { minecraft.pos.at(minecraft.mth.floor(s.x), minecraft.mth.floor(s.y), minecraft.mth.floor(s.z)) }
+
+fn pick(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, field: str, choices: str) {
+    let names = choices.split(" ")
+    let i = l.random.next_int_bounded(names.len().to_i32()).to_u64()
+    m.body.put(field, minecraft.nbt.Tag.text("minecraft:${names[i]}"))
+}
+
+fn dress(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, kind: str, at: Spot, hut: bool) {
+    if kind == "cat" { pick(mut l, mut m, "variant", if hut { HUT_COATS } else { COATS }) } else {
+        let biome = l.biome(at.block())
+        pick(mut l, mut m, "variant", if l.climates.cold[biome] { "cold" } else if l.climates.warm[biome] { "warm" } else { "temperate" })
+    }
+    for v in VOICES { if v.0 == kind { pick(mut l, mut m, "sound_variant", v.1) } }
+}
+
+fn wool(mut l: minecraft.level.Level, at: Spot) -> i8 {
+    let biome = l.biome(at.block())
+    let colors = WOOLS[if l.climates.warm[biome] { 1 } else if l.climates.cold[biome] { 2 } else { 0 }]
+    let roll = l.random.next_int_bounded(100)
+    if roll < 15 { return colors[(roll / 5).to_u64()] }
+    if roll < 18 { return colors[3] }
+    if l.random.next_int_bounded(500) == 499 { PINK } else { colors[4] }
+}
+
+fn saddle(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
+    let color = l.random.next_int_bounded(7)
+    let marking = l.random.next_int_bounded(5)
+    m.body.put("Variant", .Int(color | (marking << 8)))
+    let health = 15.0f32 + l.random.next_int_bounded(8).to_f32()
+    m.set_base("max_health", (health + l.random.next_int_bounded(9).to_f32()).to_f64())
+    let speed = 0.45f32.to_f64()
+    for _ in 0..3u64 { speed += l.random.next_double() * 0.3 }
+    m.set_base("movement_speed", speed * 0.25)
+    let jump = 0.4f32.to_f64()
+    for _ in 0..3u64 { jump += l.random.next_double() * 0.2 }
+    m.set_base("jump_strength", jump)
+}
+
+fn try_enchanting(mut l: minecraft.level.Level, m: minecraft.mob_save.Mob) {
+    for slot in ["mainhand", "head", "chest", "legs", "feet"] { if m.item(slot) != "" { let _ = l.random.next_float() } }
+}
+
+fn arm_piglin(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob) {
+    m.remember("hunted_recently", minecraft.nbt.Tag.bool(true), .Some(l.random.next_int_between_inclusive(600, 2400).to_i64()))
+    if !m.is_baby() { for piece in ARMOR { if l.random.next_float() < 0.1 { m.equip(piece.0, piece.1) } } }
+    try_enchanting(mut l, m)
+}
+
+fn settle_brute(l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spot) {
+    let p = at.block()
+    let home = minecraft.mob_save.single("dimension", minecraft.nbt.Tag.text(l.terrain.dimension))
+    home.put("pos", .IntArray([p.x, p.y, p.z]))
+    m.remember("home", .Compound(move home))
+    m.equip("mainhand", "golden_axe")
+}
+
+fn mount(mut l: minecraft.level.Level, rider: minecraft.mob_save.Mob, move vehicle: minecraft.mob_save.Mob, at: Spot) {
+    let c = move vehicle.body
+    c.put("Passengers", .List([.Compound(rider.body.clone())]))
+    l.add_entity(at.block(), move c)
+}
+
+fn vehicle(mut l: minecraft.level.Level, name: str, at: Spot) -> minecraft.mob_save.Mob {
+    let m = minecraft.mob_save.Mob.fresh(name)
+    m.stand(at.x, at.y, at.z, at.yaw)
+    let _ = finalize(mut l, mut m, at)
+    m
+}
+
+fn grow_down(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spot) -> bool {
+    m.flag("IsBaby", true)
+    m.hold_speed()
+    if l.random.next_float().to_f64() < 0.05 || l.random.next_float().to_f64() >= 0.05 { return false }
+    let chicken = vehicle(mut l, "chicken", at)
+    chicken.flag("IsChickenJockey", true)
+    mount(mut l, m, move chicken, at)
+    true
+}
+
+fn raise(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spot, drowned: bool) -> bool {
+    let _ = l.random.next_float()
+    m.flag("CanPickUpLoot", false)
+    let rides = l.random.next_float() < 0.05 && grow_down(mut l, mut m, at)
+    let _ = l.random.next_float()
+    m.flag("CanBreakDoors", false)
+    if drowned {
+        if l.random.next_float().to_f64() > 0.9 { m.equip("mainhand", if l.random.next_int_bounded(16) < 10 { "trident" } else { "fishing_rod" }) }
+    } else {
+        let _ = l.random.next_float()
+        if l.random.next_float() < 0.01 {
+            m.equip("mainhand", match l.random.next_int_bounded(6) { 0 => "iron_sword", 1 => "iron_spear", _ => "iron_shovel" })
+        }
+    }
+    try_enchanting(mut l, m)
+    m.harden()
+    if drowned { surface(mut l, mut m, at) || rides } else { rides }
+}
+
+fn surface(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spot) -> bool {
+    if m.item("offhand") == "" && l.random.next_float() < 0.03 {
+        m.equip("offhand", "nautilus_shell")
+        m.body.put("drop_chances", .Compound(minecraft.mob_save.single("offhand", .Float(2.0))))
+    }
+    if m.item("mainhand") != "minecraft:trident" || l.random.next_float() >= 0.5 || m.is_baby() || l.climates.rivers[l.biome(at.block())] { return false }
+    let nautilus = vehicle(mut l, "zombie_nautilus", at)
+    nautilus.flag("PersistenceRequired", true)
+    mount(mut l, m, move nautilus, at)
+    true
+}
+
+fn finalize(mut l: minecraft.level.Level, mut m: minecraft.mob_save.Mob, at: Spot, hut: bool = false) -> bool {
+    let kind = m.name()
+    match kind {
+        "pig" | "cow" | "chicken" => dress(mut l, mut m, kind, at, false),
+        "sheep" => m.body.put("Color", .Byte(wool(mut l, at))),
+        "horse" => saddle(mut l, mut m),
+        "piglin" => arm_piglin(mut l, mut m),
+        "piglin_brute" => settle_brute(l, mut m, at),
+        "witch" | "evoker" | "vindicator" => m.flag("CanJoinRaid", true),
+        "hoglin" => {
+            if l.random.next_float() < 0.2 {
+                m.body.put("Age", .Int(-24000))
+                m.set_base("attack_damage", 0.5)
+            }
+        },
+        "zombie_nautilus" => {
+            pick(mut l, mut m, "variant", if l.climates.coral[l.biome(at.block())] { "warm" } else { "temperate" })
+            m.remember("attack_target_cooldown", .Int(l.random.next_int_between_inclusive(2400, 3600)))
+        },
+        _ => {},
+    }
+    if !m.sees_random_range() { m.extend_range(l.random.triangle(0.0, 0.11485000000000001)) }
+    m.flag("LeftHanded", l.random.next_float() < 0.05)
+    match kind {
+        "cat" => dress(mut l, mut m, kind, at, hut),
+        "zombie_villager" | "drowned" => return raise(mut l, mut m, at, kind == "drowned"),
+        "vindicator" => {
+            m.equip("mainhand", "iron_axe")
+            try_enchanting(mut l, m)
+        },
+        _ => {},
+    }
+    false
+}
+
+fn wrapped(angle: f32) -> f32 {
+    if angle >= 180.0 { angle - 360.0 } else if angle < -180.0 { angle + 360.0 } else { angle }
+}
+
+fn turned(s: minecraft.structure_template.Settings, yaw: f32) -> f32 {
+    let angle = wrapped(yaw)
+    let turn: f32 = match s.turn { .Zero => angle, .Clockwise90 => angle + 90.0, .Clockwise180 => angle + 180.0, .Counterclockwise90 => angle + 270.0 }
+    let mirror: f32 = match s.mirror { .FrontBack => -angle, .LeftRight => 180.0 - angle, _ => angle }
+    turn + (mirror - yaw)
+}
+
+fn moved(s: minecraft.structure_template.Settings, x: f64, z: f64) -> (f64, f64) {
+    let a = if s.mirror == .FrontBack { 1.0 - x } else { x }
+    let c = if s.mirror == .LeftRight { 1.0 - z } else { z }
+    let p = s.pivot
+    match s.turn {
+        .Zero => (a, c),
+        .Clockwise90 => ((p.x + p.z + 1).to_f64() - c, (p.z - p.x).to_f64() + a),
+        .Clockwise180 => ((p.x + p.x + 1).to_f64() - a, (p.z + p.z + 1).to_f64() - c),
+        .Counterclockwise90 => ((p.x - p.z).to_f64() + c, (p.x + p.z + 1).to_f64() - a),
+    }
+}
+
+pub fn placed(
+    mut l: minecraft.level.Level, g: minecraft.structure_template.Guest, at: minecraft.structure_template.Pos, s: minecraft.structure_template.Settings,
+) {
+    let id = minecraft.structure_template.text_of(g.nbt, "id", "minecraft:")
+    let .Some(m) = minecraft.mob_save.Mob.load(id[10..id.len()], g.nbt) else { return }
+    let (x, z) = moved(s, g.x, g.z)
+    let spot = Spot { x: x + at.x.to_f64(), y: g.y + at.y.to_f64(), z: z + at.z.to_f64(), yaw: turned(s, m.angle(0) % 360.0) }
+    let p = spot.block()
+    m.hold_speed()
+    m.stand(spot.x, spot.y, spot.z, spot.yaw)
+    if id == "minecraft:cushion" { m.body.put("block_pos", .IntArray([p.x, p.y, p.z])) }
+    if s.finalizes && m.is_mob() && finalize(mut l, mut m, spot) { return }
+    l.add_entity(p, move m.body)
+}
+
+pub fn spawned(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) {
+    let m = minecraft.mob_save.Mob.fresh(mob)
+    let at = Spot { x: p.x.to_f64() + 0.5, y: p.y.to_f64(), z: p.z.to_f64() + 0.5, yaw: 0.0 }
+    m.stand(at.x, at.y, at.z, at.yaw)
+    if mob != "shulker" {
+        m.flag("PersistenceRequired", true)
+        if finalize(mut l, mut m, at, mob == "cat") { return }
+    }
+    l.add_entity(p, move m.body)
+}
+
+pub fn frame(mut l: minecraft.level.Level, p: minecraft.pos.Pos, turn: minecraft.structure_template.Rotation, item: str) {
+    let (face, x, z, yaw): (i8, f64, f64, f32) = match turn {
+        .Zero => (3, 0.0, 1.0, 0.0),
+        .Clockwise90 => (4, -1.0, 0.0, 90.0),
+        .Clockwise180 => (2, 0.0, -1.0, 180.0),
+        .Counterclockwise90 => (5, 1.0, 0.0, 270.0),
+    }
+    let m = minecraft.mob_save.Mob.fresh("item_frame")
+    m.stand(p.x.to_f64() + 0.5 - x * 0.46875, p.y.to_f64() + 0.5, p.z.to_f64() + 0.5 - z * 0.46875, yaw)
+    m.body.put("Facing", .Byte(face))
+    m.body.put("Item", minecraft.mob_save.stack(item))
+    m.body.put("block_pos", .IntArray([p.x, p.y, p.z]))
+    l.add_entity(p, move m.body)
+}
+
+pub fn minecart(mut l: minecraft.level.Level, p: minecraft.pos.Pos, table: str, seed: i64) {
+    let m = minecraft.mob_save.Mob.fresh("chest_minecart")
+    m.stand(p.x.to_f64() + 0.5, p.y.to_f64() + 0.5, p.z.to_f64() + 0.5, 0.0)
+    m.body.put("LootTable", minecraft.nbt.Tag.text(table))
+    if seed != 0 { m.body.put("LootTableSeed", .Long(seed)) }
+    l.add_entity(p, move m.body)
+}

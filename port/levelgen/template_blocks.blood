@@ -306,7 +306,7 @@ pub fn Body.place(
         for g in b.guests {
             let stands = s.moved(g.block)
             let block = Pos { x: stands.x + at.x, y: stands.y + at.y, z: stands.z + at.z }
-            if s.box.has(block) { minecraft.structure_mobs.placed(mut l, g, at, block, s) }
+            if s.box.has(block) { minecraft.structure_mobs.placed(mut l, g, at, s) }
         }
     }
     true

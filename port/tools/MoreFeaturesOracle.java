@@ -113,14 +113,7 @@ class MoreFeaturesOracle {
             long hash = places.size();
             for (BlockPos p : places) hash = FeaturesOracle.mix(hash, WorldOracle.hash(c.getBlockEntityNbtForSaving(p, level.registryAccess())));
             Oracle.line("area_block_entities", hash);
-            List<CompoundTag> entities = ((ProtoChunk) c).getEntities();
-            hash = entities.size();
-            for (CompoundTag entity : entities) {
-                CompoundTag known = entity.copy();
-                known.remove("UUID");
-                hash = FeaturesOracle.mix(hash, WorldOracle.hash(known));
-            }
-            Oracle.line("area_entities", hash);
+            Oracle.line("area_entities", StructureMobsOracle.hash((ProtoChunk) c, true));
             Oracle.line("area_structures", WorldOracle.hash((CompoundTag) pack.invoke(
                 null, StructurePieceSerializationContext.fromLevel(level), c.getPos(), c.getAllStarts(), c.getAllReferences())));
         }

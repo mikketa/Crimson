@@ -1,4 +1,5 @@
 // Prints the blocks of structures placed by Minecraft's own classes, in the same order as parity/structure_blocks.blood.
+// Each chunk has a made-up mix of the biomes of its world. A swamp hut is given to the server's own chunks, where its cat looks for it, as in the game.
 // No structure reaches the pool feature mega_jungle_tree_checked.
 import java.nio.file.*;
 import java.util.*;
@@ -78,6 +79,9 @@ class StructureBlocksOracle {
                 c.getSection(c.getSectionIndex(y)).setBlockState(bx, y & 15, bz, state, false);
             }
         }
+        List<Holder<net.minecraft.world.level.biome.Biome>> biomes = new ArrayList<>(level.getChunkSource().getGenerator().getBiomeSource().possibleBiomes());
+        biomes.sort(Comparator.comparing(Holder::getRegisteredName));
+        c.fillBiomesFromNoise((qx, qy, qz) -> biomes.get(noise(qx, qy, qz) % biomes.size()));
         Heightmap.primeHeightmaps(c, EnumSet.allOf(Heightmap.Types.class));
         c.setPersistedStatus(ChunkStatus.TERRAIN);
         CHUNKS.put(c.getPos().pack(), c);
@@ -103,9 +107,10 @@ class StructureBlocksOracle {
         long hash = places.size();
         for (BlockPos p : places) hash = mix(hash, WorldOracle.hash(c.getBlockEntityNbtForSaving(p, registries)));
         Oracle.line("structure_block_entities", hash);
+        Oracle.line("structure_entities", StructureMobsOracle.hash(c, true));
     }
 
-    static void templates(net.minecraft.server.packs.resources.ResourceManager resources) throws Exception {
+    static void templates(ServerLevel level, net.minecraft.server.packs.resources.ResourceManager resources) throws Exception {
         Map<String, net.minecraft.server.packs.resources.Resource> files = new TreeMap<>();
         resources.listResources("structure", id -> id.getPath().endsWith(".nbt")).forEach((id, file) -> files.put(id.getPath().substring(10), file));
         for (var e : files.entrySet()) {
@@ -130,6 +135,12 @@ class StructureBlocksOracle {
             }
             Oracle.line("template_data", mix(hash, e.getKey().hashCode()));
         }
+        StructureMobsOracle.dump(level, files);
+    }
+
+    static WorldGenRegion region(ServerLevel level, int x, int z) {
+        ChunkStep step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
+        return new WorldGenRegion(level, StaticCache2D.create(x, z, 2, (cx, cz) -> new Held(new ChunkPos(cx, cz))), step, CHUNKS.get(ChunkPos.pack(x, z)));
     }
 
     static void saved(CompoundTag start) {
@@ -137,26 +148,35 @@ class StructureBlocksOracle {
         for (Tag piece : (ListTag) start.get("Children")) Oracle.line("saved_piece", WorldOracle.hash(piece));
     }
 
+    static void share(ServerLevel level, StructureStart s, BoundingBox box) {
+        ChunkPos home = s.getChunkPos();
+        level.getChunk(home.x(), home.z(), ChunkStatus.STRUCTURE_STARTS).setStartForStructure(s.getStructure(), s);
+        for (int x = box.minX() >> 4; x <= box.maxX() >> 4; x++) for (int z = box.minZ() >> 4; z <= box.maxZ() >> 4; z++) {
+            level.getChunk(x, z, ChunkStatus.STRUCTURE_REFERENCES).addReferenceForStructure(s.getStructure(), home.pack());
+        }
+    }
+
     static void start(ServerLevel level, StructuresOracle.World world, StructureStart s, int most, boolean dry) {
         var structures = level.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         BoundingBox box = s.getPieces().getFirst().getBoundingBox();
         for (StructurePiece p : s.getPieces()) box = BoundingBox.encapsulating(box, p.getBoundingBox());
         Oracle.line("placed_start", structures.getKey(s.getStructure()).toString().hashCode());
+        if (structures.wrapAsHolder(s.getStructure()).is(net.minecraft.tags.StructureTags.CATS_SPAWN_AS_BLACK)) share(level, s, box);
         CHUNKS.clear();
         for (int x = (box.minX() >> 4) - 2; x <= (box.maxX() >> 4) + 2; x++) for (int z = (box.minZ() >> 4) - 2; z <= (box.maxZ() >> 4) + 2; z++) {
             build(level, x, z, box.minY() + (box.maxY() - box.minY()) * (dry ? 3 : 1) / 4, dry);
         }
-        ChunkStep step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
         WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(0));
         int done = 0;
         for (int x = box.minX() >> 4; x <= box.maxX() >> 4; x++) for (int z = box.minZ() >> 4; z <= box.maxZ() >> 4; z++) {
             if (done++ >= most) continue;
             ChunkPos pos = new ChunkPos(x, z);
-            WorldGenRegion region = new WorldGenRegion(level, StaticCache2D.create(x, z, 2, (cx, cz) -> new Held(new ChunkPos(cx, cz))), step, CHUNKS.get(pos.pack()));
+            WorldGenRegion region = region(level, x, z);
             random.setFeatureSeed(x * 341873128712L + z * 132897987541L, 3, 4);
             BoundingBox area = new BoundingBox(x * 16, level.getMinY() + 1, z * 16, x * 16 + 15, level.getMaxY(), z * 16 + 15);
             s.placeInChunk(region, world, world.generator, random, area, pos);
             Oracle.line("structure_random", random.nextLong());
+            Oracle.line("structure_region_random", region.getRandom().nextLong());
         }
         for (ProtoChunk c : CHUNKS.values()) print(c);
     }
@@ -179,7 +199,7 @@ class StructureBlocksOracle {
     static void starts(WorldOracle.Server server, List<String> spots) {
         try {
             registries = server.registryAccess();
-            templates(server.getResourceManager());
+            templates(server.getLevel(Level.OVERWORLD), server.getResourceManager());
             features(server);
             StructuresOracle.Game game = new StructuresOracle.Game(server.registryAccess(), server.getResourceManager());
             for (int w = 0; w < 3; w++) {

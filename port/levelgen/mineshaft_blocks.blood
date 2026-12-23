@@ -198,7 +198,7 @@ fn cart(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut ra
     if !f.has(p) || !l.is_air(p) || l.is_air(p.below()) { return }
     let rail = minecraft.structure_piece.state(l, if random.next_boolean() { "rail[shape=north_south]" } else { "rail[shape=east_west]" })
     f.set(mut l, x, 0, z, rail)
-    minecraft.structure_piece.minecart(mut l, p, LOOT, random.next_long())
+    minecraft.structure_mobs.minecart(mut l, p, LOOT, random.next_long())
 }
 
 fn beams(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, w: Wood, z: i32) {

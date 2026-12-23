@@ -235,9 +235,6 @@ pub fn spawner(mut l: minecraft.level.Level, p: minecraft.pos.Pos, mob: str) {
 }
 
 pub fn spawn(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) { minecraft.structure_mobs.spawned(mut l, mob, p) }
-
-pub fn minecart(mut l: minecraft.level.Level, p: minecraft.pos.Pos, table: str, seed: i64) {}
-
 pub fn saved(id: str, box: minecraft.structure_template.Box, facing: Option<minecraft.block.Side>, depth: i32) -> minecraft.nbt.Compound {
     let c = minecraft.nbt.Compound.new()
     let side: i32 = if facing is .Some(f) {
