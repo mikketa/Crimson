@@ -64,7 +64,10 @@ values() {
     whole values 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether
 }
 
-play() { compare play play; }
+play() {
+    compare play play
+    MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"
+}
 
 decorated() {
     compare decorated features more_features spawn
