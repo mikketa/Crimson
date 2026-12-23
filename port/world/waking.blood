@@ -1,0 +1,148 @@
+// What a saved chunk does when it starts to live, in the order of the game: port of the first half of LevelChunk.postProcessGeneration, of
+// SerializableChunkData.postLoadChunk and of LevelChunkTicks. `Waking` only says what comes and when. The living world does it:
+// every block of `updates` ticks its fluid, then ticks itself if it's a liquid or takes the shape its neighbors give it, then the block entities of
+// `pending` appear, then the ticks wait for their turn. Those of `loaded` are there from the start.
+// `loaded` is in the order of the game's Object2ObjectOpenHashMap and `pending` in the one of its HashMap.
+// Nine or more in one bin of that HashMap, which needs positions made for it, isn't ported.
+namespace minecraft.waking
+
+pub struct Timed { due: minecraft.stored_chunk.Due, trigger: i64, order: i64 }
+
+pub struct Waking {
+    updates: Vec<minecraft.pos.Pos>
+    loaded: Vec<minecraft.nbt.Compound>
+    pending: Vec<minecraft.nbt.Compound>
+    block_ticks: Vec<Timed>
+    fluid_ticks: Vec<Timed>
+}
+
+const BIN: u64 = 8
+
+@overflow(wrap)
+fn bits(p: minecraft.pos.Pos) -> u32 {
+    let h = ((p.y + p.z * 31) * 31 + p.x).to_u32()
+    h ^ (h >> 16)
+}
+
+struct Table { bins: Vec<Vec<u64>>, places: Vec<minecraft.pos.Pos>, count: u64 }
+
+fn Table.new() -> Table { Table { bins: Vec.filled(16, []), places: [], count: 0 } }
+
+fn Table.grow(mut t: Table) {
+    let size = t.bins.len() * 2
+    let next: Vec<Vec<u64>> = Vec.filled(size, [])
+    for bin in t.bins { for i in bin { next[bits(t.places[i]).to_u64() & (size - 1)].push(i) } }
+    t.bins = move next
+}
+
+fn Table.find(t: Table, p: minecraft.pos.Pos) -> Option<u64> {
+    for i in t.bins[bits(p).to_u64() & (t.bins.len() - 1)] { if t.places[i] == p { return .Some(i) } }
+    .None
+}
+
+fn Table.put(mut t: Table, p: minecraft.pos.Pos) -> u64 {
+    if t.find(p) is .Some(i) { return i }
+    let i = t.places.len()
+    let bin = bits(p).to_u64() & (t.bins.len() - 1)
+    t.places.push(p)
+    t.bins[bin].push(i)
+    if t.bins[bin].len() > BIN && t.bins.len() < 64 { t.grow() }
+    t.count += 1
+    if t.count > t.bins.len() / 4 * 3 { t.grow() }
+    i
+}
+
+fn Table.ordered(t: Table) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for bin in t.bins { for i in bin { out.push(i) } }
+    out
+}
+
+@overflow(wrap)
+fn mixed(p: minecraft.pos.Pos) -> u32 {
+    let h = ((p.y + p.z * 31) * 31 + p.x).to_u32() * 0x9E37_79B9u32
+    h ^ (h >> 16)
+}
+
+fn Table.settle(t: Table, mut slots: Vec<Option<u64>>, i: u64) {
+    let at = mixed(t.places[i]).to_u64() & (slots.len() - 1)
+    while slots[at] is .Some(_) { at = (at + 1) & (slots.len() - 1) }
+    slots[at] = .Some(i)
+}
+
+fn Table.ordered_open(t: Table) -> Vec<u64> {
+    let slots: Vec<Option<u64>> = Vec.filled(32, .None)
+    for i in 0..t.places.len() {
+        t.settle(mut slots, i)
+        if i < slots.len() / 4 * 3 { continue }
+        let larger: Vec<Option<u64>> = Vec.filled(slots.len() * 2, .None)
+        for down in 1..=slots.len() { if slots[slots.len() - down] is .Some(own) { t.settle(mut larger, own) } }
+        slots = move larger
+    }
+    let out: Vec<u64> = []
+    for down in 1..=slots.len() { if slots[slots.len() - down] is .Some(own) { out.push(own) } }
+    out
+}
+
+pub fn place(x: i32, z: i32, c: minecraft.nbt.Compound) -> minecraft.pos.Pos {
+    let p = minecraft.pos.at((c.whole("x") ?? 0).to_i32(), (c.whole("y") ?? 0).to_i32(), (c.whole("z") ?? 0).to_i32())
+    minecraft.pos.at(x * 16 + (p.x & 15), p.y, z * 16 + (p.z & 15))
+}
+
+fn resumed(all: Vec<minecraft.stored_chunk.Due>, x: i32, z: i32, now: i64) -> Vec<Timed> {
+    let out: Vec<Timed> = []
+    let count = 0i64
+    for d in all { if d.at.x >> 4 == x && d.at.z >> 4 == z { count += 1 } }
+    let order = -count
+    for d in all {
+        if d.at.x >> 4 != x || d.at.z >> 4 != z { continue }
+        out.push(Timed { due: d.clone(), trigger: now + d.delay.to_i64(), order: order })
+        order += 1
+    }
+    out.sort_by { a, b => a.trigger.cmp(b.trigger).then(a.due.priority.cmp(b.due.priority)).then(a.order.cmp(b.order)) }
+    out
+}
+
+pub fn wake(shape: minecraft.stored_chunk.Shape, s: minecraft.stored_chunk.Stored, now: i64) -> Waking {
+    let updates: Vec<minecraft.pos.Pos> = []
+    for i in 0..s.updates.len() {
+        for v in s.updates[i] {
+            let at = v.to_i32()
+            updates.push(minecraft.pos.at(s.x * 16 + (at & 15), shape.min_y + i.to_i32() * 16 + (at >> 4 & 15), s.z * 16 + (at >> 8 & 15)))
+        }
+    }
+    let here = Table.new()
+    let later = Table.new()
+    let loaded: Vec<minecraft.nbt.Compound> = []
+    let pending: Vec<minecraft.nbt.Compound> = []
+    for c in s.block_entities {
+        let p = place(s.x, s.z, c)
+        if (c.whole("keepPacked") ?? 0) != 0 {
+            if here.find(p) is .Some(_) { continue }
+            let i = later.put(p)
+            if i == pending.len() { pending.push(c.clone()) } else { pending[i] = c.clone() }
+        } else {
+            let i = here.put(p)
+            if i == loaded.len() { loaded.push(c.clone()) } else { loaded[i] = c.clone() }
+        }
+    }
+    let w = Waking {
+        updates: move updates, loaded: [], pending: []
+        block_ticks: resumed(s.block_ticks, s.x, s.z, now), fluid_ticks: resumed(s.fluid_ticks, s.x, s.z, now)
+    }
+    for i in here.ordered_open() { w.loaded.push(loaded[i].clone()) }
+    for i in later.ordered() { if here.find(later.places[i]) is .None { w.pending.push(pending[i].clone()) } }
+    w
+}
+
+pub fn packed(ticks: Vec<Timed>, now: i64) -> Vec<minecraft.stored_chunk.Due> {
+    let all = ticks.clone()
+    all.sort_by { a, b => a.order.cmp(b.order) }
+    let out: Vec<minecraft.stored_chunk.Due> = []
+    for t in all {
+        let d = t.due.clone()
+        d.delay = (t.trigger - now).to_i32()
+        out.push(move d)
+    }
+    out
+}

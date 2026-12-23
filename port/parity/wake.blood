@@ -1,0 +1,107 @@
+// `crimson parity-wake DATA FOLDER DIMENSION NOW` prints what the finished chunks of a saved world do when they start to live at the tick NOW.
+// `crimson parity-arrive DATA FOLDER` does it in a living Overworld instead, then prints the blocks that changed and the ticks that wait.
+// tools/SaveOracle.java prints the same with the game's own chunks.
+namespace minecraft.wake_parity
+
+const LATER: i64 = 7
+const FLUIDS: [str; 5] = ["minecraft:empty", "minecraft:water", "minecraft:flowing_water", "minecraft:lava", "minecraft:flowing_lava"]
+
+fn spot(p: minecraft.pos.Pos) -> str { "${p.x} ${p.y} ${p.z}" }
+
+fn ticks(mut out: std.bytes.Bytes, name: str, all: Vec<minecraft.waking.Timed>, now: i64) {
+    for t in all { out.push_str("$name ${t.due.kind} ${spot(t.due.at)} ${t.trigger} ${t.due.priority} ${t.order}\n") }
+    for d in minecraft.waking.packed(all, now + LATER) { out.push_str("$name again ${d.kind} ${spot(d.at)} ${d.delay} ${d.priority}\n") }
+}
+
+fn chunk(mut out: std.bytes.Bytes, w: minecraft.waking.Waking, x: i32, z: i32, now: i64) {
+    out.push_str("chunk $x $z\n")
+    for p in w.updates { out.push_str("update ${spot(p)}\n") }
+    for c in w.loaded { out.push_str("loaded ${spot(minecraft.waking.place(x, z, c))}\n") }
+    ticks(mut out, "block", w.block_ticks, now)
+    ticks(mut out, "fluid", w.fluid_ticks, now)
+    for c in w.pending { out.push_str("pending ${spot(minecraft.waking.place(x, z, c))}\n") }
+}
+
+fn full(root: str, folder: str, id: str, states: minecraft.block.States) -> Vec<minecraft.stored_chunk.Stored>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.world_folder.Refused }
+{
+    let shape = minecraft.dimension.shape_of(root, id)?
+    let names: Vec<str> = []
+    let home = minecraft.save.region_folder(folder, id)
+    let found: Vec<minecraft.stored_chunk.Stored> = []
+    for at in minecraft.resave.regions(home)? {
+        let r = minecraft.region.Region.open(home, at.0, at.1)?
+        for c in r.chunks() {
+            let .Some(tag) = r.read(c.0, c.1)? else { continue }
+            if minecraft.stored_chunk.status_of(tag) != .Some(minecraft.stored_chunk.FULL) { continue }
+            found.push(minecraft.stored_chunk.read(shape, states, mut names, move tag)?)
+        }
+    }
+    found.sort_by { a, b => a.x.cmp(b.x).then(a.z.cmp(b.z)) }
+    found
+}
+
+fn waiting(mut out: std.bytes.Bytes, w: minecraft.living.World, name: str, ticks: minecraft.ticks.Ticks) {
+    let rows: Vec<(i32, i32, u64)> = []
+    for i in 0..ticks.rows.len() { rows.push((ticks.rows[i].x, ticks.rows[i].z, i)) }
+    rows.sort()
+    for row in rows {
+        let items: view Vec<minecraft.ticks.Due> = ticks.rows[row.2].items
+        for back in 1..=items.len() {
+            let d = items[items.len() - back]
+            let kind = if name == "block" { w.level.terrain.generator.states.blocks[d.kind].name.clone() } else { FLUIDS[d.kind].clone() }
+            out.push_str("$name $kind ${spot(d.at)} ${d.when - w.time} ${d.rank}\n")
+        }
+    }
+}
+
+pub fn arrive(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails {
+        std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported, minecraft.world_folder.Refused
+    }
+{
+    let id = "minecraft:overworld"
+    let shape = minecraft.dimension.shape_of(args[0], id)?
+    let level = minecraft.level.Level.new(args[0], minecraft.terrain.Terrain.load(args[0], id, 4)?)?
+    let found = full(args[0], args[1], id, level.terrain.generator.states)?
+    let w = minecraft.living.World.new(args[0], move level, true, 4)?
+    let here: Map<u64, bool> = Map.new()
+    for s in found {
+        w.add(minecraft.living.arrived(shape, s), s.biomes.clone())
+        here.insert(minecraft.level.place_key(s.x, s.z), true)
+    }
+    let out = std.bytes.Bytes.new()
+    for s in found {
+        let ready = true
+        for z in s.z - 1..=s.z + 1 { for x in s.x - 1..=s.x + 1 { if !here.contains(minecraft.level.place_key(x, z)) { ready = false } } }
+        if !ready { continue }
+        out.push_str("awake ${s.x} ${s.z}\n")
+        w.wake(minecraft.waking.wake(shape, s, w.time))
+    }
+    for s in found {
+        for i in 0..s.blocks.len() {
+            let p = minecraft.pos.at(s.x * 16 + (i / shape.height.to_u64() % 16).to_i32(), shape.min_y + (i % shape.height.to_u64()).to_i32(), s.z * 16 + (i / shape.height.to_u64() / 16).to_i32())
+            let state = w.get(p)
+            if state != s.blocks[i] { out.push_str("changed ${spot(p)} ${state.id}\n") }
+        }
+    }
+    waiting(mut out, w, "block", w.blocks)
+    waiting(mut out, w, "fluid", w.fluids)
+    for name in w.gaps { out.push_str("gap $name\n") }
+    std.sys.Stdio.write_out(out)?
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.world_folder.Refused }
+{
+    let shape = minecraft.dimension.shape_of(args[0], args[2])?
+    let now = minecraft.slice.option(args, 3, 0)?
+    let states = minecraft.block.States.new()
+    let found = full(args[0], args[1], args[2], states)?
+    let out = std.bytes.Bytes.new()
+    for s in found { chunk(mut out, minecraft.waking.wake(shape, s, now), s.x, s.z, now) }
+    std.sys.Stdio.write_out(out)?
+}

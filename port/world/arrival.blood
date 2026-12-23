@@ -1,0 +1,45 @@
+// Saved chunks that join the living world of minecraft.living, and what they do there first: the second half of LevelChunk.postProcessGeneration.
+// Give the world every chunk around with `add` and `arrived`, then `wake` a chunk once its eight neighbors are there, like the game.
+// Ticks that were saved are known before the first update, which can't ask for the same again. A tick saved twice for one place runs once here.
+namespace minecraft.living
+
+pub fn arrived(shape: minecraft.stored_chunk.Shape, s: minecraft.stored_chunk.Stored) -> minecraft.chunk.Chunk {
+    let c = minecraft.chunk.Chunk.new(s.x, s.z, shape.min_y, shape.height)
+    c.blocks = s.blocks.clone()
+    c
+}
+
+fn fluid_named(name: str) -> u64 {
+    match minecraft.density_json.qualified(name) {
+        "minecraft:water" => 1,
+        "minecraft:flowing_water" => 2,
+        "minecraft:lava" => 3,
+        "minecraft:flowing_lava" => 4,
+        _ => 0,
+    }
+}
+
+pub fn World.wake(mut w: World, saved: minecraft.waking.Waking) {
+    for t in saved.block_ticks {
+        if w.level.terrain.generator.states.find(t.due.kind) is .Some(state) {
+            let _ = w.blocks.ask(minecraft.ticks.Due { at: t.due.at, kind: w.block_of(state), when: t.trigger, rank: t.due.priority, order: t.order })
+        } else { w.note(t.due.kind) }
+    }
+    for t in saved.fluid_ticks {
+        let kind = fluid_named(t.due.kind)
+        if kind == 0 { w.note(t.due.kind) } else {
+            let _ = w.fluids.ask(minecraft.ticks.Due { at: t.due.at, kind: kind, when: t.trigger, rank: t.due.priority, order: t.order })
+        }
+    }
+    for p in saved.updates {
+        let state = w.get(p)
+        let fluid = w.fluid(p)
+        if fluid.kind != .Empty { w.tick_fluid(p, fluid) }
+        if w.act(state) is .Liquid {
+            w.tick_block(state, p)
+        } else {
+            let next = w.shaped(state, p)
+            if next != state { let _ = w.set(p, next, KNOWN_SHAPE | NO_SIDE_EFFECTS | 4) }
+        }
+    }
+}
