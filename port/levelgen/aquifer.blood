@@ -84,6 +84,13 @@ pub fn Aquifer.new(
     }
 }
 
+pub fn Aquifer.disabled(random: minecraft.random.Positional, sea: Fluid) -> Aquifer {
+    Aquifer {
+        random: random, sea: sea, centers: [], fluids: [], surfaces: Map.new()
+        min_x: 0, min_y: 0, min_z: 0, size_x: 0, size_z: 0, skip_above: std.i32.MIN, updates_fluid: false
+    }
+}
+
 fn Aquifer.surface(mut a: Aquifer, g: minecraft.density.Graph, mut c: minecraft.density.Context, f: Functions, x: i32, z: i32) -> i32 {
     let qx = (x >> 2) * 4
     let qz = (z >> 2) * 4

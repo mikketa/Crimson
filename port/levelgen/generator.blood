@@ -65,44 +65,48 @@ pub fn Generator.load(root: str, settings: str, seed: i64) -> Generator
     }
 }
 
-pub fn Generator.fill(g: Generator, chunk_x: i32, chunk_z: i32) -> minecraft.chunk.Chunk {
+pub struct NoiseChunk { volume: minecraft.volume.Volume, context: minecraft.density.Context, aquifer: minecraft.aquifer.Aquifer }
+
+pub fn Generator.noise_chunk(g: Generator, chunk_x: i32, chunk_z: i32) -> NoiseChunk {
     let v = minecraft.volume.Volume {
         size_x: 16, size_y: g.height, size_z: 16, min_x: chunk_x * 16, min_y: g.min_y, min_z: chunk_z * 16
     }
-    let chunk = minecraft.chunk.Chunk.new(chunk_x, chunk_z, g.min_y, g.height)
     let c = minecraft.density.Context.new(true)
+    let a = match g.aquifers {
+        .Some(f) => minecraft.aquifer.Aquifer.new(g.graph, mut c, f, g.aquifer_random, g.sea, v),
+        .None => minecraft.aquifer.Aquifer.disabled(g.aquifer_random, g.sea),
+    }
+    NoiseChunk { volume: v, context: move c, aquifer: move a }
+}
+
+pub fn NoiseChunk.substance(mut n: NoiseChunk, g: Generator, x: i32, y: i32, z: i32, density: f64) -> Option<minecraft.block.State> {
     match g.aquifers {
-        .Some(f) => {
-            let a = minecraft.aquifer.Aquifer.new(g.graph, mut c, f, g.aquifer_random, g.sea, v)
-            let densities = g.graph.volume(mut c, g.final_density, v)
-            for z in 0..16i32 {
-                for x in 0..16i32 {
-                    for down in 1..=g.height {
-                        let i = g.height - down
-                        let y = v.block_y(i)
-                        let density = densities[v.index(x, i, z)].to_f64()
-                        let found = a.substance(g.graph, mut c, f, v.block_x(x), y, v.block_z(z), density)
-                        let state = found ?? g.default_block
-                        if state == minecraft.block.AIR { continue }
-                        chunk.set(x, y, z, state)
-                        if a.updates_fluid && state.is_fluid() { chunk.update_fluid_later(x, y, z) }
-                    }
-                }
+        .Some(f) => n.aquifer.substance(g.graph, mut n.context, f, x, y, z, density),
+        .None => if density > 0.0 { .None } else { .Some(minecraft.aquifer.global_fluid(g.sea, y).at(y)) },
+    }
+}
+
+pub fn Generator.fill(g: Generator, chunk_x: i32, chunk_z: i32) -> minecraft.chunk.Chunk {
+    let n = g.noise_chunk(chunk_x, chunk_z)
+    g.fill_from(mut n)
+}
+
+pub fn Generator.fill_from(g: Generator, mut n: NoiseChunk) -> minecraft.chunk.Chunk {
+    let v = n.volume
+    let chunk = minecraft.chunk.Chunk.new(v.min_x >> 4, v.min_z >> 4, g.min_y, g.height)
+    let densities = g.graph.volume(mut n.context, g.final_density, v)
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            for down in 1..=g.height {
+                let i = g.height - down
+                let y = v.block_y(i)
+                let found = n.substance(g, v.block_x(x), y, v.block_z(z), densities[v.index(x, i, z)].to_f64())
+                let state = found ?? g.default_block
+                if state == minecraft.block.AIR { continue }
+                chunk.set(x, y, z, state)
+                if n.aquifer.updates_fluid && state.is_fluid() { chunk.update_fluid_later(x, y, z) }
             }
-        },
-        .None => {
-            let densities = g.graph.volume(mut c, g.final_density, v)
-            for z in 0..16i32 {
-                for x in 0..16i32 {
-                    for down in 1..=g.height {
-                        let i = g.height - down
-                        let y = v.block_y(i)
-                        let empty = minecraft.aquifer.global_fluid(g.sea, y).at(y)
-                        chunk.set(x, y, z, if densities[v.index(x, i, z)] > 0.0 { g.default_block } else { empty })
-                    }
-                }
-            }
-        },
+        }
     }
     chunk
 }
