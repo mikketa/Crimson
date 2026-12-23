@@ -287,6 +287,7 @@ public class Oracle {
         for (long seed : DENSITY_SEEDS) SurfaceOracle.dump(lookup, seed);
         BlocksOracle.dump(lookup);
         NetherEndOracle.dump(lookup);
+        LightOracle.dump(lookup);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

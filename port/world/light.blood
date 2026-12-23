@@ -1,0 +1,869 @@
+// Port of net.minecraft.world.level.lighting: sky light and block light, spread like the game's two engines, in the same order
+// except for blocks changed together, which the game takes in the order of a hash table without any effect on the result.
+// Load chunks (the `initialize_light` step), spread their sources (the `light` step), then `run`. `set_block` queues one change for `run`.
+// `restore` before `load` reuses the light saved in a chunk tag: then `run`, and `keep` instead of `spread` when it returned true.
+// `save` adds the light to a chunk made by minecraft.save.chunk_tag, whose status doesn't change.
+// A chunk is exact once its eight neighbors are lit too. Light stops at chunks that aren't loaded.
+// Only sections within one section of a block are stored, in slots of 4096 levels. Slot 0 stands for all others: its level is never raised.
+// Heights and sections count from the bottom of the section below the world. Sides are numbered down, up, north, south, west, east.
+// Queue entries hold a slot, a cell, then the game's own bits: level, sides, FROM_EMPTY and FROM_EMISSION.
+namespace minecraft.light
+
+pub const BELOW_WORLD: i32 = std.i32.MIN
+const UNKNOWN: i32 = std.i32.MAX
+const NO_TOP: i32 = -1
+const NOWHERE: u8 = 255
+const HAS_DATA: u8 = 32
+const NEIGHBORS: u8 = 31
+const ALL_SIDES: u64 = 1008
+const FROM_EMPTY: u64 = 1024
+const FROM_EMISSION: u64 = 2048
+const REMOVE_TOP_SOURCE: u64 = 1023
+const REMOVE_SOURCE: u64 = 991
+const ADD_SOURCE: u64 = 991
+const PULL: u64 = 1009
+
+struct Queue { items: Vec<u64>, head: u64, count: u64 }
+
+pub struct Layer { levels: Vec<u8>, made: bool }
+
+struct Levels { cells: Vec<u8>, made: Vec<bool>, queued: Map<u64, Layer>, rising: Queue }
+
+@derive(Copy)
+struct Check { column: u32, x: i32, y: i32, z: i32 }
+
+pub struct Light {
+    rules: minecraft.occlusion.Occlusion
+    air: u8
+    bedrock: u8
+    has_sky: bool
+    min_y: i32
+    height: u64
+    ids: Map<u64, u32>
+    free_columns: Vec<u32>
+    xs: Vec<i32>
+    zs: Vec<i32>
+    loaded: Vec<bool>
+    lit: Vec<bool>
+    tops: Vec<i32>
+    sources: Vec<i32>
+    slots: Vec<u32>
+    status: Vec<u8>
+    counts: Vec<u32>
+    owners: Vec<u32>
+    near: Vec<u32>
+    classes: Vec<u8>
+    free_slots: Vec<u32>
+    block: Levels
+    sky: Levels
+    falling: Queue
+    lowest: i32
+    removed: Vec<u32>
+    idle: Vec<u32>
+    retained: Set<u64>
+    checks: Vec<Check>
+    checked: Set<u64>
+}
+
+fn Queue.new() -> Queue {
+    let items: Vec<u64> = Vec.with_capacity(1024)
+    for _ in 0..1024u64 { items.push(0) }
+    Queue { items: move items, head: 0, count: 0 }
+}
+
+fn Queue.grow(mut q: Queue) {
+    let size = q.items.len()
+    let items: Vec<u64> = Vec.with_capacity(size * 2)
+    for i in 0..size { items.push(q.items[(q.head + i) & (size - 1)]) }
+    for _ in 0..size { items.push(0) }
+    q.items = move items
+    q.head = 0
+}
+
+@inline
+fn Queue.push(mut q: Queue, node: u64, entry: u64) {
+    if q.count == q.items.len() { q.grow() }
+    let at = (q.head + q.count) & (q.items.len() - 1)
+    q.items[at] = node << 12 | entry
+    q.count += 1
+}
+
+@inline
+fn Queue.pop(mut q: Queue) -> u64 {
+    let entry = q.items[q.head]
+    q.head = (q.head + 1) & (q.items.len() - 1)
+    q.count -= 1
+    entry
+}
+
+@inline
+fn side_bit(side: u64) -> u64 { 16u64 << side }
+
+fn chunk_key(x: i32, z: i32) -> u64 { x.to_u32().to_u64() | z.to_u32().to_u64() << 32 }
+
+fn section_key(x: i32, z: i32, section: u64) -> u64 { (x.to_u32() & 0xFFFFFFF).to_u64() | (z.to_u32() & 0xFFFFFFF).to_u64() << 28 | section << 56 }
+
+fn Levels.new() -> Levels {
+    let cells: Vec<u8> = Vec.with_capacity(4096)
+    for _ in 0..4096u64 { cells.push(NOWHERE) }
+    Levels { cells: move cells, made: [false], queued: Map.new(), rising: Queue.new() }
+}
+
+fn Levels.fill(mut l: Levels, slot: u32, level: u8) {
+    let base = slot.to_u64() * 4096
+    for i in base..base + 4096 { l.cells[i] = level }
+    l.made[slot.to_u64()] = false
+}
+
+fn Levels.write(mut l: Levels, slot: u32, layer: Layer) {
+    let base = slot.to_u64() * 4096
+    for i in 0..4096u64 { l.cells[base + i] = layer.levels[i] }
+    l.made[slot.to_u64()] = layer.made
+}
+
+fn Levels.read(l: Levels, slot: u32) -> Layer {
+    let base = slot.to_u64() * 4096
+    Layer { levels: l.cells.slice(base, base + 4096), made: l.made[slot.to_u64()] }
+}
+
+fn Levels.is_empty(l: Levels, slot: u32) -> bool { !l.made[slot.to_u64()] && l.cells[slot.to_u64() * 4096] == 0 }
+
+@inline
+fn Levels.set(mut l: Levels, node: u64, level: u8) {
+    l.cells[node] = level
+    l.made[node >> 12] = true
+}
+
+pub fn Light.new(states: minecraft.block.States, min_y: i32, height: i32, has_sky: bool) -> Light {
+    let rules = minecraft.occlusion.Occlusion.new(states)
+    let air = rules.class(minecraft.block.AIR)
+    let bedrock = rules.class(states.intern("bedrock"))
+    let classes: Vec<u8> = Vec.with_capacity(4096)
+    for _ in 0..4096u64 { classes.push(bedrock) }
+    Light {
+        rules: move rules, air: air, bedrock: bedrock, has_sky: has_sky, min_y: min_y - 16, height: (height / 16).to_u64() + 2
+        ids: Map.new(), free_columns: [], xs: [], zs: [], loaded: [], lit: [], tops: [], sources: [], slots: [], status: []
+        counts: [], owners: [0], near: [0, 0, 0, 0, 0, 0], classes: move classes, free_slots: [], block: Levels.new()
+        sky: Levels.new(), falling: Queue.new(), lowest: std.i32.MAX, removed: [], idle: [], retained: Set.new(), checks: [], checked: Set.new()
+    }
+}
+
+fn Light.column(l: Light, x: i32, z: i32) -> Option<u64> { .Some(l.ids.lookup(chunk_key(x, z))?.to_u64()) }
+
+fn Light.loaded_column(l: Light, x: i32, z: i32) -> Option<u64> {
+    let column = l.column(x, z)?
+    if l.loaded[column] { .Some(column) } else { .None }
+}
+
+fn Light.ensure_column(mut l: Light, x: i32, z: i32) -> u64 {
+    if l.column(x, z) is .Some(known) { return known }
+    let column = l.xs.len()
+    if l.free_columns.is_empty() {
+        l.xs.push(x)
+        l.zs.push(z)
+        l.loaded.push(false)
+        l.lit.push(false)
+        l.tops.push(NO_TOP)
+        for _ in 0..256u64 { l.sources.push(BELOW_WORLD) }
+        for _ in 0..l.height {
+            l.slots.push(0)
+            l.status.push(0)
+            l.counts.push(0)
+        }
+    } else {
+        column = l.free_columns[l.free_columns.len() - 1].to_u64()
+        l.free_columns.truncate(l.free_columns.len() - 1)
+        l.xs[column] = x
+        l.zs[column] = z
+    }
+    l.ids.insert(chunk_key(x, z), column.to_u32())
+    column
+}
+
+fn Light.neighbor(l: Light, owner: u64, side: u64) -> u32 {
+    let column = owner / l.height
+    let section = owner % l.height
+    if side == 0 { return if section == 0 { 0 } else { l.slots[owner - 1] } }
+    if side == 1 { return if section == l.height - 1 { 0 } else { l.slots[owner + 1] } }
+    let dx: i32 = if side == 4 { -1 } else if side == 5 { 1 } else { 0 }
+    let dz: i32 = if side == 2 { -1 } else if side == 3 { 1 } else { 0 }
+    let found = l.column(l.xs[column] + dx, l.zs[column] + dz) ?? return 0
+    l.slots[found * l.height + section]
+}
+
+fn Light.link(mut l: Light, owner: u64, slot: u32, visible: bool) {
+    for side in 0..6u64 {
+        let other = l.neighbor(owner, side)
+        l.near[slot.to_u64() * 6 + side] = if visible { other } else { 0 }
+        if other != 0 { l.near[other.to_u64() * 6 + (side ^ 1)] = if visible { slot } else { 0 } }
+    }
+}
+
+fn Light.fill_classes(mut l: Light, slot: u32, class: u8) {
+    let base = slot.to_u64() * 4096
+    for i in base..base + 4096 { l.classes[i] = class }
+}
+
+fn Light.take_slot(mut l: Light, owner: u64) -> u32 {
+    let slot = l.owners.len().to_u32()
+    if l.free_slots.is_empty() {
+        l.owners.push(owner.to_u32())
+        for _ in 0..6u64 { l.near.push(0) }
+        for _ in 0..4096u64 {
+            l.classes.push(0)
+            l.block.cells.push(0)
+            l.sky.cells.push(0)
+        }
+        l.block.made.push(false)
+        l.sky.made.push(false)
+    } else {
+        slot = l.free_slots[l.free_slots.len() - 1]
+        l.free_slots.truncate(l.free_slots.len() - 1)
+        l.owners[slot.to_u64()] = owner.to_u32()
+    }
+    slot
+}
+
+fn Light.new_sky(mut l: Light, column: u64, section: u64, key: u64, slot: u32) {
+    if l.sky.queued.remove(key) is .Some(layer) {
+        l.sky.write(slot, layer)
+        return
+    }
+    if section.to_i32() >= l.tops[column] {
+        l.sky.fill(slot, if l.lit[column] { 15 } else { 0 })
+        return
+    }
+    let above = section + 1
+    while l.slots[column * l.height + above] == 0 { above += 1 }
+    let source = l.slots[column * l.height + above].to_u64()
+    let from = source * 4096
+    let base = slot.to_u64() * 4096
+    for i in 0..4096u64 { l.sky.cells[base + i] = l.sky.cells[from + (i & 255)] }
+    l.sky.made[slot.to_u64()] = l.sky.made[source]
+}
+
+fn Light.store(mut l: Light, column: u64, section: u64) {
+    let owner = column * l.height + section
+    for i in 0..l.removed.len() {
+        if l.removed[i].to_u64() == owner {
+            l.removed[i] = l.removed[l.removed.len() - 1]
+            l.removed.truncate(l.removed.len() - 1)
+            return
+        }
+    }
+    let slot = l.take_slot(owner)
+    let key = section_key(l.xs[column], l.zs[column], section)
+    l.fill_classes(slot, if l.loaded[column] { l.air } else { l.bedrock })
+    if l.block.queued.remove(key) is .Some(layer) { l.block.write(slot, layer) } else { l.block.fill(slot, 0) }
+    if l.has_sky { l.new_sky(column, section, key, slot) }
+    l.slots[owner] = slot
+    l.link(owner, slot, true)
+    let height = section.to_i32()
+    l.lowest = std.num.min(l.lowest, height)
+    l.tops[column] = std.num.max(l.tops[column], height + 1)
+}
+
+fn Light.put_status(mut l: Light, column: u64, section: u64, status: u8) {
+    let owner = column * l.height + section
+    let old = l.status[owner]
+    l.status[owner] = status
+    if status != 0 && old == 0 {
+        l.store(column, section)
+    } else if status == 0 && old != 0 {
+        l.removed.push(owner.to_u32())
+    }
+}
+
+fn Light.set_empty(mut l: Light, column: u64, section: u64, empty: bool) {
+    let old = l.status[column * l.height + section]
+    let status = if empty { old & NEIGHBORS } else { old | HAS_DATA }
+    if status == old { return }
+    let around: Vec<u64> = []
+    let x = l.xs[column]
+    let z = l.zs[column]
+    for dx in -1..2i32 {
+        for dz in -1..2i32 { around.push(l.ensure_column(x + dx, z + dz)) }
+    }
+    l.put_status(column, section, status)
+    for dx in 0..3u64 {
+        for y in section - 1..section + 2 {
+            for dz in 0..3u64 {
+                let other = around[dx * 3 + dz]
+                if other == column && y == section { continue }
+                let state = l.status[other * l.height + y]
+                l.put_status(other, y, if empty { state - 1 } else { state + 1 })
+            }
+        }
+    }
+}
+
+@inline
+fn Light.open(l: Light, above: u8, below: u8) -> bool { l.rules.infos[below.to_u64()] & 15 == 0 && !l.rules.closes(above, below, 0) }
+
+fn Light.lowest_source(l: Light, c: minecraft.chunk.Chunk, base: u64, bottom: u64) -> i32 {
+    let above = l.air
+    let y = c.height.to_u64()
+    while y > 0 {
+        if l.counts[base + (y - 1) / 16 + 1] == 0 {
+            above = l.air
+            y -= 16
+            continue
+        }
+        let below = l.rules.class(c.blocks[bottom + y - 1])
+        if !l.open(above, below) { return y.to_i32() + 16 }
+        above = below
+        y -= 1
+    }
+    BELOW_WORLD
+}
+
+pub fn Light.load(mut l: Light, c: minecraft.chunk.Chunk) {
+    let column = l.ensure_column(c.x, c.z)
+    assert !l.loaded[column]
+    let height = c.height.to_u64()
+    assert height + 32 == l.height * 16 && c.min_y == l.min_y + 16
+    l.loaded[column] = true
+    let base = column * l.height
+    for s in 0..l.height {
+        l.counts[base + s] = 0
+        if l.slots[base + s] != 0 { l.fill_classes(l.slots[base + s], l.air) }
+    }
+    for i in 0..256 * height {
+        if !c.blocks[i].is_air() { l.counts[base + i % height / 16 + 1] += 1 }
+    }
+    for i in 0..256u64 { l.sources[column * 256 + i] = l.lowest_source(c, base, i * height) }
+    for s in 1..l.height - 1 {
+        if l.counts[base + s] != 0 { l.set_empty(column, s, false) }
+    }
+    for s in 1..l.height - 1 {
+        if l.counts[base + s] == 0 { continue }
+        let cells = l.slots[base + s].to_u64() * 4096
+        for i in 0..256u64 {
+            let from = i * height + (s - 1) * 16
+            for y in 0..16u64 { l.classes[cells + y * 256 + i] = l.rules.class(c.blocks[from + y]) }
+        }
+    }
+}
+
+pub fn Light.unload(mut l: Light, x: i32, z: i32) {
+    let column = l.loaded_column(x, z) ?? return
+    let _ = l.retained.remove(chunk_key(x, z))
+    l.loaded[column] = false
+    l.lit[column] = false
+    for i in 0..256u64 { l.sources[column * 256 + i] = BELOW_WORLD }
+    for s in 0..l.height {
+        let _ = l.block.queued.remove(section_key(x, z, s))
+        let _ = l.sky.queued.remove(section_key(x, z, s))
+        if l.slots[column * l.height + s] != 0 { l.fill_classes(l.slots[column * l.height + s], l.bedrock) }
+    }
+    for s in 1..l.height - 1 { l.set_empty(column, s, true) }
+    l.idle.push(column.to_u32())
+}
+
+fn Light.source(l: Light, x: i32, z: i32, fallback: i32) -> i32 {
+    let column = l.loaded_column(x >> 4, z >> 4) ?? return fallback
+    l.sources[column * 256 + (x & 15 | (z & 15) << 4).to_u64()]
+}
+
+fn Light.highest_around(l: Light, x: i32, z: i32) -> i32 {
+    let a = std.num.max(l.source(x - 1, z, BELOW_WORLD), l.source(x + 1, z, BELOW_WORLD))
+    let b = std.num.max(l.source(x, z - 1, BELOW_WORLD), l.source(x, z + 1, BELOW_WORLD))
+    std.num.max(a, b)
+}
+
+fn Light.spread_blocks(mut l: Light, column: u64) {
+    for s in 1..l.height - 1 {
+        if l.counts[column * l.height + s] == 0 { continue }
+        let base = l.slots[column * l.height + s].to_u64() * 4096
+        for i in 0..4096u64 {
+            let info = l.rules.infos[l.classes[base + i].to_u64()]
+            let light = (info >> 4) & 15
+            if light == 0 { continue }
+            let empty: u64 = if info & minecraft.occlusion.SHAPED == 0 { FROM_EMPTY } else { 0 }
+            l.block.rising.push(base + i, light.to_u64() | ALL_SIDES | FROM_EMISSION | empty)
+        }
+    }
+}
+
+fn Light.spread_sky(mut l: Light, column: u64) {
+    let left = l.xs[column] * 16
+    let back = l.zs[column] * 16
+    let around: Vec<i32> = Vec.with_capacity(1024)
+    for z in back..back + 16 {
+        for x in left..left + 16 {
+            around.push(l.source(x, z - 1, BELOW_WORLD))
+            around.push(l.source(x, z + 1, BELOW_WORLD))
+            around.push(l.source(x - 1, z, BELOW_WORLD))
+            around.push(l.source(x + 1, z, BELOW_WORLD))
+        }
+    }
+    let section = l.tops[column] - 1
+    while section >= l.lowest {
+        let slot = l.slots[column * l.height + section.to_u64()].to_u64()
+        let bottom = section * 16
+        section -= 1
+        if slot == 0 { continue }
+        let below = false
+        for i in 0..256u64 {
+            let lowest = l.sources[column * 256 + i]
+            if lowest > bottom + 15 { continue }
+            let highest = std.num.max(std.num.max(around[i * 4], around[i * 4 + 1]), std.num.max(around[i * 4 + 2], around[i * 4 + 3]))
+            let y = bottom + 15
+            while y >= std.num.max(bottom, lowest) {
+                let node = slot * 4096 + (y - bottom).to_u64() * 256 + i
+                l.sky.set(node, 15)
+                if y == lowest || y < highest {
+                    let entry: u64 = if y == lowest { 31 } else { 15 }
+                    for side in 0..4u64 {
+                        if y < around[i * 4 + side] { entry |= side_bit(side + 2) }
+                    }
+                    l.sky.rising.push(node, entry)
+                }
+                y -= 1
+            }
+            if lowest < bottom { below = true }
+        }
+        if !below { break }
+    }
+}
+
+pub fn Light.spread(mut l: Light, x: i32, z: i32) {
+    let column = l.loaded_column(x, z) ?? return
+    l.lit[column] = true
+    l.spread_blocks(column)
+    if l.has_sky { l.spread_sky(column) }
+}
+
+pub fn Light.keep(mut l: Light, x: i32, z: i32) {
+    let column = l.loaded_column(x, z) ?? return
+    l.lit[column] = true
+    let _ = l.retained.remove(chunk_key(x, z))
+    if !l.has_sky { return }
+    let highest = BELOW_WORLD
+    for i in 0..256u64 { highest = std.num.max(highest, l.sources[column * 256 + i]) }
+    if highest == BELOW_WORLD { return }
+    let section = l.tops[column] - 1
+    while section >= std.num.max(l.lowest, ((highest - 1) >> 4) + 1) {
+        let slot = l.slots[column * l.height + section.to_u64()]
+        if slot != 0 && l.sky.is_empty(slot) { l.sky.fill(slot, 15) }
+        section -= 1
+    }
+}
+
+fn Light.class_at(l: Light, column: u64, y: i32, cell: u64) -> u8 {
+    let slot = l.slots[column * l.height + (y >> 4).to_u64()].to_u64()
+    if slot == 0 { l.air } else { l.classes[slot * 4096 + (y & 15).to_u64() * 256 + cell] }
+}
+
+fn Light.move_source(mut l: Light, column: u64, cell: u64, edge: i32) -> bool {
+    let i = column * 256 + cell
+    let old = l.sources[i]
+    let above = l.class_at(column, edge, cell)
+    let below = l.class_at(column, edge - 1, cell)
+    if !l.open(above, below) {
+        if edge <= old { return false }
+        l.sources[i] = edge
+        return true
+    }
+    if edge != old { return false }
+    let y = edge - 1
+    while y > 15 {
+        above = below
+        below = l.class_at(column, y - 1, cell)
+        if !l.open(above, below) { break }
+        y -= 1
+    }
+    l.sources[i] = if y == 15 { BELOW_WORLD } else { y }
+    true
+}
+
+pub fn Light.set_block(mut l: Light, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let column = l.loaded_column(x >> 4, z >> 4) ?? return
+    let up = y - l.min_y
+    if up < 16 || up >= l.height.to_i32() * 16 - 16 { return }
+    let cell = (x & 15 | (z & 15) << 4).to_u64()
+    let owner = column * l.height + (up >> 4).to_u64()
+    let old = l.class_at(column, up, cell)
+    let class = l.rules.class(state)
+    let was_air = l.rules.infos[old.to_u64()] & minecraft.occlusion.CLEAR != 0
+    let count = l.counts[owner]
+    if was_air && !state.is_air() {
+        l.counts[owner] = count + 1
+        if count == 0 { l.set_empty(column, owner % l.height, false) }
+    } else if !was_air && state.is_air() {
+        l.counts[owner] = count - 1
+        if count == 1 { l.set_empty(column, owner % l.height, true) }
+    }
+    if l.slots[owner] != 0 { l.classes[l.slots[owner].to_u64() * 4096 + (up & 15).to_u64() * 256 + cell] = class }
+    if !l.rules.differs(old, class) { return }
+    if up + 1 >= l.sources[column * 256 + cell] && !l.move_source(column, cell, up + 1) { let _ = l.move_source(column, cell, up) }
+    if l.checked.insert(column << 32 | up.to_u64() << 8 | cell) { l.checks.push(Check { column: column.to_u32(), x: x, y: up, z: z }) }
+}
+
+@inline
+fn Light.step(l: Light, node: u64, side: u64) -> u64 {
+    let slot = (node >> 12) * 6 + side
+    match side {
+        0 => if node & 3840 != 0 { node - 256 } else { l.near[slot].to_u64() << 12 | (node & 4095) + 3840 },
+        1 => if node & 3840 != 3840 { node + 256 } else { l.near[slot].to_u64() << 12 | (node & 255) },
+        2 => if node & 240 != 0 { node - 16 } else { l.near[slot].to_u64() << 12 | (node & 4095) + 240 },
+        3 => if node & 240 != 240 { node + 16 } else { l.near[slot].to_u64() << 12 | (node & 3855) },
+        4 => if node & 15 != 0 { node - 1 } else { l.near[slot].to_u64() << 12 | (node & 4095) + 15 },
+        _ => if node & 15 != 15 { node + 1 } else { l.near[slot].to_u64() << 12 | (node & 4080) },
+    }
+}
+
+fn Light.emission(l: Light, node: u64) -> u64 {
+    let light = (l.rules.infos[l.classes[node].to_u64()] >> 4) & 15
+    if light > 0 && l.lit[l.owners[node >> 12].to_u64() / l.height] { light.to_u64() } else { 0 }
+}
+
+fn Light.emitted(l: Light, node: u64, light: u64) -> u64 {
+    let empty: u64 = if l.rules.infos[l.classes[node].to_u64()] & minecraft.occlusion.SHAPED == 0 { FROM_EMPTY } else { 0 }
+    light | ALL_SIDES | FROM_EMISSION | empty
+}
+
+fn Light.cross_gap(mut l: Light, mut levels: Levels, from: u64, to: u64, side: u64, level: u8, rising: bool) {
+    let owner = l.owners[from >> 12].to_u64()
+    let bottom = owner % l.height
+    let gap: u64 = 0
+    while (bottom - gap).to_i32() > l.lowest && l.slots[owner - gap - 1] == 0 { gap += 1 }
+    let other = l.owners[to >> 12].to_u64()
+    let entry = level.to_u64() | ALL_SIDES & ~side_bit(side ^ 1)
+    for down in 1..=gap {
+        let slot = l.slots[other - down].to_u64()
+        if slot == 0 { continue }
+        for k in 1..=16u64 {
+            let node = slot << 12 | (16 - k) << 8 | (to & 255)
+            if rising {
+                levels.set(node, level)
+                if level > 1 { levels.rising.push(node, entry | FROM_EMPTY) }
+            } else {
+                levels.set(node, 0)
+                l.falling.push(node, entry)
+            }
+        }
+    }
+}
+
+fn Light.fall(mut l: Light, mut levels: Levels, sky: bool) {
+    while l.falling.count > 0 {
+        let item = l.falling.pop()
+        let node = item >> 12
+        let old = item & 15
+        for side in 0..6u64 {
+            if item & side_bit(side) == 0 { continue }
+            let to = l.step(node, side)
+            let level = levels.cells[to]
+            if level == 0 || level == NOWHERE { continue }
+            if level >= old {
+                levels.rising.push(to, level.to_u64() | side_bit(side ^ 1))
+                continue
+            }
+            levels.set(to, 0)
+            let back = level.to_u64() | ALL_SIDES & ~side_bit(side ^ 1)
+            if sky {
+                l.falling.push(to, back)
+                if side >= 2 && node & 3840 == 0 && node >> 12 != to >> 12 { l.cross_gap(mut levels, node, to, side, level, false) }
+                continue
+            }
+            let light = l.emission(to)
+            if light < level { l.falling.push(to, back) }
+            if light > 0 { levels.rising.push(to, l.emitted(to, light)) }
+        }
+    }
+}
+
+fn Light.rise(mut l: Light, mut levels: Levels, sky: bool) {
+    while levels.rising.count > 0 {
+        let item = levels.rising.pop()
+        let node = item >> 12
+        let target = item & 15
+        let from = levels.cells[node].to_u64()
+        if item & FROM_EMISSION != 0 && from < target {
+            levels.set(node, target.to_u8())
+            from = target
+        }
+        if from != target { continue }
+        let class = if item & FROM_EMPTY != 0 { l.air } else { l.classes[node] }
+        let shaped = l.rules.infos[class.to_u64()] & minecraft.occlusion.SHAPED
+        for side in 0..6u64 {
+            if item & side_bit(side) == 0 { continue }
+            let to = l.step(node, side)
+            let level = levels.cells[to].to_u64()
+            if level + 1 >= from { continue }
+            let next = l.classes[to]
+            let info = l.rules.infos[next.to_u64()]
+            let dampening = std.num.max(info & 15, 1).to_u64()
+            if level + dampening >= from { continue }
+            let next_shaped = info & minecraft.occlusion.SHAPED
+            if (shaped | next_shaped) != 0 && l.rules.closes(class, next, side) { continue }
+            let raised = from - dampening
+            levels.set(to, raised.to_u8())
+            if raised > 1 {
+                let empty: u64 = if next_shaped == 0 { FROM_EMPTY } else { 0 }
+                levels.rising.push(to, raised | ALL_SIDES & ~side_bit(side ^ 1) | empty)
+            }
+            if sky && side >= 2 && node & 3840 == 0 && node >> 12 != to >> 12 {
+                l.cross_gap(mut levels, node, to, side, raised.to_u8(), true)
+            }
+        }
+    }
+}
+
+fn Light.check_block(mut l: Light, mut levels: Levels, c: Check) {
+    let slot = l.slots[c.column.to_u64() * l.height + (c.y >> 4).to_u64()].to_u64()
+    if slot == 0 { return }
+    let node = slot << 12 | ((c.y & 15) << 8 | (c.z & 15) << 4 | c.x & 15).to_u64()
+    let light = l.emission(node)
+    let old = levels.cells[node].to_u64()
+    if light < old {
+        levels.set(node, 0)
+        l.falling.push(node, old | ALL_SIDES)
+    } else {
+        l.falling.push(node, PULL)
+    }
+    if light > 0 { levels.rising.push(node, l.emitted(node, light)) }
+}
+
+fn Light.remove_sources(mut l: Light, mut levels: Levels, c: Check, lowest: i32) {
+    let y = lowest - 1
+    while y >= l.lowest * 16 {
+        let slot = l.slots[c.column.to_u64() * l.height + (y >> 4).to_u64()].to_u64()
+        if slot == 0 {
+            y = (y >> 4) * 16 - 1
+            continue
+        }
+        let node = slot << 12 | ((y & 15) << 8 | (c.z & 15) << 4 | c.x & 15).to_u64()
+        if levels.cells[node] != 15 { return }
+        levels.set(node, 0)
+        l.falling.push(node, if y == lowest - 1 { REMOVE_TOP_SOURCE } else { REMOVE_SOURCE })
+        y -= 1
+    }
+}
+
+fn Light.add_sources(l: Light, mut levels: Levels, c: Check, lowest: i32) {
+    let highest = l.highest_around(c.x, c.z)
+    let y = std.num.max(lowest, l.lowest * 16)
+    while y < l.tops[c.column.to_u64()] * 16 {
+        let slot = l.slots[c.column.to_u64() * l.height + (y >> 4).to_u64()].to_u64()
+        if slot == 0 {
+            y = (y >> 4) * 16 + 16
+            continue
+        }
+        let node = slot << 12 | ((y & 15) << 8 | (c.z & 15) << 4 | c.x & 15).to_u64()
+        if levels.cells[node] == 15 { return }
+        levels.set(node, 15)
+        if y < highest || y == lowest { levels.rising.push(node, ADD_SOURCE) }
+        y += 1
+    }
+}
+
+fn Light.check_sky(mut l: Light, mut levels: Levels, c: Check) {
+    let column = c.column.to_u64()
+    let lowest = if l.lit[column] { l.source(c.x, c.z, UNKNOWN) } else { UNKNOWN }
+    if lowest != UNKNOWN && l.lowest != std.i32.MAX {
+        if lowest > l.lowest * 16 { l.remove_sources(mut levels, c, lowest) }
+        l.add_sources(mut levels, c, lowest)
+    }
+    let slot = l.slots[column * l.height + (c.y >> 4).to_u64()].to_u64()
+    if slot == 0 { return }
+    let node = slot << 12 | ((c.y & 15) << 8 | (c.z & 15) << 4 | c.x & 15).to_u64()
+    if c.y >= lowest {
+        l.falling.push(node, REMOVE_SOURCE)
+        levels.rising.push(node, ADD_SOURCE)
+        return
+    }
+    let old = levels.cells[node].to_u64()
+    if old > 0 {
+        levels.set(node, 0)
+        l.falling.push(node, old | ALL_SIDES)
+    } else {
+        l.falling.push(node, PULL)
+    }
+}
+
+fn Light.lower_top(mut l: Light, column: u64, section: i32) {
+    if l.tops[column] != section + 1 { return }
+    let y = section
+    while y >= l.lowest && l.slots[column * l.height + y.to_u64()] == 0 { y -= 1 }
+    l.tops[column] = if y >= l.lowest { y + 1 } else { NO_TOP }
+}
+
+fn Light.drop_column(mut l: Light, column: u64) {
+    if l.loaded[column] || l.ids.lookup(chunk_key(l.xs[column], l.zs[column])) != .Some(column.to_u32()) { return }
+    for s in 0..l.height {
+        if l.status[column * l.height + s] != 0 { return }
+    }
+    let _ = l.ids.remove(chunk_key(l.xs[column], l.zs[column]))
+    l.free_columns.push(column.to_u32())
+}
+
+fn Light.release(mut l: Light) {
+    let removed = std.mem.replace(mut l.removed, [])
+    for owner in removed {
+        let column = owner.to_u64() / l.height
+        let slot = l.slots[owner.to_u64()]
+        let key = section_key(l.xs[column], l.zs[column], owner.to_u64() % l.height)
+        if l.retained.contains(chunk_key(l.xs[column], l.zs[column])) {
+            if !l.block.queued.contains(key) { l.block.queued.insert(key, l.block.read(slot)) }
+            if l.has_sky && !l.sky.queued.contains(key) { l.sky.queued.insert(key, l.sky.read(slot)) }
+        } else {
+            let _ = l.block.queued.remove(key)
+            let _ = l.sky.queued.remove(key)
+        }
+        l.link(owner.to_u64(), slot, false)
+        l.slots[owner.to_u64()] = 0
+        l.free_slots.push(slot)
+    }
+    for owner in removed { l.lower_top(owner.to_u64() / l.height, (owner.to_u64() % l.height).to_i32()) }
+    for owner in removed { l.drop_column(owner.to_u64() / l.height) }
+    let idle = std.mem.replace(mut l.idle, [])
+    for column in idle { l.drop_column(column.to_u64()) }
+}
+
+fn Light.accept_queued(l: Light, mut levels: Levels) {
+    if levels.queued.is_empty() { return }
+    for key in levels.queued.keys() {
+        let x = (key << 36).to_i64() >> 36
+        let z = (key << 8).to_i64() >> 36
+        let column = l.column(x.to_i32(), z.to_i32()) ?? continue
+        let slot = l.slots[column * l.height + (key >> 56)]
+        if slot == 0 { continue }
+        if levels.queued.remove(key) is .Some(layer) { levels.write(slot, layer) }
+    }
+}
+
+pub fn Light.run(mut l: Light) {
+    let checks = std.mem.replace(mut l.checks, [])
+    l.checked = Set.new()
+    let block = std.mem.replace(mut l.block, Levels { cells: [], made: [], queued: Map.new(), rising: Queue { items: [], head: 0, count: 0 } })
+    for c in checks { l.check_block(mut block, c) }
+    l.fall(mut block, false)
+    l.rise(mut block, false)
+    l.block = move block
+    if l.has_sky {
+        let sky = std.mem.replace(mut l.sky, Levels { cells: [], made: [], queued: Map.new(), rising: Queue { items: [], head: 0, count: 0 } })
+        for c in checks { l.check_sky(mut sky, c) }
+        l.fall(mut sky, true)
+        l.rise(mut sky, true)
+        l.sky = move sky
+    }
+    l.release()
+    let block = std.mem.replace(mut l.block, Levels { cells: [], made: [], queued: Map.new(), rising: Queue { items: [], head: 0, count: 0 } })
+    l.accept_queued(mut block)
+    l.block = move block
+    let sky = std.mem.replace(mut l.sky, Levels { cells: [], made: [], queued: Map.new(), rising: Queue { items: [], head: 0, count: 0 } })
+    l.accept_queued(mut sky)
+    l.sky = move sky
+}
+
+pub fn Light.light(mut l: Light, chunks: Vec<minecraft.chunk.Chunk>) {
+    for c in chunks { l.load(c) }
+    for c in chunks { l.spread(c.x, c.z) }
+    l.run()
+}
+
+pub fn Light.block_light(l: Light, x: i32, y: i32, z: i32) -> u32 {
+    let up = y - l.min_y
+    if up < 0 || up >= l.height.to_i32() * 16 { return 0 }
+    let column = l.column(x >> 4, z >> 4) ?? return 0
+    let slot = l.slots[column * l.height + (up >> 4).to_u64()].to_u64()
+    if slot == 0 { 0 } else { l.block.cells[slot << 12 | ((up & 15) << 8 | (z & 15) << 4 | x & 15).to_u64()].to_u32() }
+}
+
+pub fn Light.sky_light(l: Light, x: i32, y: i32, z: i32) -> u32 {
+    if !l.has_sky { return 0 }
+    let up = y - l.min_y
+    let column = l.column(x >> 4, z >> 4) ?? return 15
+    while up < l.tops[column] * 16 {
+        let slot = if up < 0 { 0 } else { l.slots[column * l.height + (up >> 4).to_u64()].to_u64() }
+        if slot != 0 { return l.sky.cells[slot << 12 | ((up & 15) << 8 | (z & 15) << 4 | x & 15).to_u64()].to_u32() }
+        up = (up >> 4) * 16 + 16
+    }
+    15
+}
+
+pub fn Light.brightness(l: Light, x: i32, y: i32, z: i32, darker: u32) -> u32 {
+    let sky = l.sky_light(x, y, z)
+    std.num.max(l.block_light(x, y, z), if sky > darker { sky - darker } else { 0 })
+}
+
+fn Light.saved(l: Light, levels: Levels, x: i32, z: i32, section: u64) -> Option<minecraft.nbt.Tag> {
+    let layer = Layer { levels: [], made: false }
+    if levels.queued.get_view(section_key(x, z, section)) is .Some(queued) {
+        layer = Layer { levels: queued.levels.clone(), made: queued.made }
+    } else {
+        let slot = l.slots[l.column(x, z)? * l.height + section]
+        if slot == 0 { return .None }
+        layer = levels.read(slot)
+    }
+    if !layer.made && layer.levels[0] == 0 { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity(2048)
+    for i in 0..2048u64 { bytes.push(layer.levels[i * 2] | layer.levels[i * 2 + 1] << 4) }
+    .Some(.ByteArray(move bytes))
+}
+
+pub fn Light.save(l: Light, x: i32, z: i32, mut chunk: minecraft.nbt.Compound) {
+    let sections: Vec<minecraft.nbt.Tag> = []
+    for s in 0..l.height {
+        let t = minecraft.nbt.Compound.new()
+        let y = (l.min_y >> 4) + s.to_i32()
+        for e in chunk.entries {
+            if e.name != "sections" { continue }
+            if e.value is .List(items) && s > 0 && s <= items.len() && items[s - 1] is .Compound(found) { t = found.clone() }
+        }
+        if l.saved(l.block, x, z, s) is .Some(bytes) { t.put("BlockLight", bytes.clone()) }
+        if l.has_sky && l.saved(l.sky, x, z, s) is .Some(bytes) { t.put("SkyLight", bytes.clone()) }
+        if t.entries.is_empty() { continue }
+        t.put("Y", .Byte(y.to_i8()))
+        sections.push(.Compound(move t))
+    }
+    chunk.put("sections", .List(move sections))
+    let column = l.loaded_column(x, z) ?? return
+    if l.lit[column] { chunk.put("isLightOn", minecraft.nbt.Tag.bool(true)) }
+}
+
+fn unpacked(bytes: Vec<u8>) -> Layer {
+    let levels: Vec<u8> = Vec.with_capacity(4096)
+    for b in bytes {
+        levels.push(b & 15)
+        levels.push(b >> 4)
+    }
+    Layer { levels: move levels, made: true }
+}
+
+pub fn Light.restore(mut l: Light, x: i32, z: i32, chunk: minecraft.nbt.Compound) -> bool {
+    let correct = false
+    for e in chunk.entries {
+        if e.name == "isLightOn" && e.value is .Byte(v) { correct = v != 0 }
+        if e.name != "sections" { continue }
+        if e.value is .List(items) {
+            for item in items {
+                if item is .Compound(section) { l.queue_section(x, z, section) }
+            }
+        }
+    }
+    correct
+}
+
+fn Light.queue_section(mut l: Light, x: i32, z: i32, section: minecraft.nbt.Compound) {
+    let index = -1i32
+    for e in section.entries {
+        if e.name == "Y" && e.value is .Byte(v) { index = v.to_i32() - (l.min_y >> 4) }
+    }
+    if index < 0 || index >= l.height.to_i32() { return }
+    let key = section_key(x, z, index.to_u64())
+    for e in section.entries {
+        if e.value is .ByteArray(bytes) && bytes.len() == 2048 {
+            if e.name == "BlockLight" {
+                l.block.queued.insert(key, unpacked(bytes))
+            } else if e.name == "SkyLight" && l.has_sky {
+                l.sky.queued.insert(key, unpacked(bytes))
+            } else {
+                continue
+            }
+            let _ = l.retained.insert(chunk_key(x, z))
+        }
+    }
+}

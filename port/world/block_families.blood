@@ -446,11 +446,11 @@ pub struct Property { name: str, values: Vec<str>, fallback: u64, stride: u64 = 
 
 struct Rule { conditions: Vec<str>, words: Vec<str> }
 
-struct Family { properties: Vec<Property>, rules: Vec<Rule> }
+struct Family { name: str, properties: Vec<Property>, rules: Vec<Rule> }
 
 pub struct Families { list: Vec<Family>, ids: Map<str, u64> }
 
-pub struct Kind { properties: Vec<Property>, fallback: u64, traits: Vec<u32>, sturdy: Vec<u32> }
+pub struct Kind { family: str, properties: Vec<Property>, fallback: u64, traits: Vec<u32>, sturdy: Vec<u32> }
 
 struct Effect { masks: Vec<u64>, words: u32 = 0, light: Option<u32> = .None, sturdy: u32 = 0 }
 
@@ -510,7 +510,7 @@ pub fn Families.read() -> Families {
             continue
         }
         let words = line.split(" ")
-        let family = Family { properties: [], rules: [] }
+        let family = Family { name: "", properties: [], rules: [] }
         for i in 1..words.len() {
             let word = words[i]
             if word.starts_with("<") {
@@ -519,6 +519,7 @@ pub fn Families.read() -> Families {
                 family.properties.push(property(word))
             }
         }
+        family.name = words[0].clone()
         f.ids.insert(words[0].clone(), f.list.len())
         f.list.push(move family)
     }
@@ -653,7 +654,7 @@ pub fn Families.kind(f: Families, spec: str) -> Kind {
     let effects: Vec<Effect> = []
     for r in family.rules { effects.push(effect(properties, r.conditions, r.words)) }
     effects.push(effect(properties, [], parts.slice(1, parts.len())))
-    let kind = Kind { properties: move properties, fallback: fallback, traits: [], sturdy: [] }
+    let kind = Kind { family: family.name.clone(), properties: move properties, fallback: fallback, traits: [], sturdy: [] }
     for state in 0..count {
         let all = Effect { masks: [] }
         for e in effects {

@@ -1,0 +1,222 @@
+// What light needs to know about block states: how much they dim it, how much they emit, and which faces their shape closes.
+// A rule gives boxes, in sixteenths of a block, to the states of a family or block that match its conditions.
+// Boxes are drawn for a block that faces north, then turned with the `facing` property. A state has the boxes of all its rules.
+// Two faces in contact stop light when they cover the whole side together. States that light can't tell apart share a class.
+namespace minecraft.occlusion
+
+const RULES: str = """
+    piston extended=true : 0,0,4-16,16,16
+    piston_head : 0,0,0-16,16,4 6,6,4-10,10,16
+    stairs half=bottom : 0,0,0-16,8,16
+    stairs half=top : 0,8,0-16,16,16
+    stairs shape=straight|inner_left|inner_right : 0,0,0-16,16,8
+    stairs shape=inner_left : 0,0,8-8,16,16
+    stairs shape=inner_right : 8,0,8-16,16,16
+    stairs shape=outer_left : 0,0,0-8,16,8
+    stairs shape=outer_right : 8,0,0-16,16,8
+    slab type=bottom : 0,0,0-16,8,16
+    slab type=top : 0,8,0-16,16,16
+    shelf : 0,0,13-16,16,16 0,0,11-16,4,16 0,12,11-16,16,16
+    farmland : 0,0,0-16,15,16
+    dirt_path : 0,0,0-16,15,16
+    enchanting_table : 0,0,0-16,12,16
+    end_portal_frame : 0,0,0-16,13,16
+    end_portal_frame eye=true : 4,13,4-12,16,12
+    snow layers=1..8 : 0,0,0-16,2,16
+    snow layers=2..8 : 0,2,0-16,4,16
+    snow layers=3..8 : 0,4,0-16,6,16
+    snow layers=4..8 : 0,6,0-16,8,16
+    snow layers=5..8 : 0,8,0-16,10,16
+    snow layers=6..8 : 0,10,0-16,12,16
+    snow layers=7..8 : 0,12,0-16,14,16
+    snow layers=8 : 0,14,0-16,16,16
+    daylight_detector : 0,0,0-16,6,16
+    lectern : 0,0,0-16,2,16
+    stonecutter : 0,0,0-16,9,16
+    sculk_sensor : 0,0,0-16,8,16
+    calibrated_sculk_sensor : 0,0,0-16,8,16
+    sculk_shrieker : 0,0,0-16,8,16
+    """
+
+pub const SHAPED: u32 = 256
+pub const CLEAR: u32 = 512
+const USES_SHAPE: u32 = 1024
+const ROW: u64 = 65535
+
+@derive(Copy, Eq, Hash)
+struct Mask { a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0 }
+
+@derive(Copy, Eq, Hash)
+struct Key { info: u32, down: u32 = 0, up: u32 = 0, north: u32 = 0, south: u32 = 0, west: u32 = 0, east: u32 = 0 }
+
+@derive(Copy)
+struct Box { x0: u64, y0: u64, z0: u64, x1: u64, y1: u64, z1: u64 }
+
+struct Rule { target: str, conditions: Vec<str>, boxes: Vec<Box> }
+
+struct Shape { masks: Vec<u64>, boxes: Vec<Box> }
+
+pub struct Occlusion {
+    classes: Vec<u8>
+    infos: Vec<u32>
+    faces: Vec<u32>
+    covers: Vec<u64>
+}
+
+struct Builder { masks: Vec<Mask>, ids: Map<Mask, u32>, known: Map<Key, u8> }
+
+fn parse_box(text: str) -> Box {
+    let n: Vec<u64> = []
+    for corner in text.split("-") {
+        for part in corner.split(",") { n.push(minecraft.block_families.number(part)) }
+    }
+    Box { x0: n[0], y0: n[1], z0: n[2], x1: n[3], y1: n[4], z1: n[5] }
+}
+
+fn parse_rules() -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for line in RULES.lines() {
+        if line.trim().is_empty() { continue }
+        let halves = line.trim().split(" : ")
+        let words = halves[0].split(" ")
+        let boxes: Vec<Box> = []
+        for text in halves[1].split(" ") { boxes.push(parse_box(text)) }
+        out.push(Rule { target: words[0].clone(), conditions: words.slice(1, words.len()), boxes: move boxes })
+    }
+    out
+}
+
+fn Box.turned(b: Box, facing: str) -> Box {
+    match facing {
+        "south" => Box { x0: 16 - b.x1, y0: b.y0, z0: 16 - b.z1, x1: 16 - b.x0, y1: b.y1, z1: 16 - b.z0 },
+        "west" => Box { x0: b.z0, y0: b.y0, z0: 16 - b.x1, x1: b.z1, y1: b.y1, z1: 16 - b.x0 },
+        "east" => Box { x0: 16 - b.z1, y0: b.y0, z0: b.x0, x1: 16 - b.z0, y1: b.y1, z1: b.x1 },
+        "up" => Box { x0: b.x0, y0: 16 - b.z1, z0: b.y0, x1: b.x1, y1: 16 - b.z0, z1: b.y1 },
+        "down" => Box { x0: b.x0, y0: b.z0, z0: 16 - b.y1, x1: b.x1, y1: b.z1, z1: 16 - b.y0 },
+        _ => b,
+    }
+}
+
+fn rows(from: u64, to: u64, first: u64, bits: u64) -> u64 {
+    let out: u64 = 0
+    for v in first..first + 4 {
+        if v >= from && v < to { out |= bits << ((v - first) * 16) }
+    }
+    out
+}
+
+fn Mask.add(mut m: Mask, u0: u64, u1: u64, v0: u64, v1: u64) {
+    let bits = ((1u64 << u1) - 1) & ~((1u64 << u0) - 1) & ROW
+    m.a |= rows(v0, v1, 0, bits)
+    m.b |= rows(v0, v1, 4, bits)
+    m.c |= rows(v0, v1, 8, bits)
+    m.d |= rows(v0, v1, 12, bits)
+}
+
+fn Mask.covers(m: Mask, o: Mask) -> bool { (m.a | o.a) & (m.b | o.b) & (m.c | o.c) & (m.d | o.d) == std.u64.MAX }
+
+fn face(boxes: Vec<Box>, facing: str, side: u64) -> Mask {
+    let m = Mask {}
+    for drawn in boxes {
+        let b = drawn.turned(facing)
+        match side {
+            0 => { if b.y0 == 0 { m.add(b.x0, b.x1, b.z0, b.z1) } },
+            1 => { if b.y1 == 16 { m.add(b.x0, b.x1, b.z0, b.z1) } },
+            2 => { if b.z0 == 0 { m.add(b.x0, b.x1, b.y0, b.y1) } },
+            3 => { if b.z1 == 16 { m.add(b.x0, b.x1, b.y0, b.y1) } },
+            4 => { if b.x0 == 0 { m.add(b.z0, b.z1, b.y0, b.y1) } },
+            _ => { if b.x1 == 16 { m.add(b.z0, b.z1, b.y0, b.y1) } },
+        }
+    }
+    m
+}
+
+fn Builder.id(mut b: Builder, m: Mask) -> u32 {
+    if b.ids.lookup(m) is .Some(known) { return known }
+    let id = b.masks.len().to_u32()
+    b.masks.push(m)
+    b.ids.insert(m, id)
+    id
+}
+
+fn Occlusion.class_of(mut o: Occlusion, mut b: Builder, key: Key) -> u8 {
+    if b.known.lookup(key) is .Some(known) { return known }
+    let id = o.infos.len()
+    assert id < 256
+    o.infos.push(key.info)
+    for f in [key.down, key.up, key.north, key.south, key.west, key.east, 0, 0] { o.faces.push(f) }
+    b.known.insert(key, id.to_u8())
+    id.to_u8()
+}
+
+pub fn Occlusion.new(states: minecraft.block.States) -> Occlusion {
+    let o = Occlusion { classes: Vec.with_capacity(states.len()), infos: [], faces: [], covers: [] }
+    let b = Builder { masks: [], ids: Map.new(), known: Map.new() }
+    let _ = b.id(Mask {})
+    let rules = parse_rules()
+    for block in states.blocks {
+        let kind: view minecraft.block_families.Kind = states.kinds[block.kind]
+        let shapes: Vec<Shape> = []
+        let facing = std.u64.MAX
+        for i in 0..kind.properties.len() {
+            if kind.properties[i].name == "facing" { facing = i }
+        }
+        for r in rules {
+            if r.target != kind.family && block.name != "minecraft:${r.target}" { continue }
+            shapes.push(Shape { masks: minecraft.block_families.effect(kind.properties, r.conditions, []).masks, boxes: r.boxes.clone() })
+        }
+        for i in 0..kind.traits.len() {
+            let state = states.at(block.first + i)
+            let info = states.dampening(state) | states.light(state) << 4
+            if state.is_air() { info |= CLEAR }
+            if states.shapes_light(state) { info |= USES_SHAPE }
+            let key = Key { info: info }
+            if states.shapes_light(state) && states.occludes(state) {
+                key.info |= SHAPED
+                let boxes: Vec<Box> = []
+                for s in shapes {
+                    let applies = true
+                    for p in 0..kind.properties.len() { applies = applies && (s.masks[p] >> kind.properties[p].index(i)) & 1 == 1 }
+                    if applies { for drawn in s.boxes { boxes.push(drawn) } }
+                }
+                let turned = if facing == std.u64.MAX { "north" } else { kind.properties[facing].value(i) }
+                key.down = b.id(face(boxes, turned, 0))
+                key.up = b.id(face(boxes, turned, 1))
+                key.north = b.id(face(boxes, turned, 2))
+                key.south = b.id(face(boxes, turned, 3))
+                key.west = b.id(face(boxes, turned, 4))
+                key.east = b.id(face(boxes, turned, 5))
+            }
+            o.classes.push(o.class_of(mut b, key))
+        }
+    }
+    assert b.masks.len() <= 64
+    for m in b.masks {
+        let row: u64 = 0
+        for i in 0..b.masks.len() {
+            if m.covers(b.masks[i]) { row |= 1u64 << i }
+        }
+        o.covers.push(row)
+    }
+    o
+}
+
+@inline
+pub fn Occlusion.class(o: Occlusion, state: minecraft.block.State) -> u8 { o.classes[state.id.to_u64()] }
+
+@inline
+pub fn Occlusion.closes(o: Occlusion, from: u8, to: u8, side: u64) -> bool {
+    let a = o.faces[from.to_u64() * 8 + side]
+    let b = o.faces[to.to_u64() * 8 + (side ^ 1)]
+    (o.covers[a.to_u64()] >> b) & 1 == 1
+}
+
+pub fn Occlusion.dampening_into(o: Occlusion, from: minecraft.block.State, to: minecraft.block.State, side: u64, simple: u32) -> u32 {
+    if o.closes(o.class(from), o.class(to), side) { 16 } else { simple }
+}
+
+pub fn Occlusion.differs(o: Occlusion, a: u8, b: u8) -> bool {
+    let x = o.infos[a.to_u64()]
+    let y = o.infos[b.to_u64()]
+    x & 255 != y & 255 || (x | y) & USES_SHAPE != 0
+}

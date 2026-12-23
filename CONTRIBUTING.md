@@ -50,7 +50,8 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
 | [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structures, features |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
-| [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes, light engine |
+| [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes |
+| [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 
 ## Rules

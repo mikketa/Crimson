@@ -1,0 +1,330 @@
+// Light, in the same order as tools/LightOracle.java. `dump` joins the main parity output: faces of every state, then made-up chunks.
+// `run` lights generated terrain like the server of LightOracle does: the outer ring only gets loaded, the next one is lit,
+// and what is inside is compared: the light of a chunk depends on the order of its neighbors until they are all lit.
+namespace minecraft.light_parity
+
+const SHAPED: [str; 18] = [
+    "piston", "piston_head", "oak_stairs", "oak_slab", "oak_shelf", "snow", "farmland", "dirt_path", "enchanting_table", "end_portal_frame",
+    "daylight_detector", "lectern", "stonecutter", "sculk_shrieker", "stone", "air", "glass", "oak_leaves",
+]
+const COMMON: [str; 29] = [
+    "stone", "stone", "air", "oak_stairs", "stone_stairs", "oak_slab", "oak_leaves", "water", "torch", "tinted_glass", "glowstone", "lantern",
+    "glass", "red_stained_glass", "snow", "ice", "lava", "sea_pickle", "piston", "piston_head", "farmland", "oak_fence", "redstone_lamp",
+    "oak_shelf", "cave_air", "light", "soul_torch", "candle", "slime_block",
+]
+const BOTTOMS: [i32; 4] = [-64, 0, -32, 0]
+const HEIGHTS: [i32; 4] = [384, 128, 64, 256]
+
+struct Area {
+    states: minecraft.block.States
+    r: minecraft.random.RandomSource
+    light: minecraft.light.Light
+    chunks: Vec<minecraft.chunk.Chunk>
+    heights: Vec<i32>
+    min_y: i32
+    height: i32
+}
+
+fn states_of(s: minecraft.block.States, name: str) -> Vec<minecraft.block.State> {
+    let block: view minecraft.block.Block = s.blocks[s.block(s.intern(name))]
+    let out: Vec<minecraft.block.State> = []
+    for i in 0..s.kinds[block.kind].traits.len() { out.push(s.at(block.first + i)) }
+    out
+}
+
+fn dump_faces(mut b: std.bytes.Bytes, s: minecraft.block.States) {
+    let o = minecraft.occlusion.Occlusion.new(s)
+    let others: Vec<minecraft.block.State> = []
+    for name in SHAPED {
+        for state in states_of(s, name) { others.push(state) }
+    }
+    for block in s.blocks {
+        let touching: u64 = 0
+        let merged: u64 = 0
+        let different: u64 = 0
+        for i in 0..s.kinds[block.kind].traits.len() {
+            let state = s.at(block.first + i)
+            for other in others {
+                let closed: u64 = 0
+                let together: u64 = 0
+                for side in 0..6u64 {
+                    closed = closed * 2 + (if o.closes(o.class(state), o.class(other), side) { 1 } else { 0 })
+                    together = together * 2 + (if o.dampening_into(state, other, side, 1) == 16 { 1 } else { 0 })
+                }
+                let differs = state != other && o.differs(o.class(state), o.class(other))
+                touching = minecraft.parity.mix(touching, closed)
+                merged = minecraft.parity.mix(merged, together)
+                different = minecraft.parity.mix(different, if differs { 1 } else { 0 })
+            }
+        }
+        minecraft.parity.line(mut b, "light_faces", touching)
+        minecraft.parity.line(mut b, "light_merged_faces", merged)
+        minecraft.parity.line(mut b, "light_different", different)
+    }
+}
+
+fn Area.pick(mut a: Area) -> minecraft.block.State {
+    if a.r.next_int_bounded(4) == 0 { return a.states.at(a.r.next_int_bounded(a.states.len().to_i32()).to_u64()) }
+    let found = states_of(a.states, COMMON[a.r.next_int_bounded(COMMON.len().to_i32()).to_u64()])
+    found[a.r.next_int_bounded(found.len().to_i32()).to_u64()]
+}
+
+fn Area.empty_section(a: Area, chunk: u64, y: i32) -> bool {
+    let bottom = ((y - a.min_y) / 16 * 16).to_u64()
+    for i in 0..256u64 {
+        for up in bottom..bottom + 16 {
+            if !a.chunks[chunk].blocks[i * a.height.to_u64() + up].is_air() { return false }
+        }
+    }
+    true
+}
+
+fn Area.put(mut a: Area, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    if x < -16 || x > 31 || z < -16 || z > 31 || y < a.min_y || y >= a.min_y + a.height { return }
+    let n = ((x >> 4) + 1 + ((z >> 4) + 1) * 3).to_u64()
+    let i = a.chunks[n].index(x & 15, y, z & 15)
+    if state == minecraft.block.AIR && a.chunks[n].blocks[i].is_air() && a.empty_section(n, y) { return }
+    a.chunks[n].blocks[i] = state
+    a.light.set_block(x, y, z, state)
+}
+
+fn Area.shape(mut a: Area) {
+    let kind = a.r.next_int_bounded(5)
+    let x0 = a.r.next_int_bounded(56) - 24
+    let y0 = a.r.next_int_bounded(a.height) + a.min_y
+    let z0 = a.r.next_int_bounded(56) - 24
+    let dx = 1 + a.r.next_int_bounded(if kind == 0 { 48 } else if kind == 3 { 2 } else { 20 })
+    let dy = 1 + a.r.next_int_bounded(if kind == 0 { 4 } else if kind == 3 { 60 } else { 20 })
+    let dz = 1 + a.r.next_int_bounded(if kind == 0 || kind == 3 { 48 } else { 20 })
+    a.heights.push(y0)
+    let state = a.pick()
+    for y in y0..y0 + dy {
+        for z in z0..z0 + dz {
+            for x in x0..x0 + dx {
+                if kind == 1 {
+                    if a.r.next_int_bounded(3) == 0 {
+                        let any = a.pick()
+                        a.put(x, y, z, any)
+                    }
+                } else {
+                    a.put(x, y, z, if kind == 2 { minecraft.block.AIR } else { state })
+                }
+            }
+        }
+    }
+}
+
+fn Area.edge(mut a: Area) {
+    let y = a.r.next_int_bounded(a.height / 16) * 16 + a.min_y
+    if a.r.next_int_bounded(2) != 0 { y += 15 }
+    a.heights.push(y)
+    for z in -16..32i32 {
+        for x in -16..32i32 {
+            if a.r.next_int_bounded(3) != 0 { continue }
+            let state = a.pick()
+            a.put(x, y, z, state)
+        }
+    }
+}
+
+fn Area.new(seed: i64, min_y: i32, height: i32, sky: bool, edges: bool) -> Area {
+    let states = minecraft.block.States.new()
+    let light = minecraft.light.Light.new(states, min_y, height, sky)
+    let a = Area {
+        states: move states, r: minecraft.parity.source(false, seed), light: move light, chunks: [], heights: [], min_y: min_y, height: height
+    }
+    for z in -1..2i32 {
+        for x in -1..2i32 { a.chunks.push(minecraft.chunk.Chunk.new(x, z, min_y, height)) }
+    }
+    let count = 6 + a.r.next_int_bounded(16)
+    for _ in 0..count {
+        if edges { a.edge() } else { a.shape() }
+    }
+    a
+}
+
+fn Area.load(mut a: Area, x: i32, z: i32) { a.light.load(a.chunks[(x + 1 + (z + 1) * 3).to_u64()]) }
+
+fn Area.change(mut a: Area) {
+    let count = 1 + a.r.next_int_bounded(4)
+    for _ in 0..count {
+        let x = a.r.next_int_bounded(48) - 16
+        let near = a.heights[a.r.next_int_bounded(a.heights.len().to_i32()).to_u64()]
+        near += a.r.next_int_bounded(9) - 4
+        let y = if a.r.next_int_bounded(4) == 0 { a.r.next_int_bounded(a.height) + a.min_y } else { near }
+        let z = a.r.next_int_bounded(48) - 16
+        let state = if a.r.next_int_bounded(3) == 0 { minecraft.block.AIR } else { a.pick() }
+        a.put(x, y, z, state)
+    }
+    a.light.run()
+}
+
+@overflow(wrap)
+fn layers(l: minecraft.light.Light, sky: bool, x: i32, z: i32) -> u64 {
+    let h: u64 = 0
+    for s in 0..l.height {
+        let found = if sky { l.saved(l.sky, x, z, s) } else { l.saved(l.block, x, z, s) }
+        if found is .Some(tag) && tag is .ByteArray(bytes) {
+            for v in bytes { h = h * 31 + v.to_u64() }
+        } else {
+            h = h * 31 + 7
+        }
+    }
+    h
+}
+
+fn Area.print(mut a: Area, mut b: std.bytes.Bytes) {
+    for sky in [false, true] {
+        let h: u64 = 0
+        for z in -2..3i32 {
+            for x in -2..3i32 { h = minecraft.parity.mix(h, layers(a.light, sky, x, z)) }
+        }
+        minecraft.parity.line(mut b, if sky { "light_sky" } else { "light_block" }, h)
+    }
+    let h: u64 = 0
+    for i in 0..300u32 {
+        let x = a.r.next_int_bounded(100) - 45
+        let y = a.r.next_int_bounded(a.height + 100) + a.min_y - 50
+        let z = a.r.next_int_bounded(100) - 45
+        let value = a.light.block_light(x, y, z) * 256 + a.light.sky_light(x, y, z) * 16 + a.light.brightness(x, y, z, i % 16)
+        h = minecraft.parity.mix(h, value.to_u64())
+    }
+    minecraft.parity.line(mut b, "light_values", h)
+}
+
+fn tag_of(l: minecraft.light.Light, c: minecraft.chunk.Chunk, s: minecraft.block.States, cells: minecraft.save.BiomeCells) -> minecraft.nbt.Compound {
+    let out = minecraft.nbt.Compound.new()
+    if minecraft.save.chunk_tag(c, s, cells) is .Compound(t) { out = t.clone() }
+    l.save(c.x, c.z, mut out)
+    out
+}
+
+fn print_tag(mut b: std.bytes.Bytes, t: minecraft.nbt.Compound, prefix: str) {
+    for name in ["sections", "isLightOn"] {
+        for e in t.entries {
+            if e.name != name { continue }
+            minecraft.parity.line(mut b, if name == "sections" { "${prefix}_sections" } else { "${prefix}_on" }, minecraft.world_parity.tag_hash(e.value))
+        }
+    }
+}
+
+fn Area.saved(a: Area, mut b: std.bytes.Bytes, x: i32, z: i32) -> minecraft.nbt.Compound {
+    let c: view minecraft.chunk.Chunk = a.chunks[(x + 1 + (z + 1) * 3).to_u64()]
+    let t = tag_of(a.light, c, a.states, minecraft.world_parity.plains(c))
+    print_tag(mut b, t, "light")
+    t
+}
+
+fn dump_area(mut b: std.bytes.Bytes, seed: i64, min_y: i32, height: i32, sky: bool) {
+    let a = Area.new(seed, min_y, height, sky, false)
+    for i in 0..8i32 { a.load(i % 3 - 1, i / 3 - 1) }
+    for i in 0..8i32 { a.light.spread(i % 3 - 1, i / 3 - 1) }
+    a.light.run()
+    a.print(mut b)
+    a.load(1, 1)
+    a.light.spread(1, 1)
+    a.light.run()
+    a.print(mut b)
+    for i in 0..60u64 {
+        a.change()
+        if i % 5 == 4 { a.print(mut b) }
+    }
+    let t = a.saved(mut b, 0, 0)
+    a.light.unload(0, 0)
+    a.light.run()
+    a.print(mut b)
+    let correct = a.light.restore(0, 0, t)
+    a.light.run()
+    a.print(mut b)
+    a.load(0, 0)
+    a.light.run()
+    if correct { a.light.keep(0, 0) }
+    a.light.run()
+    a.print(mut b)
+    for _ in 0..20u64 { a.change() }
+    a.print(mut b)
+    a.light.unload(-1, 0)
+    a.load(-1, 0)
+    a.light.spread(-1, 0)
+    a.light.run()
+    a.print(mut b)
+    let _ = a.saved(mut b, -1, 0)
+    for i in 0..9i32 { a.light.unload(i % 3 - 1, i / 3 - 1) }
+    a.light.run()
+    a.print(mut b)
+    a.light.light(a.chunks)
+    a.print(mut b)
+}
+
+fn dump_edges(mut b: std.bytes.Bytes, seed: i64) {
+    let a = Area.new(seed, -64, 384, true, true)
+    for i in 0..9i32 { a.load(i % 3 - 1, i / 3 - 1) }
+    for i in 0..9i32 {
+        if i % 2 == 0 { a.light.spread(i % 3 - 1, i / 3 - 1) }
+    }
+    a.light.run()
+    a.print(mut b)
+    for _ in 0..40u64 { a.change() }
+    a.print(mut b)
+    for i in 0..9i32 {
+        if i % 2 == 1 { a.light.spread(i % 3 - 1, i / 3 - 1) }
+    }
+    a.light.run()
+    a.print(mut b)
+}
+
+pub fn dump(mut b: std.bytes.Bytes) {
+    dump_faces(mut b, minecraft.block.States.new())
+    for seed in 0..16u64 { dump_area(mut b, seed.to_i64(), BOTTOMS[seed % 4], HEIGHTS[seed % 4], seed % 7 != 6) }
+    for seed in 0..8i64 { dump_edges(mut b, seed) }
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let seed = minecraft.slice.option(args, 1, 0)?
+    let radius = minecraft.slice.option(args, 2, 0)?.to_i32()
+    let t = minecraft.terrain.Terrain.load(args[0], "minecraft:overworld", seed)?
+    let names: Vec<str> = []
+    for biome in t.biomes.list { names.push(biome.name.clone()) }
+    let columns: Vec<minecraft.terrain.Column> = []
+    for z in 1 - radius..radius {
+        for x in 1 - radius..radius { columns.push(t.generate(x, z)) }
+    }
+    let l = minecraft.light.Light.new(t.generator.states, -64, 384, true)
+    for c in columns { l.load(c.chunk) }
+    for z in 2 - radius..radius - 1 {
+        for x in 2 - radius..radius - 1 { l.spread(x, z) }
+    }
+    l.run()
+    let b = std.bytes.Bytes.new()
+    for c in columns {
+        let x = c.chunk.x
+        let z = c.chunk.z
+        if x < 3 - radius || x > radius - 3 || z < 3 - radius || z > radius - 3 { continue }
+        minecraft.parity.line(mut b, "server_block_light", layers(l, false, x, z))
+        minecraft.parity.line(mut b, "server_sky_light", layers(l, true, x, z))
+        let cells = minecraft.save.BiomeCells { names: names.clone(), cells: c.biomes.clone() }
+        print_tag(mut b, tag_of(l, c.chunk, t.generator.states, cells), "server")
+    }
+    std.sys.Stdio.write_out(b)?
+}
+
+test "light spreads, stops at a closed face and follows a changed block" {
+    let states = minecraft.block.States.new()
+    let c = minecraft.chunk.Chunk.new(0, 0, 0, 32)
+    for z in 0..16i32 {
+        for x in 0..16i32 { c.set(x, 10, z, minecraft.block.STONE) }
+    }
+    c.set(8, 4, 8, states.intern("glowstone"))
+    c.set(8, 5, 8, states.intern("oak_slab"))
+    let l = minecraft.light.Light.new(states, 0, 32, true)
+    l.light([c])
+    assert l.block_light(8, 4, 8) == 15 && l.block_light(9, 4, 8) == 14 && l.block_light(8, 5, 8) == 12
+    assert l.sky_light(8, 11, 8) == 15 && l.sky_light(8, 9, 8) == 0
+    l.set_block(8, 10, 8, minecraft.block.AIR)
+    l.set_block(8, 4, 8, minecraft.block.STONE)
+    l.run()
+    assert l.block_light(9, 4, 8) == 0 && l.sky_light(8, 6, 8) == 15 && l.sky_light(9, 9, 8) == 14
+}
