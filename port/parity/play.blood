@@ -5,8 +5,8 @@
 namespace minecraft.play_parity
 
 const QUIET: u32 = 818
-const GAPS: [str; 27] = [
-    "comparator", "piston", "sticky_piston", "piston_head", "moving_piston", "dispenser", "dropper", "crafter", "tripwire",
+const GAPS: [str; 23] = [
+    "comparator", "dispenser", "dropper", "crafter", "tripwire",
     "tripwire_hook", "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "creaking_heart", "command_block",
     "chain_command_block", "repeating_command_block", "structure_block", "test_block", "sniffer_egg",
     "potent_sulfur", "frogspawn", "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "void_air",
@@ -135,6 +135,7 @@ fn Stage.clear(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
             }
         }
     }
+    t.g.world.pistons.deals.clear()
     t.g.world.blocks = minecraft.ticks.Ticks.new()
     t.g.world.fluids = minecraft.ticks.Ticks.new()
     t.g.world.events.clear()

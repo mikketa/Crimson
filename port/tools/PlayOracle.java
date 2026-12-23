@@ -1,5 +1,5 @@
 // The game's side of parity/play.blood: a real server without network, and a real player who is never sent anything.
-// The arena hangs in the sky across four chunks, over a floor that hides the ground. Game time, block ticks and fluid ticks run as in ServerLevel.tick, everything else waits.
+// The arena hangs in the sky across four chunks, over a floor that hides the ground. Game time, block ticks, fluid ticks, block events and moving pistons run as in ServerLevel.tick, everything else waits.
 // The game's light engines run on the server's thread, without the queue that ThreadedLevelLightEngine puts in front of them.
 // An armor stand has the player's box, because the player isn't among the entities of the level and would never stand in the way.
 // Tripwire hooks are never placed: they look for tripwire beyond the chunks that are there. GAPS lists every block whose reactions the port leaves out. The other side fails if it meets one that isn't listed.
@@ -9,6 +9,7 @@ import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.LongPredicate;
 import io.netty.channel.ChannelFutureListener;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import net.minecraft.core.*;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -27,6 +28,8 @@ import net.minecraft.world.entity.item.*;
 import net.minecraft.world.item.*;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.block.entity.TickingBlockEntity;
+import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.lighting.*;
@@ -40,7 +43,7 @@ class PlayOracle {
     static final int QUIET = 2 | 16 | 32 | 256 | 512;
     static final BlockPos ARENA = new BlockPos(0, 200, 0);
     static final Set<String> GAPS = Set.of(
-        "comparator", "piston", "sticky_piston", "piston_head", "moving_piston", "dispenser", "dropper", "crafter", "tripwire", "tripwire_hook",
+        "comparator", "dispenser", "dropper", "crafter", "tripwire", "tripwire_hook",
         "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "creaking_heart", "command_block", "chain_command_block",
         "repeating_command_block", "structure_block", "test_block", "sniffer_egg", "potent_sulfur", "frogspawn",
         "carved_pumpkin", "jack_o_lantern", "wither_skeleton_skull", "wither_skeleton_wall_skull", "void_air");
@@ -172,6 +175,7 @@ class PlayOracle {
             if (!level.getBlockState(p).isAir()) level.setBlock(p.immutable(), Blocks.AIR.defaultBlockState(), QUIET);
         }
         BoundingBox all = new BoundingBox(-32, -64, -32, 31, 319, 31);
+        level.clearBlockEvents(all);
         level.getBlockTicks().clearArea(all);
         level.getFluidTicks().clearArea(all);
         for (Entity e : added()) e.discard();
@@ -268,11 +272,52 @@ class PlayOracle {
 
     static void turn() {
         beat();
+        deals();
+        Map<Entity, Vec3> places = new IdentityHashMap<>();
+        for (Entity e : added()) places.put(e, e.position());
+        movers();
+        places.forEach(Entity::setPos);
         light.runLightUpdates();
+    }
+
+    static void deals() {
+        try {
+            ObjectLinkedOpenHashSet<BlockEventData> events = (ObjectLinkedOpenHashSet<BlockEventData>) field(ServerLevel.class, "blockEvents").get(level);
+            Method run = ServerLevel.class.getDeclaredMethod("doBlockEvent", BlockEventData.class);
+            run.setAccessible(true);
+            while (!events.isEmpty()) run.invoke(level, events.removeFirst());
+            field(ServerLevel.class, "handlingTick").setBoolean(level, false);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static void movers() {
+        try {
+            List<TickingBlockEntity> all = (List<TickingBlockEntity>) field(Level.class, "blockEntityTickers").get(level);
+            List<TickingBlockEntity> later = (List<TickingBlockEntity>) field(Level.class, "pendingBlockEntityTickers").get(level);
+            Field busy = field(Level.class, "tickingBlockEntities");
+            busy.setBoolean(level, true);
+            all.addAll(later);
+            later.clear();
+            for (Iterator<TickingBlockEntity> i = all.iterator(); i.hasNext();) {
+                TickingBlockEntity ticker = i.next();
+                if (ticker.isRemoved()) i.remove();
+                else if (level.getBlockEntity(ticker.getPos()) instanceof PistonMovingBlockEntity mover) PistonMovingBlockEntity.tick(level, ticker.getPos(), level.getBlockState(ticker.getPos()), mover);
+            }
+            busy.setBoolean(level, false);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     static void beat() {
         time++;
+        try {
+            field(ServerLevel.class, "handlingTick").setBoolean(level, true);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
         ((ServerLevelData) level.getLevelData()).setGameTime(time);
         ((LevelTicks<Block>) level.getBlockTicks()).tick(time, 65536, tickBlock);
         ((LevelTicks<Fluid>) level.getFluidTicks()).tick(time, 65536, tickFluid);

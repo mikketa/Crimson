@@ -214,7 +214,9 @@ public class BodiesOracle extends AliveOracle {
         hour(clock + 1);
         beat();
         for (int x = -2; x <= 1; x++) for (int z = -2; z <= 1; z++) level.tickChunk(level.getChunk(x, z), 0);
+        deals();
         ticking.forEach(e -> { if (e != stand && !e.isRemoved()) level.tickNonPassenger(e); });
+        movers();
         light.runLightUpdates();
         for (Entity e : added()) if (Math.abs(e.getX()) > 24.0 || Math.abs(e.getZ()) > 24.0 || e.getY() < 186.0) e.discard();
     }

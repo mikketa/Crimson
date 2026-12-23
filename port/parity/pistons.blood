@@ -1,0 +1,246 @@
+// Pistons, in the same order as tools/PistonsOracle.java: which blocks they push, random machines where they push each other,
+// long rows that reach the limit,
+// and blocks that carry entities along, down to the shape of every block on its way. The player stays where the pistons leave them.
+namespace minecraft.play_parity
+
+const PARTS: str = """
+    piston sticky_piston sticky_piston piston redstone_block redstone_torch lever repeater observer observer redstone_wire slime_block
+    slime_block honey_block honey_block stone stone sand glass oak_slab oak_stairs oak_fence cobblestone_wall chest obsidian
+    white_glazed_terracotta torch oak_leaves rail powered_rail redstone_lamp tnt note_block water oak_trapdoor stone_button bell iron_bars
+    grindstone
+    """
+const LOAD: str = """
+    stone stone slime_block slime_block honey_block honey_block air air oak_slab oak_stairs oak_fence cobblestone_wall
+    white_glazed_terracotta glass sand oak_leaves obsidian torch chest piston iron_bars oak_trapdoor soul_sand ice observer water lantern
+    """
+
+const ROW: str = "stone stone stone slime_block slime_block honey_block white_glazed_terracotta oak_planks oak_planks"
+const EDGE: str = "torch oak_leaves lantern oak_button oak_pressure_plate skeleton_skull candle cobweb shulker_box jack_o_lantern oak_door repeater"
+
+fn Stage.any_of(mut t: Stage, names: str) -> minecraft.block.State {
+    let state = t.one_of(names)
+    t.any_state(t.g.world.level.terrain.generator.states.block(state))
+}
+
+fn Stage.inspect(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    let out: u64 = 0
+    for y in -radius..=radius {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                let p = center.offset(x, y, z)
+                if !t.g.world.is_moving(t.g.world.get(p)) { continue }
+                let shape = minecraft.shapes.Placed { shape: t.g.world.mover_shape(p), pos: minecraft.phys.Pos { x: p.x, y: p.y, z: p.z } }
+                out = mix(spot(minecraft.shapes_parity.mix_boxes(out, t.g.world.shapes, shape), p), (t.g.world.mover_sides(p) & 0x3FFFF).to_u64())
+            }
+        }
+    }
+    t.say("pistons_shapes", out)
+    t.watch(center, radius)
+}
+
+fn Stage.kinds(mut t: Stage) {
+    for block in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        let push: u64 = match t.g.world.pistons.pushes[block] {
+            .Free => 0,
+            .Forward => 1,
+            .Pops => 2,
+            .Fixed => 3,
+        }
+        let first = t.g.world.level.terrain.generator.states.at(t.g.world.level.terrain.generator.states.blocks[block].first)
+        let name = t.g.world.short_name(first)
+        t.say("pistons_kind", flagged(mix(text(name), push), t.g.world.pistons.holders.contains(first)))
+    }
+}
+
+fn Stage.engines(mut t: Stage) {
+    for n in 0..160i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        t.floor(center.below(3), 4, minecraft.block.STONE)
+        t.g.creative = t.roll(3) == 0
+        for _ in 0..40u64 {
+            let p = t.within(center)
+            let state = t.any_of(PARTS)
+            t.quietly(p, state)
+        }
+        t.g.world.settle()
+        for _ in 0..24u64 {
+            let p = t.within(center)
+            let state = t.any_of(PARTS)
+            let roll = t.roll(9)
+            t.seed()
+            if roll < 5 { let _ = t.g.world.set(p, state) } else if roll < 6 { let _ = t.g.world.destroy(p, true) } else if roll == 8 {
+                for y in -2..=2i32 { for z in -2..=2i32 { for x in -2..=2i32 {
+                    let at = center.offset(x, y, z)
+                    let struck = t.g.world.get(at)
+                    t.g.world.hit(struck, at)
+                } } }
+            } else {
+                t.hold_tool()
+                t.destroy(p)
+            }
+            for _ in 0..t.roll(5) {
+                t.pass()
+                if t.roll(3) == 0 { t.inspect(center, 5) }
+            }
+            t.inspect(center, 5)
+        }
+        t.lacks()
+    }
+}
+
+fn Stage.within(mut t: Stage, center: minecraft.pos.Pos) -> minecraft.pos.Pos {
+    let x = t.roll(5) - 2
+    let y = t.roll(5) - 2
+    center.offset(x, y, t.roll(5) - 2)
+}
+
+fn Stage.shoves(mut t: Stage) {
+    for n in 0..420i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        t.g.world.weather.rain = 0.0
+        let way = SIDES[t.roll(6).to_u64()]
+        let sticky = t.roll(3) != 0
+        for y in -1..=1i32 {
+            for z in -1..=1i32 {
+                for x in -1..=1i32 {
+                    let state = t.any_of(LOAD)
+                    if t.roll(3) != 0 { t.quietly(center.offset(x, y, z), state) }
+                }
+            }
+        }
+        let back = minecraft.survival.step(minecraft.survival.opposite(way))
+        let base = center.plus(back).plus(back)
+        t.quietly(base, t.g.world.with(t.block(if sticky { "sticky_piston" } else { "piston" }), "facing", minecraft.survival.side_name(way)))
+        t.floor(center.below(3), 4, minecraft.block.STONE)
+        t.g.world.settle()
+        let button = base.plus(back)
+        let at = t.point(center, 2)
+        let still = t.roll(4) == 0
+        let half = (0.6f32 / 2.0).to_f64()
+        let box = minecraft.phys.Aabb { x0: at.x - half, y0: at.y, z0: at.z - half, x1: at.x + half, y1: at.y + 1.8f32.to_f64(), z1: at.z + half }
+        t.g.world.bodies.near = .Some(minecraft.living.Someone { at: at, box: box, eyes: 1.62, on_ground: still })
+        for _ in 0..10u64 { t.hurl(center, 2) }
+        for i in 0..26u64 {
+            let on = t.g.world.get(button).is_air()
+            if t.roll(4) == 0 {
+                t.seed()
+                let _ = t.g.world.set(button, if on { t.block("redstone_block") } else { minecraft.block.AIR })
+            }
+            if i % 7 == 0 { t.hurl(center, 2) }
+            t.g.world.events.clear()
+            t.pass()
+            let flung: u64 = 0
+            for event in t.g.world.events {
+                if event is .Shoved { by: _, flung: way } && way is .Some(side) {
+                    let d = minecraft.survival.step(side)
+                    flung = mix(flung, signed(d.x + d.y * 3 + d.z * 9))
+                }
+            }
+            if t.g.world.bodies.near is .Some(near) { t.say("pistons_player", mix(vector(0, near.at), flung)) }
+            t.inspect(center, 4)
+        }
+        t.g.world.bodies.near = .None
+        t.lacks()
+    }
+}
+
+fn Stage.rows(mut t: Stage) {
+    for n in 0..70i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        let way = SIDES[t.roll(6).to_u64()]
+        let step = minecraft.survival.step(way)
+        let base = center.offset(-6 * step.x, -6 * step.y, -6 * step.z)
+        let sticky = t.roll(3) != 0
+        t.quietly(base, t.g.world.with(t.block(if sticky { "sticky_piston" } else { "piston" }), "facing", minecraft.survival.side_name(way)))
+        let long = 2 + t.roll(12)
+        for i in 1..=long {
+            let at = base.offset(i * step.x, i * step.y, i * step.z)
+            let state = t.any_of(ROW)
+            t.quietly(at, state)
+            for side in SIDES {
+                if t.roll(2) != 0 || side == way || side == minecraft.survival.opposite(way) { continue }
+                let beside = t.any_of(if t.roll(3) == 0 { ROW } else { EDGE })
+                t.quietly(at.plus(minecraft.survival.step(side)), beside)
+            }
+        }
+        let end = t.any_of(EDGE)
+        t.quietly(base.offset((long + 1) * step.x, (long + 1) * step.y, (long + 1) * step.z), end)
+        t.g.world.settle()
+        let button = base.plus(minecraft.survival.step(minecraft.survival.opposite(way)))
+        for on in [true, false, true] {
+            t.seed()
+            let _ = t.g.world.set(button, if on { t.block("redstone_block") } else { minecraft.block.AIR })
+            for i in 0..4u64 {
+                t.pass()
+                if i % 2 == 0 { t.inspect(center, 7) }
+            }
+        }
+        t.lacks()
+    }
+}
+
+fn Stage.flocks(mut t: Stage) {
+    for n in 0..60i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        let way = SIDES[t.roll(6).to_u64()]
+        for y in -1..=1i32 {
+            for z in -1..=1i32 {
+                for x in -1..=1i32 {
+                    let state = t.any_of(LOAD)
+                    if t.roll(3) != 0 { t.quietly(center.offset(x, y, z), state) }
+                }
+            }
+        }
+        let back = minecraft.survival.step(minecraft.survival.opposite(way))
+        let base = center.plus(back).plus(back)
+        t.quietly(base, t.g.world.with(t.block("sticky_piston"), "facing", minecraft.survival.side_name(way)))
+        t.floor(center.below(2), 4, minecraft.block.STONE)
+        t.g.world.settle()
+        let button = base.plus(back)
+        for _ in 0..7u64 {
+            t.raise(center, 9)
+            let at = t.point(center, 2)
+            let last = t.g.world.bodies.all.len() - 1
+            let e = t.g.world.bodies.all[last].clone()
+            e.at = at
+            t.g.world.keep(e)
+        }
+        for i in 0..40u64 {
+            if i % 5 == 0 {
+                let on = t.g.world.get(button).is_air()
+                t.seed()
+                let _ = t.g.world.set(button, if on { t.block("redstone_block") } else { minecraft.block.AIR })
+            }
+            t.pass()
+            t.creatures()
+            if i % 5 == 1 { t.inspect(center, 4) }
+        }
+        t.lacks()
+    }
+}
+
+pub fn dump_pistons(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.g.world.bodies.awake = true
+    t.g.world.random_speed = 0
+    for x in -2..=1i32 { for z in -2..=1i32 { t.g.world.ticking.push((x, z)) } }
+    t.kinds()
+    t.engines()
+    t.rows()
+    t.shoves()
+    t.flocks()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}

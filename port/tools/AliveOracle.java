@@ -85,8 +85,10 @@ public class AliveOracle extends PlayOracle {
     static void pass() throws Exception {
         seed();
         hour(clock + 1);
-        turn();
+        beat();
         for (int x = -1; x <= 0; x++) for (int z = -1; z <= 0; z++) level.tickChunk(level.getChunk(x, z), speed);
+        deals();
+        movers();
         light.runLightUpdates();
     }
 

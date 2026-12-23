@@ -254,6 +254,7 @@ pub fn run(args: Vec<str>)
     if wanted(parts, "menus") { minecraft.menus_parity.dump(mut b, root)? }
     if wanted(parts, "alive") { minecraft.play_parity.dump_alive(mut b, root)? }
     if wanted(parts, "tools") { minecraft.play_parity.dump_tools(mut b, root)? }
+    if wanted(parts, "pistons") { minecraft.play_parity.dump_pistons(mut b, root)? }
     if wanted(parts, "bodies") { minecraft.play_parity.dump_bodies(mut b, root)? }
     if wanted(parts, "creatures") { minecraft.play_parity.dump_creatures(mut b, root)? }
     std.sys.Stdio.write_out(b)?
