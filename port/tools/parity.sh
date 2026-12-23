@@ -3,6 +3,8 @@
 #   MC_JAR   Minecraft 26.3 client jar
 #   MC_LIBS  its libraries folder
 #   MC_JAVA  a Java 25+ JDK
+# Whole worlds are written SEED:RADIUS@X,Z[:DIMENSION]. Small ones hold a case that others miss: 4 mobs above and below y 0 in one chunk, 12 a border section
+# without light in the End, 13 a tie between two biomes of the Nether. tools/sweep.sh compares many more.
 # After the builds, four independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -44,19 +46,28 @@ compare() {
     fi
 }
 
-values() { compare values numbers ground structures; }
-
 whole() {
-    "$out/crimson" world "$out/data" "$1" "$out/saves/whole$1" 4 > /dev/null
-    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WholeOracle "saves/whole$1" 4 > "whole$1.log" 2>&1) \
-        || { grep -v WARNING "$out/whole$1.log" | tail -30; exit 1; }
-    grep -oE 'whole: .*' "$out/whole$1.log"
+    local lane="$1" worlds=() world whole_seed square only
+    shift
+    for world in "$@"; do
+        IFS=: read -r whole_seed square only <<< "$world"
+        "$out/crimson" world "$out/data" "$whole_seed" "$out/saves/whole$whole_seed" "${square%@*}" --at "${square#*@}" ${only:+--dimension "$only"} > /dev/null
+        worlds+=("saves/whole$whole_seed" "$square")
+    done
+    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WholeOracle "${worlds[@]}" > "whole_$lane.log" 2>&1) \
+        || { grep -v WARNING "$out/whole_$lane.log" | tail -30; exit 1; }
+    grep -oE 'whole: .*' "$out/whole_$lane.log"
+}
+
+values() {
+    compare values numbers ground structures
+    whole values 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether
 }
 
 decorated() {
     compare decorated features more_features spawn
     MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"
-    whole 25
+    whole decorated 25:4@0,0
 }
 
 world() {
@@ -72,7 +83,7 @@ world() {
         { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
         exit 1
     fi
-    whole 23
+    whole world 23:4@0,0
 }
 
 far() {
