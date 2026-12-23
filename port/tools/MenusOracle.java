@@ -641,6 +641,7 @@ class MenusOracle {
 
     static void run(WorldOracle.Server server) {
         try {
+            ChestsOracle.open(server.overworld());
             PlayOracle.open(server);
             level = PlayOracle.level;
             CommonListenerCookie cookie = CommonListenerCookie.createInitial(new GameProfile(new UUID(3, 4), "player"), false);
@@ -667,6 +668,7 @@ class MenusOracle {
             menus();
             ovens();
             hoppers();
+            ChestsOracle.run();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

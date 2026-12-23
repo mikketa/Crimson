@@ -34,13 +34,13 @@ fn mix(hash: u64, value: i64) -> u64 { minecraft.parity.mix(hash, value.to_u64()
 
 fn mix_name(hash: u64, name: str) -> u64 { mix(hash, minecraft.random.java_hash(name).to_i64()) }
 
-fn words(text: str) -> Vec<str> {
+pub fn words(text: str) -> Vec<str> {
     let found: Vec<str> = []
     for word in text.replace("\n", " ").split(" ") { if !word.is_empty() { found.push(word.clone()) } }
     found
 }
 
-fn hash_tag(t: minecraft.nbt.Tag) -> u64 {
+pub fn hash_tag(t: minecraft.nbt.Tag) -> u64 {
     let h = t.id().to_u64()
     match t {
         .End => h,
@@ -78,7 +78,7 @@ fn hash_compound(c: minecraft.nbt.Compound) -> u64 {
     sum
 }
 
-fn hash_stack(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+pub fn hash_stack(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
     if s.is_empty() { return 0 }
     mix(hash_tag(minecraft.nbt.Tag.Compound(s.write(k))), s.chosen.to_i64())
 }
@@ -749,4 +749,5 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
     dump_menus(mut b, mut p)
     dump_ovens(mut b, mut p)
     dump_hoppers(mut b, mut p)
+    minecraft.chests_parity.dump(mut b, p.rules.kinds, p.ranks)?
 }

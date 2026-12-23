@@ -93,7 +93,8 @@ gui() { MC_JAVA="$MC_JAVA" ./tools/gui.sh "$out" "$cp" "$MC_JAR"; }
 play() { compare play play; }
 
 menus() {
-    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment)
+    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment \
+        data/minecraft/tags/instrument data/minecraft/loot_table/chests data/minecraft/loot_table/barrels data/minecraft/loot_table/dispensers data/minecraft/loot_table/pots)
     compare menus menus
 }
 alive() { compare alive alive; }
