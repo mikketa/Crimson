@@ -3,7 +3,7 @@
 #   MC_JAR   Minecraft 26.3 client jar
 #   MC_LIBS  its libraries folder
 #   MC_JAVA  a Java 25+ JDK
-# After the builds, three independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
+# After the builds, four independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ref="$HOME/.local/share/tacz-reference/bench"
@@ -24,23 +24,29 @@ build=$!
 wait "$build"
 mkdir -p "$out/saves" "$out/sizes"
 
-values() {
-    "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity/functions.txt > "$out/java.txt" 2> "$out/java.log" &
+compare() {
+    local lane="$1"
+    shift
+    "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity "$@" > "$out/$lane.java" 2> "$out/$lane.log" &
     local java=$!
-    "$out/crimson" parity "$out/data" parity/functions.txt > "$out/blood.txt"
-    wait "$java" || { tail -30 "$out/java.log"; exit 1; }
+    "$out/crimson" parity "$out/data" parity "$@" > "$out/$lane.blood"
+    wait "$java" || { tail -30 "$out/$lane.log"; exit 1; }
     local total
-    total=$(wc -l < "$out/java.txt")
+    total=$(wc -l < "$out/$lane.java")
     [ "$total" -gt 0 ] || { echo "the Java reference is empty"; exit 1; }
-    if cmp -s "$out/java.txt" "$out/blood.txt"; then
-        echo "parity: $total values, all bit-identical"
+    if cmp -s "$out/$lane.java" "$out/$lane.blood"; then
+        echo "parity of $*: $total values, all bit-identical"
     else
-        echo "differences by category (Java: $total lines, Blood: $(wc -l < "$out/blood.txt")):"
-        { diff "$out/java.txt" "$out/blood.txt" || true; } | awk '/^[<>]/{n[$1" "$2]++} END{for(k in n) print n[k], k}' | sort -nr | head -30
-        { diff "$out/java.txt" "$out/blood.txt" || true; } | head -12
+        echo "differences by category (Java: $total lines, Blood: $(wc -l < "$out/$lane.blood")):"
+        { diff "$out/$lane.java" "$out/$lane.blood" || true; } | awk '/^[<>]/{n[$1" "$2]++} END{for(k in n) print n[k], k}' | sort -nr | head -30
+        { diff "$out/$lane.java" "$out/$lane.blood" || true; } | head -12
         exit 1
     fi
 }
+
+values() { compare values numbers ground structures; }
+
+decorated() { compare decorated features more_features; }
 
 world() {
     "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
@@ -77,7 +83,7 @@ scenes() {
     MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"
 }
 
-lanes=(values world scenes)
+lanes=(values decorated world scenes)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &

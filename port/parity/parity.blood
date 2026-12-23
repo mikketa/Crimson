@@ -1,4 +1,5 @@
 // Prints the bits of many results, in the same order as tools/Oracle.java, for tools/parity.sh to compare.
+// Arguments after the folder keep only the parts they name: numbers, ground, features, more_features or structures.
 namespace minecraft.parity
 
 const SEEDS: [i64; 8] = [0, 1, -1, 42, -4172144997902289642, 8675309, std.i64.MIN, std.i64.MAX]
@@ -187,11 +188,10 @@ fn dump_columns(mut b: std.bytes.Bytes, root: str, seed: i64)
     }
 }
 
-pub fn run(args: Vec<str>)
-    needs { std.sys.Stdio, std.sys.Fs }
+fn dump_numbers(mut b: std.bytes.Bytes, root: str, functions: str)
+    needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let b = std.bytes.Bytes.new()
     for seed in SEEDS {
         for legacy in [true, false] {
             dump_random(mut b, legacy, seed)
@@ -206,29 +206,45 @@ pub fn run(args: Vec<str>)
             dump_normal(mut b, silent, legacy, seed)
         }
     }
-    let functions = std.sys.Fs.read_text(args[1])?
-    for seed in DENSITY_SEEDS { dump_density(mut b, args[0], functions, seed)? }
+    for seed in DENSITY_SEEDS { dump_density(mut b, root, functions, seed)? }
     for settings in ["minecraft:overworld", "minecraft:large_biomes", "minecraft:amplified"] {
-        for seed in DENSITY_SEEDS { dump_terrain(mut b, args[0], settings, seed)? }
+        for seed in DENSITY_SEEDS { dump_terrain(mut b, root, settings, seed)? }
     }
-    for seed in DENSITY_SEEDS { dump_columns(mut b, args[0], seed)? }
-    minecraft.parity_dimensions.dump(mut b, args[0], functions)?
-    minecraft.carver_parity.dump(mut b, args[0])?
-    minecraft.biomes_parity.dump(mut b, args[0])?
-    minecraft.world_parity.dump(mut b, args[0])?
-    for seed in DENSITY_SEEDS { minecraft.surface_parity.dump(mut b, args[0], seed)? }
-    minecraft.blocks_parity.dump(mut b, args[0])?
-    minecraft.nether_end_parity.dump(mut b, args[0])?
-    minecraft.light_parity.dump(mut b)
-    minecraft.features_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "features.txt"))?)?
-    minecraft.structures_parity.dump(mut b, args[0])?
-    minecraft.shapes_parity.dump(mut b)
-    minecraft.player_parity.dump(mut b, args[0])?
-    minecraft.survival_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "providers.txt"))?)?
-    minecraft.neighbors_parity.dump(mut b, args[0])?
-    minecraft.trees_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "trees.txt"))?)?
-    minecraft.structure_blocks_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "structure_blocks.txt"))?)?
-    minecraft.libm_parity.dump(mut b)
-    minecraft.more_features_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "more_features.txt"))?)?
+    for seed in DENSITY_SEEDS { dump_columns(mut b, root, seed)? }
+    minecraft.parity_dimensions.dump(mut b, root, functions)?
+}
+
+fn wanted(parts: Vec<str>, name: str) -> bool { parts.is_empty() || parts.contains(name) }
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let b = std.bytes.Bytes.new()
+    let root = args[0].clone()
+    let folder = args[1].clone()
+    let parts = args.slice(2, args.len())
+    if wanted(parts, "numbers") { dump_numbers(mut b, root, std.sys.Fs.read_text("$folder/functions.txt")?)? }
+    if wanted(parts, "ground") {
+        minecraft.carver_parity.dump(mut b, root)?
+        minecraft.biomes_parity.dump(mut b, root)?
+        minecraft.world_parity.dump(mut b, root)?
+        for seed in DENSITY_SEEDS { minecraft.surface_parity.dump(mut b, root, seed)? }
+        minecraft.blocks_parity.dump(mut b, root)?
+        minecraft.nether_end_parity.dump(mut b, root)?
+        minecraft.light_parity.dump(mut b)
+        minecraft.shapes_parity.dump(mut b)
+        minecraft.player_parity.dump(mut b, root)?
+        minecraft.libm_parity.dump(mut b)
+    }
+    if wanted(parts, "features") { minecraft.features_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/features.txt")?)? }
+    if wanted(parts, "more_features") { minecraft.more_features_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/more_features.txt")?)? }
+    if wanted(parts, "structures") {
+        minecraft.structures_parity.dump(mut b, root)?
+        minecraft.survival_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/providers.txt")?)?
+        minecraft.neighbors_parity.dump(mut b, root)?
+        minecraft.trees_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/trees.txt")?)?
+        minecraft.structure_blocks_parity.dump(mut b, root, std.sys.Fs.read_text("$folder/structure_blocks.txt")?)?
+    }
     std.sys.Stdio.write_out(b)?
 }

@@ -256,7 +256,7 @@ public class Oracle {
         bind.invoke(block.builtInRegistryHolder(), tags);
     }
 
-    public static void main(String[] args) throws Exception {
+    static void numbers(HolderLookup.Provider lookup, java.util.List<String> functions) throws Exception {
         for (long seed : SEEDS) {
             for (boolean legacy : new boolean[]{true, false}) {
                 random(legacy, seed);
@@ -267,35 +267,51 @@ public class Oracle {
                 normal(NormalNoise.createParity(-3, 0.0), legacy, seed);
             }
         }
+        for (long seed : DENSITY_SEEDS) density(lookup, functions, seed);
+        bindTags();
+        for (String name : new String[]{"minecraft:overworld", "minecraft:large_biomes", "minecraft:amplified"}) {
+            for (long seed : DENSITY_SEEDS) terrain(lookup, name, seed);
+        }
+        for (long seed : DENSITY_SEEDS) columns(lookup, seed);
+        DimensionsOracle.run(lookup, functions);
+    }
+
+    static void bindTags() throws Exception {
+        bindTag(Blocks.STONE, java.util.List.of(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP));
+        bindTag(Blocks.WATER, java.util.List.of());
+        bindTag(Blocks.LAVA, java.util.List.of());
+    }
+
+    public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         java.io.PrintStream out = System.out;
         System.setOut(System.err);
         Bootstrap.bootStrap();
         HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
-        for (long seed : DENSITY_SEEDS) density(lookup, Files.readAllLines(Path.of(args[0])), seed);
-        bindTag(Blocks.STONE, java.util.List.of(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP));
-        bindTag(Blocks.WATER, java.util.List.of());
-        bindTag(Blocks.LAVA, java.util.List.of());
-        for (String name : new String[]{"minecraft:overworld", "minecraft:large_biomes", "minecraft:amplified"}) {
-            for (long seed : DENSITY_SEEDS) terrain(lookup, name, seed);
+        Path folder = Path.of(args[0]);
+        java.util.List<String> named = java.util.List.of(args).subList(1, args.length);
+        java.util.Set<String> parts = java.util.Set.copyOf(named.isEmpty() ? java.util.List.of("numbers", "ground", "features", "more_features", "structures") : named);
+        if (parts.contains("numbers")) numbers(lookup, Files.readAllLines(folder.resolve("functions.txt")));
+        if (parts.contains("ground")) {
+            bindTags();
+            CarverOracle.dump(lookup);
+            BiomesOracle.dump(lookup);
+            WorldOracle.dump(lookup);
+            for (long seed : DENSITY_SEEDS) SurfaceOracle.dump(lookup, seed);
+            BlocksOracle.dump(lookup);
+            NetherEndOracle.dump(lookup);
+            LightOracle.dump(lookup);
+            ShapesOracle.dump(lookup);
+            PlayerOracle.dump(lookup);
+            LibmOracle.dump();
         }
-        for (long seed : DENSITY_SEEDS) columns(lookup, seed);
-        DimensionsOracle.run(lookup, Files.readAllLines(Path.of(args[0])));
-        CarverOracle.dump(lookup);
-        BiomesOracle.dump(lookup);
-        WorldOracle.dump(lookup);
-        for (long seed : DENSITY_SEEDS) SurfaceOracle.dump(lookup, seed);
-        BlocksOracle.dump(lookup);
-        NetherEndOracle.dump(lookup);
-        LightOracle.dump(lookup);
-        FeaturesOracle.dump(Path.of(args[0]).resolveSibling("features.txt"));
-        StructuresOracle.dump();
-        ShapesOracle.dump(lookup);
-        PlayerOracle.dump(lookup);
-        SurvivalOracle.dump(Path.of(args[0]).resolveSibling("providers.txt"));
-        StructureBlocksOracle.dump(Path.of(args[0]).resolveSibling("structure_blocks.txt"));
-        LibmOracle.dump();
-        MoreFeaturesOracle.dump(Path.of(args[0]).resolveSibling("more_features.txt"));
+        if (parts.contains("features")) FeaturesOracle.dump(folder.resolve("features.txt"));
+        if (parts.contains("more_features")) MoreFeaturesOracle.dump(folder.resolve("more_features.txt"));
+        if (parts.contains("structures")) {
+            StructuresOracle.dump();
+            SurvivalOracle.dump(folder.resolve("providers.txt"));
+            StructureBlocksOracle.dump(folder.resolve("structure_blocks.txt"));
+        }
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }
