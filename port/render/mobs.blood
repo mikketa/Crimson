@@ -23,7 +23,7 @@ const TEXTURES: str = """
     {villager,zombie_villager}/profession_level/{stone,iron,gold,emerald,diamond}
     cat/cat_{all_black,black,british_shorthair,calico,jellie,persian,ragdoll,red,siamese,tabby,white}{,_baby} nautilus/zombie_nautilus{,_coral}
     guardian/guardian_elder shulker/shulker{,_white,_orange,_magenta,_light_blue,_yellow,_lime,_pink,_gray,_light_gray,_cyan,_purple,_blue,_brown,_green,_red,_black}
-    witch/witch illager/{evoker,vindicator} zombie/drowned{,_baby,_outer_layer,_outer_layer_baby} minecart/minecart end_crystal/end_crystal
+    witch/witch illager/{evoker,vindicator} zombie/drowned{,_baby,_outer_layer,_outer_layer_baby} minecart/minecart chest/normal end_crystal/end_crystal
     cushion/{white,orange,magenta,light_blue,yellow,lime,pink,gray,light_gray,cyan,purple,blue,brown,green,red,black}_cushion
     """
 const COLORS: [str; 16] = [
@@ -50,7 +50,12 @@ pub enum Pass { Cutout, Culled, Shifted, Translucent, Armor }
 @derive(Copy)
 pub struct Draw { texture: u64, pass: Pass, order: i32, first: u64, spot: [f32; 3] }
 
-pub struct Look { draws: Vec<Draw>, vertices: Vec<u32> }
+@derive(Copy, Eq)
+pub enum Thing { Item, Block, Chest }
+
+pub struct Held { thing: Thing, name: str, context: u64, at: minecraft.poses.Pose, light: u32 }
+
+pub struct Look { draws: Vec<Draw>, vertices: Vec<u32>, held: Vec<Held> }
 
 @derive(Copy, Eq)
 enum Hat { None, Partial, Full }
@@ -69,7 +74,9 @@ pub struct Size { width: f32, height: f32, eye: f32, shadow: f32 }
 struct Sizes { name: str, grown: Size, young: Size = NOTHING }
 
 const NOTHING: Size = Size { width: 0.0, height: 0.0, eye: 0.0, shadow: 0.0 }
-const SIZES: [Sizes; 39] = [
+const SIZES: [Sizes; 41] = [
+    Sizes { name: "item_frame", grown: Size { width: 0.5, height: 0.5, eye: 0.0, shadow: 0.0 } }
+    Sizes { name: "chest_minecart", grown: Size { width: 0.98, height: 0.7, eye: 0.595, shadow: 0.7 } }
     Sizes { name: "armadillo", grown: Size { width: 0.7, height: 0.65, eye: 0.26, shadow: 0.4 }, young: Size { width: 0.42000002, height: 0.39000001, eye: 0.21875, shadow: 0.24000001 } }
     Sizes { name: "camel", grown: Size { width: 1.7, height: 2.375, eye: 2.275, shadow: 0.7 }, young: Size { width: 0.95, height: 1.4, eye: 1.38, shadow: 0.42000002 } }
     Sizes { name: "chicken", grown: Size { width: 0.4, height: 0.7, eye: 0.644, shadow: 0.3 }, young: Size { width: 0.3, height: 0.4, eye: 0.28125, shadow: 0.15 } }
@@ -111,7 +118,7 @@ const SIZES: [Sizes; 39] = [
     Sizes { name: "villager", grown: Size { width: 0.6, height: 1.95, eye: 1.62, shadow: 0.5 }, young: Size { width: 0.49, height: 0.98, eye: 0.63, shadow: 0.125 } },
 ]
 
-pub fn Look.new() -> Look { Look { draws: [], vertices: [] } }
+pub fn Look.new() -> Look { Look { draws: [], vertices: [], held: [] } }
 
 fn place_of(text: str, wanted: u8) -> u64 {
     for i in 0..text.len() { if text.byte(i) == wanted { return i } }
@@ -589,18 +596,97 @@ fn face_turn(side: i32) -> minecraft.matrix4.Quaternion {
     }
 }
 
+fn hold(mut out: Look, m: minecraft.parts.Model, b: Body, own: minecraft.poses.Pose) {
+    if among(b.name, "zombie_villager drowned piglin piglin_brute zombified_piglin") {
+        for side in 0..2u64 {
+            let name = b.items[if b.lefty { 1 - side } else { side }].clone()
+            if name == "" { continue }
+            let arms: [str; 1] = [if side == 1 { "left_arm" } else { "right_arm" }]
+            let at = m.enter(own, arms).degrees(0, -90.0).degrees(1, 180.0)
+            let away: [f32; 3] = if b.baby { [0.0, 1.0, -4.5] } else { [1.0, 2.0, -10.0] }
+            at = at.moved((if side == 1 { -1.0 } else { 1.0 }) * away[0] / 16.0, away[1] / 16.0, away[2] / 16.0)
+            out.held.push(Held { thing: .Item, name: name, context: 2 - side, at: at, light: b.light })
+        }
+    }
+    if b.name == "fox" && b.items[0] != "" {
+        let head = m.at("head")
+        let at = own.moved(head[0] / 16.0, head[1] / 16.0, head[2] / 16.0)
+        if b.baby { at = at.scaled(0.75, 0.75, 0.75) }
+        at = at.spun(2, 0.0).degrees(1, 0.0).degrees(0, b.pitch).moved(0.06, if b.baby { 0.26 } else { 0.27 }, -0.5).degrees(0, 90.0)
+        out.held.push(Held { thing: .Item, name: b.items[0].clone(), context: 7, at: at, light: b.light })
+    }
+}
+
+fn mushrooms(mut out: Look, m: minecraft.parts.Model, kind: str, own: minecraft.poses.Pose, light: u32) {
+    let lit = if kind == "brown" && light & 240 == 0 { light | 16 } else { light }
+    let back = own.moved(0.2, -0.35, 0.5)
+    let front = m.enter(own, ["head"]).moved(0.0, -0.7, -0.2).degrees(1, -78.0)
+    for at in [back.degrees(1, -48.0), back.degrees(1, 42.0).moved(0.1, 0.0, -0.6).degrees(1, -48.0), front] {
+        out.held.push(Held { thing: .Block, name: "${kind}_mushroom", context: 0, at: at.scaled(-1.0, -1.0, 1.0).moved(-0.5, -0.5, -0.5), light: lit })
+    }
+}
+
 fn Wardrobe.living(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
     let own = at.degrees(1, if b.name == "shulker" { 0.0 } else { 180.0 - b.yaw })
     if b.name == "shulker" { own = own.around(face_turn(number(c, "AttachFace")), 0.0, 0.5, 0.0) }
     own = own.scaled(-1.0, -1.0, 1.0).moved(0.0, -1.501, 0.0)
+    let first = true
     for wear in w.wears(b, c) {
         let m = w.model(wear.model)
         stand(mut m, b, c)
         w.draw(mut out, m, own, wear, b.light)
+        if first { hold(mut out, m, b, own) }
+        if first && b.name == "mooshroom" && !b.baby { mushrooms(mut out, m, word(c, "Type", "red"), own, b.light) }
+        first = false
     }
 }
 
 fn quarter_yaw(yaw: f32) -> f32 { (minecraft.mth.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_f32() * 90.0 }
+
+fn steps(face: i32) -> [i32; 3] {
+    let v: i32 = if face % 2 == 0 { -1 } else { 1 }
+    match face / 2 {
+        0 => [0, v, 0],
+        1 => [0, 0, v],
+        _ => [v, 0, 0],
+    }
+}
+
+fn frame(mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
+    let face = number(c, "Facing")
+    let s = steps(face)
+    let own = at.moved((s[0].to_f64() * 0.46875).to_f32(), (s[1].to_f64() * 0.46875).to_f32(), (s[2].to_f64() * 0.46875).to_f32())
+    let facing: f32 = [0.0f32, 0.0, 180.0, 0.0, 90.0, 270.0][face.to_u64() % 6]
+    own = if s[1] == 0 { own.degrees(0, 0.0).degrees(1, 180.0 - facing) } else { own.degrees(0, (-90 * s[1]).to_f32()).degrees(1, 180.0) }
+    out.held.push(Held { thing: .Block, name: "item_frame", context: 0, at: own.moved(-0.5, -0.5, -0.5), light: b.light })
+    let .Some(t) = minecraft.structure_template.child(c, "Item") else { return }
+    let .Compound(stack) = t else { return }
+    let turned = own.moved(0.0, 0.0, 0.4375).degrees(2, number(c, "ItemRotation").to_f32() * 360.0 / 8.0).scaled(0.5, 0.5, 0.5)
+    out.held.push(Held { thing: .Item, name: word(stack, "id", ""), context: 8, at: turned, light: b.light })
+}
+
+fn Wardrobe.cart(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
+    let own = at.moved(((7.0f32 + 0.5) / 8.0 - 0.5) * 0.004, ((5.0f32 + 0.5) / 8.0 - 0.5) * 0.004, ((7.0f32 + 0.5) / 8.0 - 0.5) * 0.004)
+    let rail = word(c, "rail", "")
+    let yaw = b.yaw
+    if rail != "" {
+        let p = position(c)
+        let x = p[0].floor() + 0.5
+        let y = p[1].floor() + 0.0625
+        let z = p[2].floor() + 0.5
+        let along = rail == "north_south"
+        own = own.moved(if along { x - p[0] } else { 0.0 }.to_f32(), (y - p[1]).to_f32(), if along { 0.0 } else { z - p[2] }.to_f32())
+        yaw = if along { -90.0 } else { 180.0 }
+    }
+    own = own.moved(0.0, 0.375, 0.0).degrees(1, 180.0 - yaw).degrees(2, -(if rail == "" { b.pitch } else { 0.0 }))
+    out.held.push(Held { thing: .Chest, name: "chest", context: 0, at: own.scaled(0.75, 0.75, 0.75).moved(-0.5, 0.0, 0.5).degrees(1, 90.0), light: b.light })
+    w.draw(mut out, w.model("minecart"), own.scaled(-1.0, -1.0, 1.0), Wear { model: "", texture: "minecart/minecart" }, b.light)
+}
+
+pub fn Wardrobe.chest(w: Wardrobe, mut out: Look, h: Held) {
+    let turned = h.at.around(minecraft.matrix4.turn(minecraft.poses.radians(-180.0), 0.0), 0.5, 0.0, 0.5)
+    w.draw(mut out, w.model("chest"), turned, Wear { model: "", texture: "chest/normal" }, h.light)
+}
 
 fn Wardrobe.thing(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound, at: minecraft.poses.Pose) {
     match b.name {
@@ -608,6 +694,8 @@ fn Wardrobe.thing(w: Wardrobe, mut out: Look, b: Body, c: minecraft.nbt.Compound
             let own = at.degrees(1, 180.0 - quarter_yaw(b.yaw)).degrees(0, 180.0).moved(0.0, -0.25, 0.0)
             w.draw(mut out, w.model("cushion"), own, Wear { model: "", texture: "cushion/${word(c, "color", "red")}_cushion" }, b.light)
         },
+        "item_frame" => frame(mut out, b, c, at),
+        "chest_minecart" => w.cart(mut out, b, c, at),
         "end_crystal" => {
             let m = w.model("end_crystal")
             m.show("base", minecraft.structure_template.child(c, "ShowBottom") is .None || number(c, "ShowBottom") != 0)

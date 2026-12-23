@@ -21,15 +21,28 @@ pub fn Crowd.new(x: i32, z: i32) -> Crowd { Crowd { x: x, z: z, guests: [], vert
 
 fn swapped(argb: u32) -> u32 { argb & 0xFF00_FF00 | (argb & 255) << 16 | argb >> 16 & 255 }
 
-pub fn box_of(size: minecraft.mobs.Size, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+pub fn box_of(e: minecraft.nbt.Compound, size: minecraft.mobs.Size, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+    if minecraft.mobs.word(e, "id", "") == "item_frame" {
+        let axis = (minecraft.mobs.number(e, "Facing") / 2).to_u64()
+        let half: [f64; 3] = [if axis == 2 { 0.03125 } else { 0.375 }, if axis == 0 { 0.03125 } else { 0.375 }, if axis == 1 { 0.03125 } else { 0.375 }]
+        return minecraft.phys.Aabb { x0: at.x - half[0], y0: at.y - half[1], z0: at.z - half[2], x1: at.x + half[0], y1: at.y + half[1], z1: at.z + half[2] }
+    }
     let half = (size.width / 2.0).to_f64()
     minecraft.phys.Aabb { x0: at.x - half, y0: at.y, z0: at.z - half, x1: at.x + half, y1: at.y + size.height.to_f64(), z1: at.z + half }
 }
 
-pub fn is_near(box: minecraft.phys.Aabb, stand: bool, distance: f64, chunks: i32) -> bool {
+pub fn reach_of(name: str, box: minecraft.phys.Aabb) -> f64 {
     let size = (box.x1 - box.x0 + (box.y1 - box.y0) + (box.z1 - box.z0)) / 3.0
-    let reach = if stand { size * 4.0 * SCALED } else { size * (SCALED * std.num.clamp(chunks.to_f64() / 8.0, 1.0, 2.5)) }
-    distance < reach * reach
+    match name {
+        "armor_stand" => size * 4.0,
+        "item_frame" => 16.0,
+        _ => size,
+    }
+}
+
+pub fn is_near(reach: f64, stand: bool, distance: f64, chunks: i32) -> bool {
+    let far = if stand { reach * SCALED } else { reach * (SCALED * std.num.clamp(chunks.to_f64() / 8.0, 1.0, 2.5)) }
+    distance < far * far
 }
 
 pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, e: minecraft.nbt.Compound, riding: bool, light: (i32, i32, i32) -> u32, catches: (i32, i32, i32) -> bool) {

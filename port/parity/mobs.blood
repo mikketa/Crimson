@@ -137,6 +137,16 @@ const GUESTS: str = """
     piglin @mainhand crossbow LeftHanded 1b @head golden_helmet
     piglin @mainhand golden_sword @head golden_helmet @chest golden_chestplate @legs golden_leggings @feet golden_boots
     piglin IsBaby 1b
+    fox Type =red @mainhand rabbit_foot
+    fox Type =snow Age -24000 @mainhand egg
+    item_frame Facing 2b Item elytra
+    item_frame Facing 3b Item stone ItemRotation 3b
+    item_frame Facing 4b Item elytra
+    item_frame Facing 5b Item diamond_sword ItemRotation 7b
+    item_frame Facing 0b
+    item_frame Facing 1b Item apple ItemRotation 1b
+    chest_minecart rail =north_south
+    chest_minecart rail =east_west
     piglin @mainhand golden_spear
     piglin LeftHanded 1b @mainhand golden_spear
     piglin_brute @mainhand golden_axe
@@ -211,6 +221,8 @@ fn guest(line: str) -> minecraft.nbt.Compound {
             data.put("profession", minecraft.nbt.Tag.text("minecraft:none"))
             data.put("level", .Int(1))
             given.put("VillagerData", .Compound(move data))
+        } else if words[i] == "Item" {
+            given.put("Item", minecraft.mob_save.stack(words[i + 1]))
         } else if !words[i].starts_with("@") { given.put(words[i], minecraft.mob_save.value_of(words[i + 1])) }
         i += 2
     }
@@ -220,6 +232,7 @@ fn guest(line: str) -> minecraft.nbt.Compound {
         m.body.put("id", minecraft.nbt.Tag.text("minecraft:end_crystal"))
         if minecraft.structure_template.child(given, "ShowBottom") is .Some(t) { m.body.put("ShowBottom", t.to_owned()) }
     }
+    for part in ["Facing", "Item", "ItemRotation", "rail"] { if minecraft.structure_template.child(given, part) is .Some(t) { m.body.put(part, t.to_owned()) } }
     i = 1
     while i + 1 < words.len() {
         if words[i] == "^" { break }
@@ -232,6 +245,19 @@ fn guest(line: str) -> minecraft.nbt.Compound {
 fn stand(mut c: minecraft.nbt.Compound, at: [f64; 3], yaw: f32, pitch: f32) {
     c.put("Pos", minecraft.mob_save.doubles(at[0], at[1], at[2]))
     c.put("Rotation", .List([.Float(yaw), .Float(pitch)]))
+}
+
+fn settle(mut c: minecraft.nbt.Compound, at: [f64; 3]) {
+    let kind = minecraft.mobs.word(c, "id", "")
+    if kind != "item_frame" && kind != "chest_minecart" { return }
+    let spot = [at[0].floor(), at[1].floor(), at[2].floor()]
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    if kind == "item_frame" {
+        let face = minecraft.mobs.number(c, "Facing").to_u64()
+        out[[1u64, 2, 0][face / 2]] = if face % 2 == 0 { -0.46875 } else { 0.46875 }
+        c.put("block_pos", .IntArray([spot[0].to_i32(), spot[1].to_i32(), spot[2].to_i32()]))
+    }
+    stand(mut c, [spot[0] + 0.5 - out[0], spot[1] + 0.5 - out[1], spot[2] + 0.5 - out[2]], 0.0, 0.0)
 }
 
 fn villagers(mut out: Vec<minecraft.nbt.Compound>) {
@@ -282,11 +308,11 @@ fn tell(mut out: std.bytes.Bytes, title: str, vertices: view Vec<u32>, first: u6
 fn show(mut out: std.bytes.Bytes, mut drawn: u64, w: minecraft.mobs.Wardrobe, c: minecraft.nbt.Compound, from: [f64; 3], riding: bool, talk: bool) {
     let size = w.size(c)
     let p = minecraft.mobs.position(c)
-    let box = minecraft.crowd.box_of(size, minecraft.phys.Vec3 { x: p[0], y: p[1], z: p[2] })
+    let box = minecraft.crowd.box_of(c, size, minecraft.phys.Vec3 { x: p[0], y: p[1], z: p[2] })
     let edges: u64 = 0
     for v in [box.x0, box.y0, box.z0, box.x1, box.y1, box.z1] { edges = minecraft.parity.mix(edges, v.to_bits()) }
     let away = (drawn * 53 % 300).to_f64()
-    let near = minecraft.crowd.is_near(box, minecraft.mobs.word(c, "id", "") == "armor_stand", away * away, 2 + (drawn % 23).to_i32())
+    let near = minecraft.crowd.is_near(minecraft.crowd.reach_of(minecraft.mobs.word(c, "id", ""), box), minecraft.mobs.word(c, "id", "") == "armor_stand", away * away, 2 + (drawn % 23).to_i32())
     out.push_str("${minecraft.mobs.word(c, "id", "")} ${size.eye.to_bits()} ${size.width.to_bits()} ${size.height.to_bits()} ${size.shadow.to_bits()} $edges $near\n")
     let look = minecraft.mobs.Look.new()
     let at = minecraft.poses.START.moved((p[0] - from[0]).to_f32(), (p[1] - from[1]).to_f32(), (p[2] - from[2]).to_f32())
@@ -295,6 +321,13 @@ fn show(mut out: std.bytes.Bytes, mut drawn: u64, w: minecraft.mobs.Wardrobe, c:
         let d = look.draws[i]
         let end = if i + 1 < look.draws.len() { look.draws[i + 1].first } else { look.vertices.len() }
         tell(mut out, "${d.order} ${pass_name(d.pass)} textures/entity/${w.textures[d.texture]}.png", look.vertices, d.first, end, talk)
+    }
+    for h in look.held {
+        let sum: u64 = 0
+        let at = if h.thing == .Item { h.at.moved(-0.5, -0.5, -0.5) } else { h.at }
+        for v in at.place.m { sum = minecraft.parity.mix(sum, (v + 0.0).to_bits().to_u64()) }
+        for side in [1u64, 3, 5] { sum = minecraft.parity.mix(sum, minecraft.parts.packed(h.at.facing(side)).to_u64()) }
+        out.push_str(" holds ${h.name} ${minecraft.models.CONTEXTS[h.context]} ${h.light} $sum\n")
     }
     let shade: Vec<u32> = []
     let caster = minecraft.shadows.Caster { at: p, radius: size.shadow, distance: (drawn * 37 % 300).to_f64(), ambient: if drawn % 2 == 0 { 0.0 } else { 0.1 } }
@@ -334,6 +367,7 @@ pub fn run(args: Vec<str>)
             let yaw = if turn == 0 { 0.0 } else { r.next_float() * 360.0 }
             let pitch = if turn == 2 { r.next_float() * 120.0 - 60.0 } else { 0.0 }
             stand(mut c, at, yaw, pitch)
+            settle(mut c, at)
             if i < riders.len() && riders[i] is .Some(found) {
                 let rider = found.clone()
                 stand(mut rider, [at[0], at[1] + 0.75, at[2]], yaw, pitch)

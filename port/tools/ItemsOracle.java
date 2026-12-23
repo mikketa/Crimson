@@ -154,6 +154,18 @@ public class ItemsOracle {
                 MeshOracle.OUT.insert(mark, text.append(' ').append(Long.toUnsignedString(ordered)).append('\n'));
             }
         }
+        var first = new org.joml.Vector3f(0.2F, 1.0F, -0.7F).normalize();
+        var second = new org.joml.Vector3f(-0.2F, 1.0F, 0.7F).normalize();
+        var flat = new org.joml.Matrix4f().rotationY((float) (-Math.PI / 8)).rotateX((float) (Math.PI * 3.0 / 4.0));
+        var deep = new org.joml.Matrix4f().scaling(1.0F, -1.0F, 1.0F).rotateYXZ(1.0821041F, 3.2375858F, 0.0F).rotateYXZ((float) (-Math.PI / 8), (float) (Math.PI * 3.0 / 4.0), 0.0F);
+        for (var at : List.of(flat, deep)) {
+            MeshOracle.OUT.append("lamps");
+            for (var lamp : List.of(first, second)) {
+                var v = at.transformDirection(lamp, new org.joml.Vector3f());
+                for (float f : new float[]{v.x, v.y, v.z}) MeshOracle.OUT.append(' ').append(Integer.toUnsignedLong(Float.floatToRawIntBits(f)));
+            }
+            MeshOracle.OUT.append('\n');
+        }
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(MeshOracle.OUT); }
         System.exit(0);
     }

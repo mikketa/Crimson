@@ -25,7 +25,7 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     names.sort()
     let n: u64 = 0
     for name in names {
-        if name == "air" { continue }
+        if name == "air" || name.starts_with("block/") { continue }
         for c in 0..10u64 {
             if c != 4 && c < 6 && c != n % 10 { continue }
             n += 1
@@ -70,6 +70,11 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
             for i in 0..4u64 { b.push_str(" ${counts[i]} ${sums[i]}") }
             b.push_str(" $ordered\n$told")
         }
+    }
+    for flat in [true, false] {
+        b.push_str("lamps")
+        for lamp in minecraft.items.lamps(flat) { for v in lamp { b.push_str(" ${v.to_bits()}") } }
+        b.push_str("\n")
     }
     std.sys.Stdio.write_out(b)?
 }

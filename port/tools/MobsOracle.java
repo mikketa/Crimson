@@ -58,14 +58,16 @@ public class MobsOracle {
     static class Place extends ViewOracle.View {
         Ground ground;
 
-        @Override public BlockState getBlockState(BlockPos p) { return Blocks.AIR.defaultBlockState(); }
+        @Override public BlockState getBlockState(BlockPos p) { return rail != null && p.getY() == railY ? rail : Blocks.AIR.defaultBlockState(); }
         @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) { return ground; }
         @Override public int getBrightness(LightLayer layer, BlockPos p) {
             return (layer == LightLayer.SKY ? p.getX() + p.getY() * 11 + p.getZ() * 13 : p.getX() * 7 + p.getY() * 3 + p.getZ() * 5) & 15;
         }
         @Override public int getRawBrightness(BlockPos p, int darkening) { return Math.max(getBrightness(LightLayer.BLOCK, p), getBrightness(LightLayer.SKY, p) - darkening); }
         @Override public DimensionType dimensionType() { return dimension; }
-        @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() { return net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags(); }
+        @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() { 
+            return net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags().subtract(net.minecraft.world.flag.FeatureFlagSet.of(net.minecraft.world.flag.FeatureFlags.MINECART_IMPROVEMENTS));
+        }
         @Override public net.minecraft.world.Difficulty getDifficulty() { return net.minecraft.world.Difficulty.NORMAL; }
         @Override public long getGameTime() { return 1000; }
     }
@@ -77,10 +79,39 @@ public class MobsOracle {
         @Override public BlockState getBlockState(BlockPos p) { return BLOCKS[(p.getX() * 5 + p.getY() * 3 + p.getZ() * 7) & 7].defaultBlockState(); }
     }
 
+    static final StringBuilder HELD = new StringBuilder();
+    static BlockState rail;
+    static int railY;
+
+    static void held(PoseStack poses, String name, int light) {
+        long sum = 0;
+        for (float v : poses.last().pose().get(new float[16])) sum = ViewOracle.mix(sum, v + 0.0F);
+        for (Direction side : new Direction[]{Direction.UP, Direction.SOUTH, Direction.EAST}) {
+            var n = poses.last().transformNormal(side.getUnitVec3f(), new org.joml.Vector3f());
+            sum = sum * 31 + packed(n.x, n.y, n.z);
+        }
+        HELD.append(" holds " + name + " " + light + " " + Long.toUnsignedString(sum) + "\n");
+    }
+
+    static class Teller implements net.minecraft.client.renderer.special.SpecialModelRenderer<String> {
+        @Override public void submit(String name, PoseStack poses, SubmitNodeCollector to, int light, int overlay, boolean foil, int outline) { held(poses, name, light); }
+        @Override public void getExtents(java.util.function.Consumer<org.joml.Vector3fc> output) {}
+        @Override public String extractArgument(net.minecraft.world.item.ItemStack stack) { return null; }
+    }
+
+    record Named(String name) implements net.minecraft.client.renderer.block.dispatch.BlockStateModelPart {
+        @Override public List<net.minecraft.client.resources.model.geometry.BakedQuad> getQuads(Direction side) { return List.of(); }
+        @Override public boolean useAmbientOcclusion() { return false; }
+        @Override public net.minecraft.client.resources.model.sprite.Material.Baked particleMaterial() { return null; }
+        @Override public int materialFlags() { return 0; }
+    }
+
     static class NoItems extends ItemModelResolver {
         NoItems() { super(null); }
         @Override public void appendItemLayers(ItemStackRenderState out, net.minecraft.world.item.ItemStack item, net.minecraft.world.item.ItemDisplayContext context,
-            net.minecraft.world.level.Level level, ItemOwner owner, int seed) {}
+            net.minecraft.world.level.Level level, ItemOwner owner, int seed) {
+            out.newLayer().setupSpecialModel(new Teller(), BuiltInRegistries.ITEM.getKey(item.getItem()).getPath() + " " + context.getSerializedName());
+        }
     }
 
     static int signed(float v) { return (int) (Math.clamp(v, -1.0F, 1.0F) * 127.0F) & 255; }
@@ -134,6 +165,11 @@ public class MobsOracle {
                 String line = " " + order + " " + field(RenderType.class, "name").get(type) + " " + texture(type) + " " + count + " " + Long.toUnsignedString(hash) + "\n";
                 OUT.insert(mark, line);
                 order = 0;
+                return null;
+            }
+            case "submitBlockModel" -> {
+                @SuppressWarnings("unchecked") var parts = (List<Named>) a[2];
+                held((PoseStack) a[0], parts.getFirst().name() + " none", (Integer) a[4]);
                 return null;
             }
             case "submitShadow" -> {
@@ -195,7 +231,9 @@ public class MobsOracle {
         Vec3 offset = renderer.getRenderOffset(state);
         poses.translate(state.x - from.x + offset.x(), state.y - from.y + offset.y(), state.z - from.z + offset.z());
         order = 0;
+        HELD.setLength(0);
         renderer.submit(state, poses, DRAWS, new CameraRenderState());
+        OUT.append(HELD);
         if (!state.shadowPieces.isEmpty()) DRAWS.submitShadow(poses, state.shadowRadius, state.shadowPieces);
         for (Entity rider : e.getPassengers()) draw(renderers, rider, from);
     }
@@ -209,6 +247,9 @@ public class MobsOracle {
         ViewOracle.option("entityShadows", true);
         BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(new RegistryAccess.ImmutableRegistryAccess(java.util.stream.Stream.concat(
             RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY).registries(), ViewOracle.registries.registries()))).forEach(pending -> pending.apply());
+        ResourceManager data = new MultiPackResourceManager(PackType.SERVER_DATA, List.of(new PathPackResources(
+            new PackLocationInfo("vanilla", Component.empty(), PackSource.BUILT_IN, Optional.empty()), FileSystems.newFileSystem(Path.of(args[0])).getPath("/"))));
+        for (Registry.PendingTags<?> tags : net.minecraft.tags.TagLoader.loadTagsForExistingRegistries(data, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY))) tags.apply();
         var types = ViewOracle.registries.lookupOrThrow(Registries.DIMENSION_TYPE);
         dimensions = new DimensionType[]{types.getValueOrThrow(BuiltinDimensionTypes.OVERWORLD), types.getValueOrThrow(BuiltinDimensionTypes.NETHER)};
         ResourceManager resources = assets(Path.of(args[0]));
@@ -217,7 +258,13 @@ public class MobsOracle {
             @Override public <T> java.util.concurrent.CompletableFuture<T> wait(T value) { return java.util.concurrent.CompletableFuture.completedFuture(value); }
         }, Runnable::run).join();
         BlockModelResolver blocks = new BlockModelResolver(null) {
-            @Override public void update(net.minecraft.client.renderer.block.BlockModelRenderState out, BlockState state, net.minecraft.client.renderer.block.model.BlockDisplayContext context) {}
+            @Override public void update(net.minecraft.client.renderer.block.BlockModelRenderState out, BlockState state, net.minecraft.client.renderer.block.model.BlockDisplayContext context) {
+                out.setupModel(new org.joml.Matrix4f(), false).add(new Named(BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath()));
+                out.blockLightCoords = net.minecraft.util.LightCoordsUtil.pack(state.getLightEmission(), 0);
+            }
+            @Override public void updateForItemFrame(net.minecraft.client.renderer.block.BlockModelRenderState out, boolean glows, boolean map) {
+                out.setupModel(new org.joml.Matrix4f(), false).add(new Named("item_frame"));
+            }
         };
         var dispatcher = ShapesOracle.blank(EntityRenderDispatcher.class);
         var context = new EntityRendererProvider.Context(dispatcher, blocks, new NoItems(), null, resources, EntityModelSet.vanilla(), equipment, null, null, null, null);
@@ -233,11 +280,15 @@ public class MobsOracle {
         CompoundTag root;
         try (var in = new DataInputStream(Files.newInputStream(Path.of(args[1])))) { root = NbtIo.read(in, NbtAccounter.unlimitedHeap()); }
         for (Tag t : root.getListOrEmpty("entities")) {
+            String along = ((CompoundTag) t).getStringOr("rail", "");
+            rail = along.isEmpty() ? null : Blocks.RAIL.defaultBlockState().setValue(RailBlock.SHAPE, along.equals("east_west") ? net.minecraft.world.level.block.state.properties.RailShape.EAST_WEST
+                : net.minecraft.world.level.block.state.properties.RailShape.NORTH_SOUTH);
             Entity e = EntityType.loadEntityRecursive(TagValueInput.create(TALK ? TOLD : ProblemReporter.DISCARDING, ViewOracle.registries, (CompoundTag) t), level, EntitySpawnReason.LOAD, EntityProcessor.NOP);
             for (Entity all : e.getSelfAndPassengers().toList()) if (!renderers.containsKey(all.getType())) {
                 @SuppressWarnings("unchecked") var provider = (EntityRendererProvider<?>) ((Map<EntityType<?>, ?>) field(EntityRenderers.class, "PROVIDERS").get(null)).get(all.getType());
                 renderers.put(all.getType(), provider.create(context));
             }
+            railY = e.getBlockY();
             for (Entity all : e.getSelfAndPassengers().toList()) all.setId(1);
             seat(e);
             draw(renderers, e, new Vec3(BlockPos.containing(e.position())));

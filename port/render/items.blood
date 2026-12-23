@@ -5,6 +5,7 @@
 // A face has the vertices of minecraft.parts. Those of the item atlas and those that are translucent are kept apart.
 namespace minecraft.items
 
+const BLOCKS: [str; 3] = ["item_frame", "red_mushroom", "brown_mushroom"]
 const TURN: f32 = (3.141592653589793f64 / 180.0).to_f32()
 
 pub struct Layer { shape: u64, place: minecraft.matrix4.Matrix4, moved: bool, tints: Vec<u32>, special: str }
@@ -141,6 +142,11 @@ pub fn Items.load(assets: str, atlas: minecraft.atlas.Atlas, move own: minecraft
         out.names.insert(item.name.clone(), out.items.len())
         out.items.push(move item)
     }
+    for name in BLOCKS {
+        let layer = Layer { shape: r.shape("block/$name", atlas)?, place: minecraft.matrix4.IDENTITY, moved: false, tints: [], special: "" }
+        out.names.insert("block/$name", out.items.len())
+        out.items.push(Item { name: "block/$name", layers: [[move layer]] })
+    }
     let Reader { baker, shapes, .. } = move r
     out.shapes = move shapes
     (move out, baker.release())
@@ -189,6 +195,29 @@ pub fn face(mut out: Faces, q: minecraft.models.Quad, pose: minecraft.poses.Pose
 pub fn Items.draw_layer(items: Items, mut out: Faces, l: Layer, context: u64, at: minecraft.poses.Pose, light: u32) {
     let pose = items.stand(l, context, at)
     for q in items.shapes[l.shape].quads { face(mut out, q, pose, if q.tint >= 0 && q.tint.to_u64() < l.tints.len() { l.tints[q.tint.to_u64()] } else { 0xFFFF_FFFF }, light) }
+}
+
+pub fn Items.draw_block(items: Items, mut out: Faces, name: str, at: minecraft.poses.Pose, light: u32) {
+    for l in items.layers("block/$name", 0) { for q in items.shapes[l.shape].quads { face(mut out, q, at, 0xFFFF_FFFF, light) } }
+}
+
+fn direction(at: minecraft.poses.Pose, x: f32, y: f32, z: f32) -> [f32; 3] {
+    let m = at.place.m
+    [m[0] * x + (m[4] * y + m[8] * z), m[1] * x + (m[5] * y + m[9] * z), m[2] * x + (m[6] * y + m[10] * z)]
+}
+
+pub fn lamps(flat: bool) -> [[f32; 3]; 2] {
+    let tilt = (-3.141592653589793f64 / 8.0).to_f32()
+    let lean = (3.141592653589793f64 * 3.0 / 4.0).to_f32()
+    let at = if flat { minecraft.poses.START.spun(1, tilt).spun(0, lean) } else {
+        minecraft.poses.START.scaled(1.0, -1.0, 1.0).spun(1, 1.0821041).spun(0, 3.2375858).spun(1, tilt).spun(0, lean)
+    }
+    let s = 1.0 / (0.2f32 * 0.2 + (1.0 + 0.7f32 * 0.7)).to_f64().sqrt().to_f32()
+    [direction(at, 0.2 * s, 1.0 * s, -0.7 * s), direction(at, -0.2 * s, 1.0 * s, 0.7 * s)]
+}
+
+pub fn Items.icon(items: Items, mut out: Faces, name: str, x: f32, y: f32, size: f32) {
+    items.draw(mut out, name, 6, minecraft.poses.START.moved(x + size / 2.0, y + size / 2.0, 0.0).scaled(size, -size, size), 0xF000F0)
 }
 
 pub fn Items.draw(items: Items, mut out: Faces, name: str, context: u64, at: minecraft.poses.Pose, light: u32) {
