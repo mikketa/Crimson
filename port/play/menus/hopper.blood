@@ -1,0 +1,115 @@
+// Hoppers, one item at a time: port of how net.minecraft.world.level.block.entity.HopperBlockEntity moves items between containers.
+// Who calls finds the containers, and an item on the ground above goes through `take_in`. The faces of a furnace and of a shulker box are followed.
+namespace minecraft.hopper
+
+const PAUSE: i32 = 8
+
+@derive(Copy, Eq)
+pub enum Face { Down, Up, Side }
+
+pub struct Holder { store: minecraft.store.Store, boxed: bool = false, hopper: bool = false, wait: i32 = -1, ticked: i64 = 0 }
+
+pub fn Holder.of(move store: minecraft.store.Store) -> Holder { Holder { store: move store } }
+
+pub fn Holder.shulker_box(move store: minecraft.store.Store) -> Holder { Holder { store: move store, boxed: true } }
+
+pub fn Holder.new_hopper() -> Holder { Holder { store: minecraft.store.Store.new(5), hopper: true } }
+
+fn Holder.slots(h: Holder, face: Face) -> Vec<u64> {
+    if h.store.oven.is_some() {
+        return match face {
+            .Down => [2, 1],
+            .Up => [0],
+            .Side => [1],
+        }
+    }
+    let all: Vec<u64> = []
+    for i in 0..h.store.slots.len() { all.push(i) }
+    all
+}
+
+fn Holder.accepts(h: Holder, k: minecraft.kinds.Kinds, slot: u64, s: minecraft.item_stack.ItemStack) -> bool {
+    !(h.boxed && k.of(s.item).boxed) && h.store.accepts(k, slot, s)
+}
+
+fn Holder.place(
+    mut h: Holder, r: minecraft.store.Rules, slot: u64, mut s: minecraft.item_stack.ItemStack, ticked: Option<i64>
+) {
+    if !h.accepts(r.kinds, slot, s) { return }
+    let there = h.store.slots[slot].clone()
+    let bare = h.store.is_empty()
+    if there.is_empty() {
+        h.store.put(r, slot, std.mem.replace(mut s, minecraft.item_stack.nothing()))
+    } else {
+        let limit = s.limit(r.kinds)
+        if there.count > there.limit(r.kinds) || !there.is_alike(s) { return }
+        let moved = std.num.min(s.count, limit - there.count)
+        s.count -= moved
+        h.store.slots[slot] = there.with_count(there.count + moved)
+        if moved <= 0 { return }
+    }
+    if bare && h.hopper && h.wait <= PAUSE {
+        h.wait = PAUSE
+        if ticked is .Some(time) && h.ticked >= time { h.wait -= 1 }
+    }
+}
+
+fn Holder.add(mut h: Holder, r: minecraft.store.Rules, mut s: minecraft.item_stack.ItemStack, slots: Vec<u64>, ticked: Option<i64>) {
+    for slot in slots { if !s.is_empty() { h.place(r, slot, mut s, ticked) } }
+}
+
+pub fn Holder.take_in(mut h: Holder, r: minecraft.store.Rules, mut s: minecraft.item_stack.ItemStack) -> bool {
+    let slots = h.slots(Face.Up)
+    h.add(r, mut s, slots, .None)
+    s.is_empty()
+}
+
+fn Holder.time(h: Holder) -> Option<i64> { if h.hopper { .Some(h.ticked) } else { .None } }
+
+fn Holder.lose(mut h: Holder, slot: u64) {
+    let left = h.store.slots[slot].count - 1
+    h.store.slots[slot] = if left == 0 { minecraft.item_stack.nothing() } else { h.store.slots[slot].with_count(left) }
+}
+
+pub fn Holder.is_ready(mut h: Holder, time: i64, enabled: bool) -> bool {
+    h.wait -= 1
+    h.ticked = time
+    if h.wait > 0 { return false }
+    h.wait = 0
+    enabled
+}
+
+pub fn Holder.is_full(h: Holder, k: minecraft.kinds.Kinds) -> bool { h.store.slots.all { each => !each.is_empty() && each.count == each.limit(k) } }
+
+pub fn Holder.push(mut h: Holder, mut into: Holder, r: minecraft.store.Rules, face: Face) -> bool {
+    let slots = into.slots(face)
+    let full = slots.all { slot => !into.store.slots[slot].is_empty() && into.store.slots[slot].count >= into.store.slots[slot].limit(r.kinds) }
+    if full { return false }
+    for from in 0..h.store.slots.len() {
+        if h.store.slots[from].is_empty() { continue }
+        let one = h.store.slots[from].with_count(1)
+        into.add(r, mut one, slots, h.time())
+        if !one.is_empty() { continue }
+        h.lose(from)
+        return true
+    }
+    false
+}
+
+pub fn Holder.pull(mut h: Holder, mut from: Holder, r: minecraft.store.Rules) -> bool {
+    for slot in from.slots(Face.Down) {
+        let there = from.store.slots[slot].clone()
+        if there.is_empty() { continue }
+        let name: view str = r.kinds.names[there.item.to_u64()]
+        if from.store.oven.is_some() && slot == 1 && name != "bucket" && name != "water_bucket" { continue }
+        let one = there.with_count(1)
+        let slots = h.slots(Face.Up)
+        h.add(r, mut one, slots, from.time())
+        if !one.is_empty() { continue }
+        from.lose(slot)
+        return true
+    }
+    false
+}
+
+pub fn Holder.moved(mut h: Holder) { h.wait = PAUSE }
