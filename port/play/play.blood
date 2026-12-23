@@ -47,13 +47,13 @@ fn Play.sight(g: Play, player: minecraft.player.Player, fluids: minecraft.collis
     let holds = g.world.items.name(g.inventory.held().item) == "scaffolding"
     let viewer = minecraft.shapes.Viewer { holds_scaffolding: holds, ..player.viewer() }
     let from = player.eye()
-    let to = from.add(minecraft.phys.direction(player.pitch, player.yaw).scale(g.reach()))
+    let to = from.add(minecraft.phys.view(player.pitch, player.yaw).scale(g.reach()))
     minecraft.collision.clip(g.world, g.world.level.terrain.generator.states, g.world.shapes, viewer, from, to, .Outline, fluids)
 }
 
 pub fn Play.target(g: Play, player: minecraft.player.Player) -> Option<minecraft.phys.Hit> {
     let hit = g.sight(player, .Ignored)
-    if hit.missed { .None } else { .Some(hit) }
+    if hit.missed || hit.at.minus(player.eye()).length_squared() >= g.reach() * g.reach() { .None } else { .Some(hit) }
 }
 
 fn Play.aimed(mut g: Play, player: minecraft.player.Player) -> Option<minecraft.phys.Hit> {

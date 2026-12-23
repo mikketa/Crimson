@@ -56,6 +56,14 @@ pub fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == 
 
 pub fn Vec3.block(a: Vec3) -> Pos { Pos { x: minecraft.mth.floor(a.x), y: minecraft.mth.floor(a.y), z: minecraft.mth.floor(a.z) } }
 
+pub fn view(pitch: f32, yaw: f32) -> Vec3 {
+    let turn = 0.017453292519943295f64.to_f32()
+    let up = (pitch * turn).to_f64()
+    let around = (-yaw * turn).to_f64()
+    let flat = minecraft.mth.cos(up)
+    Vec3 { x: (minecraft.mth.sin(around) * flat).to_f64(), y: (-minecraft.mth.sin(up)).to_f64(), z: (minecraft.mth.cos(around) * flat).to_f64() }
+}
+
 pub fn direction(pitch: f32, yaw: f32) -> Vec3 {
     let turn = 0.017453292519943295f64.to_f32()
     let a = -yaw * turn - 3.1415927

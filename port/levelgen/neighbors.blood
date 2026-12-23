@@ -635,7 +635,13 @@ fn stairs_shape(l: minecraft.level.Level, state: minecraft.block.State, p: minec
     "straight"
 }
 
-fn covers(l: minecraft.level.Level, state: minecraft.block.State, strip: minecraft.block.Side) -> bool {
+fn leans(p: minecraft.pos.Pos, strip: minecraft.block.Side) -> bool {
+    let seed = minecraft.mth.get_seed(p.x, 0, p.z)
+    let lean = if on_x(strip) { seed & 15 } else { (seed >> 8) & 15 }
+    if strip == .North || strip == .West { lean <= 3 } else { lean >= 12 }
+}
+
+fn covers(l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State, strip: minecraft.block.Side) -> bool {
     let s: view minecraft.block.States = l.terrain.generator.states
     let family = s.kinds[s.blocks[s.block(state)].kind].family.clone()
     let strips = level_side(strip)
@@ -654,6 +660,9 @@ fn covers(l: minecraft.level.Level, state: minecraft.block.State, strip: minecra
                 any = any || ((!strips || side == strip) && value != "none" && value != "false")
             }
             any
+        },
+        "speleothem" => if strips { is(l, state, "thickness", "base") && leans(p, strip) } else {
+            !is(l, state, "thickness", "tip") || is(l, state, "vertical_direction", "up")
         },
         "chest" => !strips || (!is(l, state, "type", "single") && chest_side(l, state) == strip),
         "fence_gate" => is(l, state, "open", "false") && (!strips || on_x(strip) != on_x(facing(l, state))),
@@ -678,7 +687,7 @@ fn wall(
             let solid = !l.traits.has(l.neighbors.unjoined, other) && s.sturdy(other, minecraft.survival.opposite(side), .Full)
             joined = l.traits.has(l.neighbors.walls, other) || solid || kind is .Bars || gate_joins(l, other, side)
         }
-        let height = if !joined { "none" } else if covers(l, above, strip) { "tall" } else { "low" }
+        let height = if !joined { "none" } else if covers(l, p.above(), above, strip) { "tall" } else { "low" }
         found = s.with(found, name, height)
         heights.push(height)
     }
@@ -689,6 +698,6 @@ fn wall(
     let corner = (north && south && west && east) || north != south || west != east
     let high = (heights[0] == "tall" && heights[2] == "tall") || (heights[1] == "tall" && heights[3] == "tall")
     let topped = l.traits.has(l.neighbors.walls, above) && is(l, above, "up", "true")
-    let post = topped || corner || (!high && (l.traits.has(l.neighbors.posts, above) || covers(l, above, .Up)))
+    let post = topped || corner || (!high && (l.traits.has(l.neighbors.posts, above) || covers(l, p.above(), above, .Up)))
     s.with(found, "up", flag(post))
 }
