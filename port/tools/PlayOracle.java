@@ -183,7 +183,7 @@ class PlayOracle {
 
     static List<Entity> added() {
         List<Entity> found = new ArrayList<>();
-        for (Entity e : level.getAllEntities()) if (e != stand) found.add(e);
+        for (Entity e : level.getAllEntities()) if (e != stand && e != player) found.add(e);
         found.sort(Comparator.comparingInt(Entity::getId));
         return found;
     }

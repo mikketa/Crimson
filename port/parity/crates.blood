@@ -1,0 +1,526 @@
+// Containers at work, in the same order as tools/CratesOracle.java: one player places, fills, opens, clicks in, leaves and breaks chests, barrels,
+// shulker boxes, ender chests, furnaces and hoppers of a small crowded scene, while everything runs. After each action every container is compared as
+// NBT with its openers, along with the open menu, the pockets, the ender chest, what lies on the ground, blocks, ticks and dice.
+namespace minecraft.play_parity
+
+const BOXES: str = """
+    chest chest trapped_chest trapped_chest barrel barrel shulker_box red_shulker_box ender_chest furnace furnace smoker blast_furnace
+    hopper hopper hopper hopper hopper copper_chest exposed_copper_chest crafting_table
+    """
+const BESIDE: str = "air air stone glass redstone_block redstone_lamp redstone_lamp oak_fence_gate cactus oak_slab iron_trapdoor beehive"
+const GOODS: str = """
+    oak_planks stick iron_ingot diamond_sword bucket lava_bucket bundle shulker_box ender_pearl coal coal leather_chestplate redstone dirt
+    torch apple ender_pearl red_shulker_box chest
+    """
+const COOKED: str = "iron_ore beef raw_gold potato sand wet_sponge oak_log"
+const LOOTS: str = """
+    chests/simple_dungeon chests/abandoned_mineshaft chests/nether_bridge chests/spawn_bonus_chest chests/desert_pyramid
+    """
+const SHERDS: str = "brick angler_pottery_sherd heart_pottery_sherd skull_pottery_sherd"
+
+fn Stage.any_name(mut t: Stage, names: str) -> str {
+    let list = words(names)
+    list[t.roll(list.len().to_i32()).to_u64()].clone()
+}
+
+fn Stage.dry(t: Stage, state: minecraft.block.State) -> minecraft.block.State {
+    if t.g.world.level.terrain.generator.states.get(state, "waterlogged").is_some() { t.g.world.with(state, "waterlogged", "false") } else { state }
+}
+
+fn Stage.cell(mut t: Stage, center: minecraft.pos.Pos) -> minecraft.pos.Pos {
+    let x = t.roll(3) - 1
+    let y = t.roll(3)
+    center.offset(x, y, t.roll(3) - 1)
+}
+
+fn is_box(name: str) -> bool { name.ends_with("shulker_box") }
+
+fn is_oven(name: str) -> bool { name.ends_with("furnace") || name == "smoker" }
+
+fn one(name: str, count: i32) -> minecraft.nbt.Compound {
+    let tag = minecraft.nbt.Compound.new()
+    tag.put("id", minecraft.nbt.Tag.text("minecraft:$name"))
+    tag.put("count", minecraft.nbt.Tag.Int(count))
+    tag
+}
+
+fn Stage.goods(mut t: Stage, cooked: str, deep: i32) -> minecraft.nbt.Compound {
+    let name = if t.roll(4) == 0 { cooked.clone() } else { t.any_name(GOODS) }
+    let tag = one(name, 1 + t.roll(t.g.world.rules.kinds.of(t.g.world.rules.kinds.find(name) ?? 0).limit))
+    let more = minecraft.nbt.Compound.new()
+    if t.roll(8) == 0 { more.put("minecraft:custom_name", minecraft.nbt.Tag.text("goods ${t.roll(2)}")) }
+    if deep > 0 && is_box(name) { more.put("minecraft:container", t.inside(cooked, 27, deep - 1, false)) }
+    if deep > 0 && name == "bundle" {
+        let list: Vec<minecraft.nbt.Tag> = []
+        for _ in 0..t.roll(3) {
+            let food = t.any_name(COOKED)
+            list.push(.Compound(one(food, 1 + t.roll(4))))
+        }
+        more.put("minecraft:bundle_contents", minecraft.nbt.Tag.List(move list))
+    }
+    if !more.entries.is_empty() { tag.put("components", minecraft.nbt.Tag.Compound(move more)) }
+    tag
+}
+
+fn Stage.inside(mut t: Stage, cooked: str, size: i32, deep: i32, saved: bool) -> minecraft.nbt.Tag {
+    let list: Vec<minecraft.nbt.Tag> = []
+    let odds = if t.roll(4) == 0 { 1i32 } else { 5 }
+    for i in 0..size {
+        if t.roll(odds) != 0 { continue }
+        let tag = t.goods(cooked, deep)
+        if saved {
+            tag.put("Slot", minecraft.nbt.Tag.Byte(i.to_i8()))
+            list.push(.Compound(move tag))
+        } else {
+            let whole = minecraft.nbt.Compound.new()
+            whole.put("slot", minecraft.nbt.Tag.Int(i))
+            whole.put("item", minecraft.nbt.Tag.Compound(move tag))
+            list.push(.Compound(move whole))
+        }
+    }
+    minecraft.nbt.Tag.List(move list)
+}
+
+fn slotted(move tag: minecraft.nbt.Compound, slot: i8) -> minecraft.nbt.Tag {
+    let own = move tag
+    own.put("Slot", minecraft.nbt.Tag.Byte(slot))
+    minecraft.nbt.Tag.Compound(move own)
+}
+
+fn short(value: i32) -> minecraft.nbt.Tag { minecraft.nbt.Tag.Short(value.to_i16()) }
+
+fn Stage.filling(mut t: Stage, cooked: str, name: str) -> minecraft.nbt.Compound {
+    let tag = minecraft.nbt.Compound.new()
+    let oven = is_oven(name)
+    let size: i32 = if oven { 3 } else if name == "hopper" { 5 } else if name.starts_with("d") { 9 } else { 27 }
+    if !oven && t.roll(4) == 0 {
+        tag.put("LootTable", minecraft.nbt.Tag.text("minecraft:${t.any_name(LOOTS)}"))
+        if t.roll(3) != 0 { tag.put("LootTableSeed", minecraft.nbt.Tag.Long((t.roll(1000000) + 1).to_i64())) }
+    } else if oven {
+        let list: Vec<minecraft.nbt.Tag> = []
+        if t.roll(5) != 0 { list.push(slotted(one(cooked, 1 + t.roll(3)), 0)) }
+        if t.roll(4) != 0 { list.push(slotted(one(if t.roll(3) == 0 { "lava_bucket" } else { "coal" }, 1), 1)) }
+        tag.put("Items", minecraft.nbt.Tag.List(move list))
+        tag.put("cooking_time_spent", short(t.roll(100)))
+        tag.put("cooking_total_time", short(100))
+        if t.roll(3) == 0 {
+            tag.put("lit_time_remaining", short(t.roll(300)))
+            tag.put("lit_total_time", short(300))
+        }
+    } else { tag.put("Items", t.inside(cooked, size, 1, true)) }
+    if name == "hopper" && t.r.next_boolean() { tag.put("TransferCooldown", minecraft.nbt.Tag.Int(t.roll(9))) }
+    if t.roll(6) == 0 { tag.put("CustomName", minecraft.nbt.Tag.text("box ${t.roll(2)}")) }
+    if t.roll(24) == 0 {
+        let lock = minecraft.nbt.Compound.new()
+        lock.put("items", minecraft.nbt.Tag.text("minecraft:nether_star"))
+        tag.put("lock", minecraft.nbt.Tag.Compound(move lock))
+    }
+    tag
+}
+
+fn Stage.made(t: Stage, tag: minecraft.nbt.Compound) -> minecraft.item_stack.ItemStack {
+    minecraft.item_stack.ItemStack.read(t.g.world.rules.kinds, tag) ?? minecraft.item_stack.nothing()
+}
+
+fn kind_name(name: str) -> str {
+    if is_box(name) { "minecraft:shulker_box" } else if name.ends_with("copper_chest") { "minecraft:chest" } else { "minecraft:$name" }
+}
+
+fn Stage.crate_item(mut t: Stage, cooked: str, name: str) -> minecraft.nbt.Compound {
+    let tag = one(name, 1 + t.roll(2))
+    let more = minecraft.nbt.Compound.new()
+    if name == "decorated_pot" {
+        if t.roll(4) != 0 {
+            let sides = minecraft.nbt.Compound.new()
+            for side in ["back", "left", "right", "front"] {
+                if t.roll(4) != 0 { sides.put(side, minecraft.nbt.Tag.text("minecraft:${t.any_name(SHERDS)}")) }
+            }
+            more.put("minecraft:pot_decorations", minecraft.nbt.Tag.Compound(move sides))
+        }
+    } else if name != "crafting_table" {
+        if t.roll(3) == 0 { more.put("minecraft:custom_name", minecraft.nbt.Tag.text("crate ${t.roll(2)}")) }
+        if t.roll(4) == 0 { more.put("minecraft:repair_cost", minecraft.nbt.Tag.Int(3)) }
+        let roll = t.roll(5)
+        if roll == 0 && name != "ender_chest" { more.put("minecraft:container", t.inside(cooked, 3, 1, false)) }
+        if roll == 1 && name != "ender_chest" && !is_oven(name) {
+            let loot = minecraft.nbt.Compound.new()
+            loot.put("loot_table", minecraft.nbt.Tag.text("minecraft:${t.any_name(LOOTS)}"))
+            if t.r.next_boolean() { loot.put("seed", minecraft.nbt.Tag.Long((t.roll(1000) + 1).to_i64())) }
+            more.put("minecraft:container_loot", minecraft.nbt.Tag.Compound(move loot))
+        }
+        if roll == 2 {
+            let data = t.filling(cooked, name)
+            data.put("id", minecraft.nbt.Tag.text(if t.roll(5) == 0 { "minecraft:sign" } else { kind_name(name) }))
+            more.put("minecraft:block_entity_data", minecraft.nbt.Tag.Compound(move data))
+        }
+    }
+    if !more.entries.is_empty() { tag.put("components", minecraft.nbt.Tag.Compound(move more)) }
+    tag
+}
+
+fn Stage.name_at(t: Stage, p: minecraft.pos.Pos) -> str {
+    let name = t.g.world.level.terrain.generator.states.name(t.g.world.get(p))
+    name[10..name.len()].clone()
+}
+
+fn Stage.fill(mut t: Stage, cooked: str, p: minecraft.pos.Pos) {
+    let i = t.g.world.crate(p) ?? return
+    if t.g.world.crates.all[i].sort == .Ender { return }
+    let tag = t.filling(cooked, t.name_at(p))
+    t.g.world.crates.all[i].read(t.g.world.rules.kinds, tag)
+    t.g.world.stir(i)
+}
+
+fn Stage.perch(mut t: Stage, cooked: str, center: minecraft.pos.Pos, far: bool) {
+    let reach: i32 = if far { 40 } else { 10 }
+    let x = (t.roll(reach * 2 + 1) - reach).to_f64() * 0.25
+    let y = (t.roll(9) - 1).to_f64() * 0.25
+    let z = (t.roll(reach * 2 + 1) - reach).to_f64() * 0.25
+    t.player.teleport(minecraft.phys.Vec3 { x: center.x.to_f64() + 0.5 + x, y: center.y.to_f64() + y, z: center.z.to_f64() + 0.5 + z })
+    t.player.yaw = t.roll(16).to_f32() * 22.5 - 180.0
+    t.player.pitch = (t.roll(13) - 6).to_f32() * 15.0
+    t.player.keys.sneak = false
+    t.player.on_ground = true
+    t.player.water.eyes = false
+    t.g.inventory.creative = t.roll(4) == 0
+    for _ in 0..3u64 {
+        let slot = t.roll(41).to_u64()
+        if slot > 35 && slot < 40 { t.g.inventory.put(slot, minecraft.item_stack.nothing()) } else {
+            let tag = t.goods(cooked, 1)
+            t.g.inventory.put(slot, t.made(tag))
+        }
+    }
+    t.g.show_player(t.player)
+}
+
+fn Stage.spin(mut t: Stage) {
+    t.seed()
+    t.g.show_player(t.player)
+    t.g.world.tick_blocks()
+    t.g.check_menu(t.player)
+    t.g.world.tick_things()
+    t.g.check_menu(t.player)
+    for i in 0..t.g.world.bodies.all.len() {
+        let at = t.g.world.bodies.all[i].at
+        if at.x.abs() > 24.0 || at.z.abs() > 24.0 || at.y < 186.0 { t.g.world.vanish(i) }
+    }
+}
+
+fn Stage.sweep_ground(mut t: Stage) { for i in 0..t.g.world.bodies.all.len() { t.g.world.vanish(i) } }
+
+fn Stage.tidy(mut t: Stage, center: minecraft.pos.Pos) {
+    let open = false
+    for c in t.g.world.crates.all {
+        let x = c.at.x - center.x
+        let y = c.at.y - center.y
+        let z = c.at.z - center.z
+        if !c.gone && c.sort == .Box && c.lid != .Closed && x.abs() <= 3 && z.abs() <= 3 && y >= 0 && y < 5 { open = true }
+    }
+    if open { t.sweep_ground() }
+}
+
+fn Stage.examine(mut t: Stage, center: minecraft.pos.Pos) {
+    let boxes: u64 = 7
+    for y in -1..5i32 {
+        for z in -3..=3i32 {
+            for x in -3..=3i32 {
+                let p = center.offset(x, y, z)
+                if t.name_at(p) == "decorated_pot" {
+                    let slot = t.g.world.level.slot(p.x >> 4, p.z >> 4)
+                    if t.g.world.level.slots[slot].block_entities.lookup(minecraft.level.place_in(p)) is .Some(own) {
+                        for name in ["sherds", "components"] {
+                            boxes = mix(boxes, if own.find(name) is .Some(tag) { minecraft.menus_parity.hash_tag(tag) } else { 0 })
+                        }
+                    }
+                }
+                let i = t.g.world.crate(p) ?? continue
+                boxes = mix(boxes, minecraft.menus_parity.hash_tag(.Compound(t.g.world.crate_tag(i))))
+                let c: view minecraft.living.Crate = t.g.world.crates.all[i]
+                match c.sort {
+                    .Box => {
+                        boxes = mix(boxes, signed(c.openers))
+                        boxes = mix(mix(boxes, c.was_raised.to_bits().to_u64()), (c.was_raised + (c.raised - c.was_raised)).to_bits().to_u64())
+                    },
+                    .Chest | .Trapped | .Barrel | .Ender => { boxes = mix(boxes, signed(c.openers)) },
+                    _ => (),
+                }
+            }
+        }
+    }
+    t.say("crates_boxes", boxes)
+    let hash: u64 = 7
+    for i in 0..41u64 { hash = mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, t.g.inventory.get(i))) }
+    for s in t.g.ender.slots { hash = mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, s)) }
+    t.say("crates_pockets", hash)
+    hash = 7
+    for i in 0..t.g.menu().places.len() { hash = mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, t.g.slot(i))) }
+    t.say("crates_menu", mix(hash, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, t.g.menu().carried)))
+    let order: Vec<(i32, u64)> = []
+    for e in t.g.world.bodies.all {
+        if !e.gone && e.kind is .Item(item) { order.push((e.id, minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, item.stack))) }
+    }
+    order.sort_by({ a, b => a.0.cmp(b.0) })
+    hash = 7
+    for each in order { hash = mix(hash, each.1) }
+    t.say("crates_ground", hash)
+    t.watch(center, 4)
+}
+
+fn Stage.press(mut t: Stage, slot: i32, button: i32, input: minecraft.menu.Input) {
+    t.seed()
+    if !t.g.can_click(t.player) { return }
+    t.g.click(t.player, slot, button, input)
+    let carried = minecraft.menus_parity.hash_stack(t.g.world.rules.kinds, t.g.menu().carried)
+    t.say("crates_click", mix(carried, signed(t.g.world.level.random.next_int_bounded(1000000))))
+}
+
+fn Stage.clicks(mut t: Stage) {
+    let inputs: [minecraft.menu.Input; 7] = [.Pickup, .QuickMove, .Swap, .Clone, .Throw, .QuickCraft, .PickupAll]
+    let size = t.g.menu().places.len().to_i32()
+    for _ in 0..=t.roll(8) {
+        let slot = if t.roll(3) == 0 { t.roll(std.num.min(size, 12)) } else { t.roll(size) }
+        let roll = t.roll(12)
+        if roll < 5 {
+            let button = t.roll(2)
+            t.press(slot, button, .Pickup)
+        } else if roll < 8 {
+            let button = t.roll(2)
+            t.press(slot, button, .QuickMove)
+        } else if roll < 9 {
+            let button = t.roll(2)
+            t.press(minecraft.menu.OUTSIDE, button, .Pickup)
+        } else if roll < 10 {
+            let way = t.roll(3)
+            t.press(minecraft.menu.OUTSIDE, way << 2, .QuickCraft)
+            for n in 0..3i32 { t.press((slot + n) % size, 1 | (way << 2), .QuickCraft) }
+            t.press(minecraft.menu.OUTSIDE, 2 | (way << 2), .QuickCraft)
+        } else {
+            let button = t.roll(9)
+            let input = inputs[t.roll(7).to_u64()]
+            t.press(slot, button, input)
+        }
+    }
+}
+
+fn Stage.touch(mut t: Stage, hit: minecraft.phys.Hit) {
+    t.seed()
+    t.g.show_player(t.player)
+    let used = t.g.use_on(t.player, hit, 0)
+    t.say("crates_used", mix(if used.consumes() { 1 } else { 0 }, if t.g.open.is_some() { t.g.menu().places.len() } else { 0 }))
+}
+
+fn Stage.pair(mut t: Stage, cooked: str, p: minecraft.pos.Pos) {
+    let sides: [minecraft.block.Side; 4] = [.South, .West, .North, .East]
+    let facing = t.roll(4).to_u64()
+    let state = t.g.world.toward(t.block("minecraft:${t.any_name("chest chest trapped_chest copper_chest")}"), sides[facing])
+    let other = p.plus(minecraft.survival.step(sides[(facing + 1) % 4]))
+    let _ = t.g.world.set(p, t.g.world.with(state, "type", "left"), 2)
+    let _ = t.g.world.set(other, t.g.world.with(state, "type", "right"), 2)
+    t.fill(cooked, p)
+    t.fill(cooked, other)
+}
+
+fn Stage.reload(mut t: Stage, center: minecraft.pos.Pos) {
+    t.g.close(t.player)
+    let saved: Vec<minecraft.nbt.Compound> = []
+    for y in -1..5i32 {
+        for z in -3..=3i32 {
+            for x in -3..=3i32 {
+                let p = center.offset(x, y, z)
+                let i = t.g.world.crate(p) ?? continue
+                saved.push(t.g.world.crate_tag(i))
+                t.g.world.lose_crate(p)
+            }
+        }
+    }
+    t.g.world.receive(saved)
+}
+
+fn Stage.act_on(mut t: Stage, cooked: str, center: minecraft.pos.Pos) {
+    let roll = t.roll(29)
+    let p = t.cell(center)
+    if roll < 4 {
+        let name = t.any_name(BOXES)
+        let tag = t.crate_item(cooked, name)
+        t.g.inventory.put(t.g.inventory.selected, t.made(tag))
+        t.player.keys.sneak = t.roll(3) != 0 || t.name_at(p) == "hopper"
+        let side = SIDES[t.roll(6).to_u64()]
+        let hit = t.hit(p, side)
+        t.touch(hit)
+        t.player.keys.sneak = false
+    } else if roll < 6 {
+        let name = t.any_name(if t.r.next_boolean() { BOXES } else { BESIDE })
+        let state = t.dry(t.any_state(t.g.world.block_of(t.block("minecraft:$name"))))
+        t.seed()
+        let _ = t.g.world.set(p, minecraft.block.AIR)
+        let _ = t.g.world.set(p, state)
+    } else if roll < 7 {
+        t.seed()
+        t.g.close(t.player)
+        t.pair(cooked, p)
+    } else if roll < 9 {
+        t.seed()
+        t.g.close(t.player)
+        t.fill(cooked, p)
+    } else if roll < 14 {
+        for _ in 0..6u64 {
+            if t.takes_menu("minecraft:${t.name_at(p)}") { break }
+            p = t.cell(center)
+        }
+        let name = t.name_at(p)
+        if t.takes_menu("minecraft:$name") && name != "hopper" {
+            let side = SIDES[t.roll(6).to_u64()]
+            let hit = t.hit(p, side)
+            if is_box(name) { t.sweep_ground() }
+            t.touch(hit)
+        }
+    } else if roll < 18 { t.clicks() } else if roll < 19 {
+        t.seed()
+        t.g.close(t.player)
+    } else if roll < 21 { t.destroy(p) } else if roll < 22 {
+        t.seed()
+        let _ = t.g.world.destroy(p, t.roll(4) != 0)
+    } else if roll < 23 {
+        t.seed()
+        let _ = t.g.world.set(p, minecraft.block.AIR)
+    } else if roll < 24 { t.perch(cooked, center, t.roll(3) == 0) } else if roll < 26 {
+        for _ in 0..=t.roll(4) {
+            let at = t.cell(center)
+            let x = at.x.to_f64() + 0.25 + t.roll(3).to_f64() * 0.25
+            let z = at.z.to_f64() + 0.25 + t.roll(3).to_f64() * 0.25
+            let tag = t.goods(cooked, 1)
+            let made = t.g.world.body(.Item(minecraft.living.Item { stack: t.made(tag), pause: 0 }), minecraft.phys.Vec3 { x: x, y: at.y.to_f64() + 0.75, z: z })
+            for _ in 0..2u64 { made.yaw = made.random.next_float() * 360.0 }
+            t.g.world.spawn(move made)
+        }
+    } else if roll < 27 {
+        for _ in 0..(if t.roll(3) == 0 { 210u64 } else { 30 }) {
+            t.spin()
+            t.tidy(center)
+        }
+    } else if roll < 28 {
+        t.seed()
+        let there = if t.g.world.crate(p) is .Some(i) { t.g.world.crates.all[i].sort != .Ender } else { false }
+        t.say("crates_signal", if there { signed(t.g.world.fullness(p)) } else { 0 })
+    } else if t.roll(4) == 0 {
+        t.g.world.spawn(t.g.world.body(
+            .Charge(minecraft.living.Charge { fuse: 2 }), minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 }
+        ))
+    } else { t.reload(center) }
+    t.seed()
+}
+
+fn Stage.set_out(mut t: Stage, center: minecraft.pos.Pos, id: i32) {
+    t.g.close(t.player)
+    t.empty(center, 12, id)
+}
+
+fn Stage.lids(mut t: Stage) {
+    for n in 0..60i32 {
+        let center = t.somewhere()
+        t.set_out(center, n * 1000)
+        t.floor(center, 5, minecraft.block.STONE)
+        let cooked = t.any_name(COOKED)
+        t.perch(cooked, center.offset(-2, 0, 0), false)
+        let over = center.above()
+        let beside = center.offset(1, 2, 0)
+        let other = if t.r.next_boolean() { minecraft.block.Side.Down } else { SIDES[t.roll(6).to_u64()] }
+        let box = t.block("minecraft:shulker_box")
+        let name = t.any_name("chest trapped_chest ender_chest barrel")
+        let _ = t.g.world.set(center, t.block("minecraft:$name"), 2)
+        let _ = t.g.world.set(over, t.g.world.toward(box, .East), 2)
+        let _ = t.g.world.set(beside, t.g.world.toward(box, other), 2)
+        for _ in 0..12u64 {
+            let pick = t.roll(4)
+            if pick == 3 {
+                t.seed()
+                t.g.close(t.player)
+            } else {
+                let side = SIDES[t.roll(6).to_u64()]
+                let hit = t.hit(if pick == 0 { center } else if pick == 1 { over } else { beside }, side)
+                t.touch(hit)
+            }
+            for _ in 0..t.roll(9) { t.spin() }
+            t.examine(center)
+        }
+    }
+}
+
+fn Stage.pots(mut t: Stage) {
+    for n in 0..200i32 {
+        let center = t.somewhere()
+        t.set_out(center, n * 1000)
+        t.climate()
+        t.floor(center, 5, minecraft.block.STONE)
+        let cooked = t.any_name(COOKED)
+        t.perch(cooked, center, false)
+        let name = t.any_name("decorated_pot decorated_pot dispenser dropper")
+        let tag = t.crate_item(cooked, name)
+        t.g.inventory.put(0, t.made(tag))
+        let hit = t.hit(center.below(), .Up)
+        t.touch(hit)
+        t.examine(center)
+        if name != "decorated_pot" {
+            t.seed()
+            let _ = t.g.world.set(center.above(), t.block("minecraft:hopper"), 2)
+            t.fill(cooked, center.above())
+            for _ in 0..40u64 { t.spin() }
+            t.examine(center)
+        }
+        if t.r.next_boolean() { t.g.inventory.put(0, t.made(one("diamond_pickaxe", 1))) }
+        if t.roll(3) != 0 { t.destroy(center) } else {
+            t.seed()
+            let _ = t.g.world.destroy(center, true)
+        }
+        t.examine(center)
+    }
+}
+
+fn Stage.crates(mut t: Stage) {
+    for n in 0..300i32 {
+        let center = t.somewhere()
+        t.set_out(center, n * 1000)
+        t.g.inventory = minecraft.store.Owner.new()
+        t.g.ender = minecraft.store.Store.new(27)
+        t.climate()
+        t.floor(center, 5, minecraft.block.STONE)
+        let cooked = t.any_name(COOKED)
+        t.perch(cooked, center, false)
+        for _ in 0..10u64 {
+            let p = t.cell(center)
+            let name = t.any_name(BOXES)
+            let state = t.dry(t.any_state(t.g.world.block_of(t.block("minecraft:$name"))))
+            t.seed()
+            let _ = t.g.world.set(p, state, 2)
+            t.fill(cooked, p)
+        }
+        t.g.world.settle()
+        for _ in 0..40u64 {
+            t.act_on(cooked, center)
+            t.examine(center)
+            for _ in 0..t.roll(5) {
+                t.spin()
+                t.tidy(center)
+            }
+            t.examine(center)
+        }
+        t.g.world.gaps.retain { name => name != "minecraft:lock" && name != "minecraft:beehive" }
+        t.lacks()
+    }
+}
+
+pub fn dump_crates(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.g.world.bodies.awake = true
+    t.g.world.random_speed = 0
+    for x in -2..=1i32 { for z in -2..=1i32 { t.g.world.ticking.push((x, z)) } }
+    t.crates()
+    t.lids()
+    t.pots()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}

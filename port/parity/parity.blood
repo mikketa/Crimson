@@ -257,5 +257,6 @@ pub fn run(args: Vec<str>)
     if wanted(parts, "pistons") { minecraft.play_parity.dump_pistons(mut b, root)? }
     if wanted(parts, "bodies") { minecraft.play_parity.dump_bodies(mut b, root)? }
     if wanted(parts, "creatures") { minecraft.play_parity.dump_creatures(mut b, root)? }
+    if wanted(parts, "crates") { minecraft.play_parity.dump_crates(mut b, root)? }
     std.sys.Stdio.write_out(b)?
 }
