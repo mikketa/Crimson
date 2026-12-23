@@ -3,6 +3,7 @@
 #   MC_JAR   Minecraft 26.3 client jar
 #   MC_LIBS  its libraries folder
 #   MC_JAVA  a Java 25+ JDK
+# After the builds, three independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ref="$HOME/.local/share/tacz-reference/bench"
@@ -16,47 +17,78 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
 cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
+"$blood" build minecraft.main -o "$out/crimson" &
+build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
-"$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity/functions.txt > "$out/java.txt" 2> "$out/java.log" || { tail -30 "$out/java.log"; exit 1; }
-"$blood" build minecraft.main -o "$out/crimson"
 (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type)
-"$out/crimson" parity "$out/data" parity/functions.txt > "$out/blood.txt"
-
-total=$(wc -l < "$out/java.txt")
-[ "$total" -gt 0 ] || { echo "the Java reference is empty"; exit 1; }
-if cmp -s "$out/java.txt" "$out/blood.txt"; then
-    echo "parity: $total values, all bit-identical"
-else
-    echo "differences by category (Java: $total lines, Blood: $(wc -l < "$out/blood.txt")):"
-    { diff "$out/java.txt" "$out/blood.txt" || true; } | awk '/^[<>]/{n[$1" "$2]++} END{for(k in n) print n[k], k}' | sort -nr | head -30
-    { diff "$out/java.txt" "$out/blood.txt" || true; } | head -12
-    exit 1
-fi
-
+wait "$build"
 mkdir -p "$out/saves" "$out/sizes"
-"$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
-"$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/sizes" > "$out/world_blood.txt"
-(cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
-    || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
-if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
-    echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
-    grep -oE '(generated|server): .*' "$out/world.log"
-else
-    echo "the game reads the saved world differently:"
-    { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
+
+values() {
+    "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity/functions.txt > "$out/java.txt" 2> "$out/java.log" &
+    local java=$!
+    "$out/crimson" parity "$out/data" parity/functions.txt > "$out/blood.txt"
+    wait "$java" || { tail -30 "$out/java.log"; exit 1; }
+    local total
+    total=$(wc -l < "$out/java.txt")
+    [ "$total" -gt 0 ] || { echo "the Java reference is empty"; exit 1; }
+    if cmp -s "$out/java.txt" "$out/blood.txt"; then
+        echo "parity: $total values, all bit-identical"
+    else
+        echo "differences by category (Java: $total lines, Blood: $(wc -l < "$out/blood.txt")):"
+        { diff "$out/java.txt" "$out/blood.txt" || true; } | awk '/^[<>]/{n[$1" "$2]++} END{for(k in n) print n[k], k}' | sort -nr | head -30
+        { diff "$out/java.txt" "$out/blood.txt" || true; } | head -12
+        exit 1
+    fi
+}
+
+world() {
+    "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius"
+    "$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/sizes" > "$out/world_blood.txt"
+    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
+        || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
+    if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
+        echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
+        grep -oE '(generated|server): .*' "$out/world.log"
+    else
+        echo "the game reads the saved world differently:"
+        { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
+        exit 1
+    fi
+}
+
+far() {
+    local far=() world far_seed preset
+    for world in 0:normal -4172144997902289642:amplified 987654321:large_biomes; do
+        far_seed="${world%:*}"
+        preset="minecraft:${world#*:}"
+        "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" > /dev/null
+        "$out/crimson" parity-far "$out/data" "$far_seed" "$out/far/$far_seed" 12 "$preset"
+        far+=("saves/$far_seed" "$preset" "far/$far_seed")
+    done
+    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle far "${far[@]}" > far.log 2>&1) \
+        || { grep -v WARNING "$out/far.log" | tail -30; exit 1; }
+    grep -oE 'generated: .*' "$out/far.log"
+}
+
+scenes() {
+    far
+    MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"
+    MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"
+}
+
+lanes=(values world scenes)
+jobs=()
+for lane in "${lanes[@]}"; do
+    (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &
+    jobs+=("$!")
+done
+failed=()
+for i in "${!lanes[@]}"; do
+    wait "${jobs[$i]}" || failed+=("${lanes[$i]}")
+    cat "$out/${lanes[$i]}.lane"
+done
+if [ "${#failed[@]}" -gt 0 ]; then
+    echo "comparisons that failed: ${failed[*]}"
     exit 1
 fi
-
-far=()
-for world in 0:normal -4172144997902289642:amplified 987654321:large_biomes; do
-    far_seed="${world%:*}"
-    preset="minecraft:${world#*:}"
-    "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" > /dev/null
-    "$out/crimson" parity-far "$out/data" "$far_seed" "$out/far/$far_seed" 12 "$preset"
-    far+=("saves/$far_seed" "$preset" "far/$far_seed")
-done
-(cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle far "${far[@]}" > far.log 2>&1) \
-    || { grep -v WARNING "$out/far.log" | tail -30; exit 1; }
-grep -oE 'generated: .*' "$out/far.log"
-MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"
-MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"
