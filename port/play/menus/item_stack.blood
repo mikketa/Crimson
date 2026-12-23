@@ -1,7 +1,6 @@
 // A stack with everything it holds: port of net.minecraft.world.item.ItemStack, PatchedDataComponentMap and BundleContents.
 // The patch keeps only what differs from the item's own components, as the game writes it: a key per component, and a key with `!` for one taken away.
-// What a component holds stays a tag. Those that the menus and the recipes use are put in the game's own form when they are read, the others stay as they were,
-// and so does the mark of a component taken away that only a few items have.
+// What a component holds stays a tag. Those that the menus and the recipes use are put in the game's own form when they are read, the others stay as they were.
 // Which entry of a bundle is chosen is never saved, so it lies beside the patch.
 namespace minecraft.item_stack
 
@@ -9,6 +8,7 @@ const UNSET: str = """
      custom_name custom_data unbreakable dyed_color map_id written_book_content firework_explosion lodestone_tracker block_entity_data
      trim base_color lock container_loot custom_model_data can_break can_place_on map_post_processing intangible_projectile max_damage damage
      bundle_contents charged_projectiles banner_patterns container stored_enchantments dye fireworks pot_decorations potion_contents bees
+     additional_trade_cost creative_slot_lock waxed
     """
 
 pub struct ItemStack { item: u32, count: i32, patch: minecraft.nbt.Compound, chosen: i32 = -1 }
@@ -58,6 +58,16 @@ pub fn usual(k: minecraft.kinds.Kinds, item: u32, name: str) -> Option<minecraft
         "stored_enchantments" => if k.names[item.to_u64()] == "enchanted_book" { .Some(hollow()) } else { .None },
         "potion_contents" => if k.names[item.to_u64()].ends_with("potion") || k.names[item.to_u64()] == "tipped_arrow" { .Some(hollow()) } else { .None },
         "lore" => .Some(minecraft.nbt.Tag.List([])),
+        "enchantable" => {
+            if kind.enchants == 0 { return .None }
+            let c = minecraft.nbt.Compound.new()
+            c.put("value", minecraft.nbt.Tag.Int(kind.enchants))
+            .Some(minecraft.nbt.Tag.Compound(move c))
+        },
+        "map_decorations" => if lacks(k, item, name) { .None } else { .Some(hollow()) },
+        "suspicious_stew_effects" => if lacks(k, item, name) { .None } else { .Some(minecraft.nbt.Tag.List([])) },
+        "ominous_bottle_amplifier" => if lacks(k, item, name) { .None } else { .Some(minecraft.nbt.Tag.Int(0)) },
+        "instrument" => if lacks(k, item, name) { .None } else { .Some(minecraft.nbt.Tag.text("minecraft:ponder_goat_horn")) },
         "dye" => if kind.dye >= 0 { .Some(minecraft.nbt.Tag.text(k.families[0].1[kind.dye.to_u64()])) } else { .None },
         "fireworks" => {
             if k.names[item.to_u64()] != "firework_rocket" { return .None }
@@ -99,6 +109,8 @@ pub fn ItemStack.set(mut s: ItemStack, k: minecraft.kinds.Kinds, name: str, move
 fn lacks(k: minecraft.kinds.Kinds, item: u32, name: str) -> bool {
     if name == "cooking_fuel" { return k.of(item).burns == 0 }
     if name == "equippable" { return k.of(item).worn_on == 0 }
+    if name == "enchantable" { return k.of(item).enchants == 0 }
+    for i in 0..k.rare.len() { if k.rare[i].0 == name { return !k.rare[i].1.contains(item) } }
     for each in UNSET.split(" ") { if each.trim() == name { return true } }
     false
 }
@@ -128,6 +140,11 @@ pub fn ItemStack.whole(s: ItemStack, k: minecraft.kinds.Kinds, name: str) -> Opt
 pub fn ItemStack.limit(s: ItemStack, k: minecraft.kinds.Kinds) -> i32 {
     if s.patch.entries.is_empty() && !s.is_empty() { return k.of(s.item).limit }
     s.whole(k, "max_stack_size") ?? 1
+}
+
+pub fn ItemStack.enchants(s: ItemStack, k: minecraft.kinds.Kinds) -> Option<i32> {
+    let found = s.get(k, "enchantable")?
+    if found is .Compound(c) { .Some((c.whole("value")?).to_i32()) } else { .None }
 }
 
 pub fn ItemStack.wear_limit(s: ItemStack, k: minecraft.kinds.Kinds) -> i32 { s.whole(k, "max_damage") ?? 0 }

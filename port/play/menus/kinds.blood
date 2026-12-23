@@ -116,6 +116,82 @@ const FUELS: str = """
     blaze_rod: blaze_rod
     """
 
+const ENCHANTS: str = """
+    1: bow book fishing_rod trident crossbow
+    5: stone_{tool}
+    8: copper_{piece}
+    9: turtle_helmet iron_{piece}
+    10: diamond_{tool} diamond_{piece}
+    12: chainmail_{piece}
+    13: copper_{tool}
+    14: iron_{tool}
+    15: wooden_{tool} netherite_{tool} netherite_{piece} leather_{piece} mace
+    22: golden_{tool}
+    25: golden_{piece}
+    """
+
+const RARE: str = """
+    attack_range: {metal}_spear
+    block_state: bee_nest beehive copper_golem_statue exposed_copper_golem_statue light oxidized_copper_golem_statue test_block
+      waxed_copper_golem_statue waxed_exposed_copper_golem_statue waxed_oxidized_copper_golem_statue waxed_weathered_copper_golem_statue
+      weathered_copper_golem_statue
+    block_transformer: {metal}_axe {metal}_hoe {metal}_shovel
+    blocks_attacks: shield
+    brewing_fuel: blaze_powder
+    bucket_entity_data: {mob}_bucket
+    chicken/variant: {dye}_egg egg
+    compostable: {dye}_mushroom {dye}_mushroom_block {dye}_tulip {dye}_{tree}_leaves {tree}_leaves {tree}_sapling allium apple azalea
+      azalea_leaves azure_bluet baked_potato beetroot beetroot_seeds big_dripleaf blue_orchid bread bush cactus cactus_flower cake carrot
+      carved_pumpkin closed_eyeblossom cocoa_beans cookie cornflower crimson_fungus crimson_roots dandelion dried_kelp dried_kelp_block fern
+      firefly_bush flowering_azalea flowering_azalea_leaves glow_berries glow_lichen hanging_roots hay_block kelp large_fern leaf_litter
+      lilac lily_of_the_valley lily_pad mangrove_propagule mangrove_roots melon melon_seeds melon_slice moss_block moss_carpet mushroom_stem
+      nether_sprouts nether_wart nether_wart_block open_eyeblossom oxeye_daisy pale_hanging_moss pale_moss_block pale_moss_carpet peony
+      pink_petals pitcher_plant pitcher_pod poppy potato pumpkin pumpkin_pie pumpkin_seeds red_shrub rose_bush sea_pickle seagrass
+      shelf_mushroom short_dry_grass short_grass shroomlight small_dripleaf spore_blossom straw_bed sugar_cane sunflower sweet_berries
+      tall_dry_grass tall_grass torchflower torchflower_seeds twisting_vines vine warped_fungus warped_roots warped_wart_block weeping_vines
+      wheat wheat_seeds wildflowers wither_rose
+    consumable: cooked_{mob} {mob} apple baked_potato beef beetroot beetroot_soup bread carrot chorus_fruit cooked_beef cooked_mutton
+      cooked_porkchop cookie dried_kelp enchanted_golden_apple glow_berries golden_apple golden_carrot honey_bottle melon_slice milk_bucket
+      mushroom_stew mutton ominous_bottle poisonous_potato porkchop potato potion pumpkin_pie rabbit_stew rotten_flesh spider_eye
+      suspicious_stew sweet_berries
+    cushion/color: {dye}_cushion
+    damage_resistant: netherite_{mob}_armor netherite_{piece} netherite_{tool} ancient_debris nether_star netherite_block netherite_ingot
+      netherite_scrap
+    damage_type: {metal}_spear
+    death_protection: totem_of_undying
+    debug_stick_state: debug_stick
+    enchantment_glint_override: debug_stick enchanted_book enchanted_golden_apple end_crystal experience_bottle nether_star written_book
+    entity_data: {mob}_spawn_egg
+    food: cooked_{mob} {mob} apple baked_potato beef beetroot beetroot_soup bread carrot chorus_fruit cod_bucket cooked_beef cooked_mutton
+      cooked_porkchop cookie dried_kelp enchanted_golden_apple glow_berries golden_apple golden_carrot honey_bottle melon_slice mushroom_stew
+      mutton poisonous_potato porkchop potato pufferfish_bucket pumpkin_pie rabbit_stew rotten_flesh salmon_bucket spider_eye
+      suspicious_stew sweet_berries tropical_fish_bucket
+    glider: elytra
+    instrument: goat_horn
+    jukebox_playable: music_disc_{tune}
+    kinetic_weapon: {metal}_spear
+    map_decorations: {place}_map
+    minimum_attack_charge: {metal}_spear
+    mob_visibility: {mob}_head skeleton_skull
+    ominous_bottle_amplifier: ominous_bottle
+    piercing_weapon: {metal}_spear
+    potion_duration_scale: lingering_potion tipped_arrow
+    provides_banner_patterns: {pattern}_banner_pattern
+    provides_pottery_pattern: {sherd}_pottery_sherd
+    provides_trim_material: {metal}_ingot amethyst_shard diamond emerald gold_ingot lapis_lazuli quartz redstone resin_brick
+    recipes: knowledge_book
+    repairable: {cloth}_{piece} {metal}_{tool} elytra mace shield turtle_helmet wolf_armor
+    sign_text_back: {wood}_hanging_sign {wood}_sign crimson_hanging_sign crimson_sign warped_hanging_sign warped_sign
+    sign_text_front: {wood}_hanging_sign {wood}_sign crimson_hanging_sign crimson_sign warped_hanging_sign warped_sign
+    suspicious_stew_effects: suspicious_stew
+    tool: {metal}_axe {metal}_hoe {metal}_pickaxe {metal}_shovel {metal}_sword mace shears trident
+    use_cooldown: chorus_fruit ender_pearl wind_charge
+    use_remainder: beetroot_soup honey_bottle milk_bucket mushroom_stew potion rabbit_stew suspicious_stew
+    villager_food: beetroot bread carrot potato
+    weapon: {metal}_{tool} mace trident
+    writable_book_content: writable_book
+    """
+
 const LEFTOVERS: str = """
     bucket: water_bucket lava_bucket milk_bucket
     glass_bottle: dragon_breath honey_bottle
@@ -146,6 +222,7 @@ pub struct Kind {
     dye: i32 = -1
     banner: i32 = -1
     boxed: bool = false
+    enchants: i32 = 0
 }
 
 pub struct Kinds {
@@ -155,6 +232,7 @@ pub struct Kinds {
     kinds: Vec<Kind>
     families: Vec<(str, Vec<str>)>
     bare: Vec<(str, Vec<u32>)>
+    rare: Vec<(str, Vec<u32>)>
     sticking: Vec<str>
     curses: Vec<str>
     speed: f32
@@ -254,7 +332,7 @@ pub fn Kinds.new(root: str, mut items: minecraft.items.Items) -> Kinds
     }
     let k = Kinds {
         root: root.clone(), names: items.names.clone(), ids: items.ids.clone(), kinds: Vec.filled(items.names.len(), Kind {}), families: move families
-        bare: [], sticking: [], curses: []
+        bare: [], rare: [], sticking: [], curses: []
         speed: number(root, "minecraft:cooking/speed_default", false, false)?.to_f32()
         speed_fast: number(root, "minecraft:cooking/speed_default", true, false)?.to_f32()
     }
@@ -282,7 +360,9 @@ pub fn Kinds.new(root: str, mut items: minecraft.items.Items) -> Kinds
     }
     let left = k.table(LEFTOVERS)
     for i in 0..left.len() { for id in left[i].1 { k.kinds[id.to_u64()].leaves = k.find(left[i].0) ?? 0 } }
+    k.each(ENCHANTS) { mut kind, value => kind.enchants = value }
     k.bare = k.table(EMPTY_LISTS)
+    k.rare = k.table(RARE)
     let colors = k.families[0].1.clone()
     for i in 0..colors.len() {
         if k.find("${colors[i]}_dye") is .Some(id) { k.kinds[id.to_u64()].dye = i.to_i32() }
