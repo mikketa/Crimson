@@ -1,0 +1,105 @@
+// Port of net.minecraft.world.ticks.LevelTicks: the ticks that blocks or fluids asked for, in the exact order in which the game runs them.
+// A position keeps the first tick asked for each block or fluid. In a chunk, ticks come by time, then rank, then order of request.
+// Between chunks only rank and order count, even when one tick is late.
+namespace minecraft.ticks
+
+const MOST: u64 = 65536
+
+@derive(Copy)
+pub struct Due { at: minecraft.pos.Pos, kind: u64, when: i64, rank: i32, order: i64 }
+
+@derive(Copy, Eq, Hash)
+struct Place { x: i32, y: i32, z: i32, kind: u64 }
+
+struct Row { x: i32, z: i32, items: Vec<Due> }
+
+pub struct Ticks { rows: Vec<Row>, waiting: Set<Place>, running: Vec<Due>, next: u64 }
+
+pub fn Ticks.new() -> Ticks { Ticks { rows: [], waiting: Set.new(), running: [], next: 0 } }
+
+fn place(p: minecraft.pos.Pos, kind: u64) -> Place { Place { x: p.x, y: p.y, z: p.z, kind: kind } }
+
+fn later(a: Due, b: Due) -> bool {
+    if a.when != b.when { return a.when > b.when }
+    if a.rank != b.rank { a.rank > b.rank } else { a.order > b.order }
+}
+
+pub fn Ticks.is_waiting(t: Ticks, p: minecraft.pos.Pos, kind: u64) -> bool { t.waiting.contains(place(p, kind)) }
+
+pub fn Ticks.runs_now(t: Ticks, p: minecraft.pos.Pos, kind: u64) -> bool {
+    for i in t.next..t.running.len() {
+        if t.running[i].at == p && t.running[i].kind == kind { return true }
+    }
+    false
+}
+
+pub fn Ticks.ask(mut t: Ticks, due: Due) -> bool {
+    if !t.waiting.insert(place(due.at, due.kind)) { return false }
+    let x = due.at.x >> 4
+    let z = due.at.z >> 4
+    let row = t.rows.len()
+    for i in 0..t.rows.len() {
+        if t.rows[i].x == x && t.rows[i].z == z {
+            row = i
+            break
+        }
+    }
+    if row == t.rows.len() { t.rows.push(Row { x: x, z: z, items: [] }) }
+    let low: u64 = 0
+    let high = t.rows[row].items.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if later(t.rows[row].items[middle], due) { low = middle + 1 } else { high = middle }
+    }
+    let _ = try t.rows[row].items.insert(low, due)
+    true
+}
+
+pub fn Ticks.collect(mut t: Ticks, now: i64) {
+    t.running.clear()
+    t.next = 0
+    while t.running.len() < MOST {
+        let best = t.rows.len()
+        for i in 0..t.rows.len() {
+            let head = t.rows[i].items[t.rows[i].items.len() - 1]
+            if head.when > now { continue }
+            if best < t.rows.len() {
+                let first = t.rows[best].items[t.rows[best].items.len() - 1]
+                if head.rank > first.rank || (head.rank == first.rank && head.order > first.order) { continue }
+            }
+            best = i
+        }
+        if best == t.rows.len() { return }
+        if (try t.rows[best].items.pop()).ok() is .Some(due) {
+            let _ = t.waiting.remove(place(due.at, due.kind))
+            t.running.push(due)
+        }
+        if t.rows[best].items.is_empty() { let _ = try t.rows.swap_remove(best) }
+    }
+}
+
+pub fn Ticks.take(mut t: Ticks) -> Option<Due> {
+    if t.next >= t.running.len() { return .None }
+    t.next += 1
+    .Some(t.running[t.next - 1])
+}
+
+pub fn Ticks.count(t: Ticks) -> u64 { t.waiting.len() }
+
+test "ticks run by time, rank and order, and only once by place" {
+    let t = Ticks.new()
+    let p = minecraft.pos.at(1, 2, 3)
+    assert t.ask(Due { at: p, kind: 7, when: 5, rank: 0, order: 0 })
+    assert !t.ask(Due { at: p, kind: 7, when: 1, rank: 0, order: 1 })
+    assert t.ask(Due { at: p.above(), kind: 7, when: 5, rank: -1, order: 2 })
+    assert t.ask(Due { at: p.offset(40, 0, 0), kind: 7, when: 4, rank: 0, order: 3 })
+    t.collect(4)
+    assert t.runs_now(p.offset(40, 0, 0), 7)
+    assert t.take() is .Some(due) && due.order == 3
+    assert t.take().is_none()
+    t.collect(5)
+    assert t.take() is .Some(first) && first.order == 2
+    assert t.is_waiting(p, 7) == false && t.runs_now(p, 7)
+    assert t.take() is .Some(second) && second.order == 0
+    assert t.count() == 0
+}
