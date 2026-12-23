@@ -30,4 +30,7 @@ draw original --seed 1 --chunks 5 --at 200.5,69,200.5 --look -90,-40 --time 1800
 draw plain --seed 1 --chunks 3 --at 200.5,69,200.5 --look 0,-85 --time 6000
 draw original --seed 1 --chunks 4 --dimension nether --at 40.5,36,8.5 --look 220,10 --fade 0.6
 draw original --seed 1 --chunks 4 --dimension end --look 40,-5 --details
+draw original --seed 1 --chunks 3 --bare --fly --at 300.5,170,40.5 --look 60,-15 --time 5000
+draw original --seed 1 --chunks 3 --bare --fly --at 300.5,194,40.5 --look 200,10 --time 13000
+draw original --seed 7 --chunks 3 --dimension nether --time 173
 echo "shaders: $count pictures, identical with the client's own shaders"

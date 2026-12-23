@@ -1,5 +1,5 @@
 // What the sky, the fog and the light look like at a place and a time: port of EnvironmentAttributeSystem, EnvironmentAttributeProbe,
-// SpatialAttributeInterpolator, GaussianSampler and KeyframeTrackSampler, for the attributes that terrain and sky use.
+// SpatialAttributeInterpolator, GaussianSampler and KeyframeTrackSampler, for the attributes that terrain, sky and clouds use.
 // Values come from the dimension, then the biomes around the camera, then the timelines of the dimension, all read from the player's data.
 // `Probe.tick` goes with the tick of the camera and takes the weights of the biomes around it, from `weigh`. Then set `ticks` to the time of the clock.
 // As in the game, `value` only computes a value when a frame asks for it, and blends it with the one of the tick before if it was asked for too.
@@ -25,12 +25,16 @@ pub const BLOCK_LIGHT_TINT: u64 = 14
 pub const SKY_LIGHT_COLOR: u64 = 15
 pub const SKY_LIGHT_FACTOR: u64 = 16
 pub const AMBIENT_LIGHT: u64 = 17
-pub const COUNT: u64 = 18
+pub const CLOUD_COLOR: u64 = 18
+pub const CLOUD_HEIGHT: u64 = 19
+pub const CLOUD_FOG_END: u64 = 20
+pub const COUNT: u64 = 21
 
-const NAMES: [str; 18] = [
+const NAMES: [str; 21] = [
     "fog_color", "fog_start_distance", "fog_end_distance", "sky_fog_end_distance", "water_fog_color", "water_fog_start_distance"
     "water_fog_end_distance", "sky_color", "sunrise_sunset_color", "sun_angle", "moon_angle", "star_angle", "moon_phase", "star_brightness"
-    "block_light_tint", "sky_light_color", "sky_light_factor", "ambient_light_color",
+    "block_light_tint", "sky_light_color", "sky_light_factor", "ambient_light_color", "cloud_color"
+    "cloud_height", "cloud_fog_end_distance",
 ]
 pub const PHASES: [str; 8] = [
     "full_moon", "waning_gibbous", "third_quarter", "waning_crescent", "new_moon", "waxing_crescent", "first_quarter", "waxing_gibbous",
@@ -54,12 +58,12 @@ struct Track { attribute: u64, modifier: Modifier, period: i64, steps: bool, cur
 @derive(Copy)
 pub struct Weight { biome: u64, weight: f64 }
 
-pub struct Environment { skybox: Skybox, base: [[f32; 4]; 18], biomes: Vec<Vec<Change>>, tracks: Vec<Track> }
+pub struct Environment { skybox: Skybox, base: [[f32; 4]; 21], biomes: Vec<Vec<Change>>, tracks: Vec<Track> }
 
 fn kind_of(attribute: u64) -> Kind {
     match attribute {
         0 | 4 | 7 | 14 | 15 | 17 => .Rgb,
-        8 => .Argb,
+        8 | 18 => .Argb,
         9 | 10 | 11 => .Angle,
         12 => .Step,
         _ => .Number,
@@ -70,8 +74,8 @@ fn color(argb: u32) -> [f32; 4] {
     [(argb >> 16 & 255).to_f32() / 255.0, (argb >> 8 & 255).to_f32() / 255.0, (argb & 255).to_f32() / 255.0, (argb >> 24).to_f32() / 255.0]
 }
 
-fn defaults() -> [[f32; 4]; 18] {
-    let out: [[f32; 4]; 18] = [[0.0; 4]; 18]
+fn defaults() -> [[f32; 4]; 21] {
+    let out: [[f32; 4]; 21] = [[0.0; 4]; 21]
     out[FOG_END][0] = 1024.0
     out[SKY_FOG_END][0] = 512.0
     out[WATER_FOG_COLOR] = color(0xFF05_0533)
@@ -80,6 +84,8 @@ fn defaults() -> [[f32; 4]; 18] {
     out[BLOCK_LIGHT_TINT] = color(0xFFFF_D88C)
     out[SKY_LIGHT_COLOR] = color(0xFFFF_FFFF)
     out[SKY_LIGHT_FACTOR][0] = 1.0
+    out[CLOUD_HEIGHT][0] = 192.33
+    out[CLOUD_FOG_END][0] = 2048.0
     out
 }
 
@@ -335,17 +341,17 @@ pub fn Environment.at(e: Environment, attribute: u64, weights: Vec<Weight>, tick
         if t.attribute == attribute { value = t.modifier.apply(attribute, value, t.sample(ticks)) }
     }
     match attribute {
-        2 | 3 | 6 => [minecraft.mth.max(value[0], 0.0), 0.0, 0.0, 0.0],
+        2 | 3 | 6 | 20 => [minecraft.mth.max(value[0], 0.0), 0.0, 0.0, 0.0],
         13 | 16 => [minecraft.mth.clamp(value[0], 0.0, 1.0), 0.0, 0.0, 0.0],
         _ => value,
     }
 }
 
-pub struct Probe { environment: Environment, ticks: i64, weights: Vec<Weight>, last: [[f32; 4]; 18], now: [[f32; 4]; 18], known: [bool; 18], kept: [bool; 18] }
+pub struct Probe { environment: Environment, ticks: i64, weights: Vec<Weight>, last: [[f32; 4]; 21], now: [[f32; 4]; 21], known: [bool; 21], kept: [bool; 21] }
 
 pub fn Probe.new(move environment: Environment) -> Probe {
     Probe {
-        environment: move environment, ticks: 0, weights: [], last: [[0.0; 4]; 18], now: [[0.0; 4]; 18], known: [false; 18], kept: [false; 18]
+        environment: move environment, ticks: 0, weights: [], last: [[0.0; 4]; 21], now: [[0.0; 4]; 21], known: [false; 21], kept: [false; 21]
     }
 }
 
@@ -353,7 +359,7 @@ pub fn Probe.tick(mut p: Probe, move weights: Vec<Weight>) {
     p.weights = move weights
     p.last = p.now
     p.kept = p.known
-    p.known = [false; 18]
+    p.known = [false; 21]
 }
 
 pub fn Probe.value(mut p: Probe, attribute: u64, partial: f32) -> [f32; 4] {

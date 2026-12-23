@@ -1,0 +1,35 @@
+// Which frame of a moving texture is shown: the clock of SpriteContents.AnimationState, one per animated sprite of an atlas.
+// `stroke` says what to draw over the sprite after a tick: a frame, or a mix of two of them, `share` thousandths of the second.
+namespace minecraft.animation
+
+@derive(Copy)
+pub struct Animation { sprite: u64, step: u64 = 0, ticks: i64 = 0, changed: bool = true }
+
+@derive(Copy)
+pub struct Stroke { from: u64, to: u64, share: i32 }
+
+pub fn all(a: minecraft.atlas.Atlas) -> Vec<Animation> {
+    let out: Vec<Animation> = []
+    for i in 0..a.sprites.len() {
+        if a.sprites[i].animated { out.push(Animation { sprite: i }) }
+    }
+    out
+}
+
+pub fn Animation.tick(mut a: Animation, s: minecraft.atlas.Sprite) {
+    a.ticks += 1
+    a.changed = false
+    let old = s.steps[a.step]
+    if a.ticks < old.ticks { return }
+    a.step = (a.step + 1) % s.steps.len()
+    a.ticks = 0
+    a.changed = s.steps[a.step].frame != old.frame
+}
+
+pub fn Animation.stroke(a: Animation, s: minecraft.atlas.Sprite) -> Option<Stroke> {
+    if !s.blends && !a.changed { return .None }
+    let now = s.steps[a.step]
+    let share = (a.ticks.to_f32() / now.ticks.to_f32() * 1000.0).to_i32()
+    let next = if s.blends { s.steps[(a.step + 1) % s.steps.len()] } else { now }
+    .Some(Stroke { from: now.frame, to: next.frame, share: share })
+}

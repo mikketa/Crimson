@@ -43,14 +43,17 @@ pub extern service Sdl {
     fn download(pass: u64, @ptr from: [u64], @ptr to: [u64]) = "SDL_DownloadFromGPUTexture";
     fn end_copy(pass: u64) = "SDL_EndGPUCopyPass";
     fn draw(commands: u64, @ptr targets: [u64], count: u32, @ptr depth: [u64]) -> u64 = "SDL_BeginGPURenderPass";
+    fn draw_flat(commands: u64, @ptr targets: [u64], count: u32, depth: u64) -> u64 = "SDL_BeginGPURenderPass";
     fn end_draw(pass: u64) = "SDL_EndGPURenderPass";
     fn use_pipeline(pass: u64, pipeline: u64) = "SDL_BindGPUGraphicsPipeline";
     fn use_vertices(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUVertexBuffers";
     fn use_indices(pass: u64, @ptr binding: [u64], size: u32) = "SDL_BindGPUIndexBuffer";
     fn vertex_texture(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUVertexSamplers";
+    fn vertex_table(pass: u64, slot: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers";
     fn fragment_texture(pass: u64, slot: u32, @ptr binding: [u64], count: u32) = "SDL_BindGPUFragmentSamplers";
     fn vertex_values(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUVertexUniformData";
     fn fragment_values(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUFragmentUniformData";
     fn triangles(pass: u64, indices: u32, instances: u32, first: u32, vertex: i32, instance: u32) = "SDL_DrawGPUIndexedPrimitives";
+    fn corners(pass: u64, count: u32, instances: u32, first: u32, instance: u32) = "SDL_DrawGPUPrimitives";
     fn blit(commands: u64, @ptr info: [u64]) = "SDL_BlitGPUTexture";
 }

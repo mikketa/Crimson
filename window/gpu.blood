@@ -18,7 +18,7 @@ pub struct Broken { what: str }
 pub enum Blend { Opaque, Translucent, Glowing }
 
 @derive(Copy)
-pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32 }
+pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32, tables: u32 = 0, onto_texture: bool = false }
 
 @derive(Copy)
 pub struct Gpu { device: u64, window: u64, screen: bool, format: u32 }
@@ -66,7 +66,7 @@ fn Gpu.shader(g: Gpu, path: str, fragment: bool, look: Look) -> u64 needs { wind
     let held = window.sdl.Sdl.copy_bytes(window.sdl.Sdl.allocate(code.len()), code, code.len())
     let samplers = if fragment { look.samplers } else if look.terrain { 1 } else { 0 }
     let values = if fragment { look.fragment_values } else { look.vertex_values }
-    let info = [code.len(), held, c"main".as_ptr(), two(SPIRV, if fragment { 1 } else { 0 }), two(samplers, 0), two(0, values), 0]
+    let info = [code.len(), held, c"main".as_ptr(), two(SPIRV, if fragment { 1 } else { 0 }), two(samplers, 0), two(if fragment { 0 } else { look.tables }, values), 0]
     let shader = window.sdl.Sdl.shader(g.device, info)
     window.sdl.Sdl.free(held)
     if shader == 0 { fail why("read the shader ${path}") }
@@ -96,8 +96,8 @@ pub fn Gpu.pipeline(g: Gpu, folder: str, vertex: str, fragment: str, look: Look)
     let colors = words(blending(look.blend, g.format))
     let tests: u64 = if look.depth { 0x0101_0000 } else { 0 }
     let info = [
-        first, second, buffers, 1, fields, if look.terrain { 4 } else { 3 }, 0, two(2, 0), 0, two(0, 0x0100), 0, two(0, if look.depth { 7 } else { 0 })
-        0, 0, 0, 0, tests, colors, two(1, DEPTHS), 1, 0,
+        first, second, buffers, 1, fields, if look.terrain { 4 } else { 3 }, 0, two(if look.onto_texture { 0 } else { 2 }, 0), 0, two(0, 0x0100), 0, two(0, if look.depth { 7 } else { 0 })
+        0, 0, 0, 0, tests, colors, two(1, DEPTHS), if look.onto_texture { 0 } else { 1 }, 0,
     ]
     let pipeline = window.sdl.Sdl.pipeline(g.device, info)
     for held in [buffers, fields, colors] { window.sdl.Sdl.free(held) }
@@ -111,8 +111,8 @@ pub fn Gpu.sampler(g: Gpu, linear: bool, repeats: bool) -> u64 needs { window.sd
     window.sdl.Sdl.sampler(g.device, [filter, filter, filter, edge, edge, edge, 0, 0, 0, 0, 1000.0f32.to_bits(), 0, 0])
 }
 
-pub fn Gpu.texture(g: Gpu, width: u32, height: u32, levels: u32) -> u64 needs { window.sdl.Sdl } {
-    window.sdl.Sdl.texture(g.device, [0, COLORS, 1, width, height, 1, levels, 0, 0])
+pub fn Gpu.texture(g: Gpu, width: u32, height: u32, levels: u32, drawn: bool = false) -> u64 needs { window.sdl.Sdl } {
+    window.sdl.Sdl.texture(g.device, [0, COLORS, if drawn { 3 } else { 1 }, width, height, 1, levels, 0, 0])
 }
 
 pub fn Gpu.target(g: Gpu, width: u32, height: u32) -> Target needs { window.sdl.Sdl } {
@@ -139,8 +139,12 @@ pub fn Gpu.paint(g: Gpu, pass: u64, texture: u64, level: u32, width: u32, height
     window.sdl.Sdl.drop_transfer(g.device, staged)
 }
 
-pub fn Gpu.buffer(g: Gpu, pass: u64, values: [u32], indices: bool) -> u64 needs { window.sdl.Sdl } {
-    let buffer = window.sdl.Sdl.buffer(g.device, [if indices { 2 } else { 1 }, (values.len() * 4).to_u32(), 0])
+pub const VERTICES: u32 = 1
+pub const INDICES: u32 = 2
+pub const TABLE: u32 = 8
+
+pub fn Gpu.buffer(g: Gpu, pass: u64, values: [u32], use: u32) -> u64 needs { window.sdl.Sdl } {
+    let buffer = window.sdl.Sdl.buffer(g.device, [use, (values.len() * 4).to_u32(), 0])
     g.refill(pass, buffer, values)
     buffer
 }
@@ -158,6 +162,10 @@ pub fn Gpu.drop(g: Gpu, buffer: u64) needs { window.sdl.Sdl } {
 pub fn begin(commands: u64, t: Target, color: [f32; 3]) -> u64 needs { window.sdl.Sdl } {
     let colors = [t.color, 0, reals(color[0], color[1]), reals(color[2], 0.0), 1, 0, 0, 0]
     window.sdl.Sdl.draw(commands, colors, 1, [t.depth, two(0, 1), two(1, 2), 1])
+}
+
+pub fn begin_level(commands: u64, texture: u64, level: u32) -> u64 needs { window.sdl.Sdl } {
+    window.sdl.Sdl.draw_flat(commands, [texture, two(level, 0), 0, 0, 0, 0, 0, 0], 1, 0)
 }
 
 pub fn Gpu.show(g: Gpu, commands: u64, t: Target) -> bool needs { window.sdl.Sdl } {

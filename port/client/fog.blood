@@ -7,7 +7,7 @@
 namespace minecraft.fog
 
 @derive(Copy)
-pub struct Fog { color: [f32; 3], start: f32, end: f32, far_start: f32, far_end: f32, sky_end: f32 }
+pub struct Fog { color: [f32; 3], start: f32, end: f32, far_start: f32, far_end: f32, sky_end: f32, clouds_end: f32 }
 
 @derive(Copy)
 pub struct Lighting { flicker: f32 = 0.0 }
@@ -47,15 +47,16 @@ fn open_air(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, chun
     mixed(1.0f32 - minecraft.libm.pow(share.to_f64(), 0.25).to_f32(), color, p.value(minecraft.environment.SKY_COLOR, partial))
 }
 
-pub fn Fog.at(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, chunks: i32, min_y: i32, vision: f32, partial: f32) -> Fog {
+pub fn Fog.at(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, chunks: i32, clouds: i32, min_y: i32, vision: f32, partial: f32) -> Fog {
     let blocks = (chunks * 16).to_f32()
-    let f = Fog { color: [0.0; 3], start: 0.0, end: 0.0, far_start: blocks - minecraft.mth.clamp(blocks / 10.0, 4.0, 64.0), far_end: blocks, sky_end: 0.0 }
+    let f = Fog { color: [0.0; 3], start: 0.0, end: 0.0, far_start: blocks - minecraft.mth.clamp(blocks / 10.0, 4.0, 64.0), far_end: blocks, sky_end: 0.0, clouds_end: 0.0 }
     match c.medium {
         .Air => {
             f.color = open_air(c, mut p, chunks, partial)
             f.start = p.value(minecraft.environment.FOG_START, partial)[0]
             f.end = p.value(minecraft.environment.FOG_END, partial)[0]
             f.sky_end = minecraft.mth.min(blocks, p.value(minecraft.environment.SKY_FOG_END, partial)[0])
+            f.clouds_end = minecraft.mth.min((clouds * 16).to_f32(), p.value(minecraft.environment.CLOUD_FOG_END, partial)[0])
         },
         .Water => {
             f.color = rgb(p.value(minecraft.environment.WATER_FOG_COLOR, partial))
@@ -75,6 +76,7 @@ pub fn Fog.at(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, ch
             f.sky_end = 2.0
         },
     }
+    if !(c.medium is .Air) { f.clouds_end = f.end }
     let dark = minecraft.mth.clamp((32.0f32 + min_y.to_f32() - c.at.y.to_f32()) / 32.0, 0.0, 1.0)
     if dark > 0.0 && c.medium is .Air | .Water {
         let left = (1.0f32 - dark) * (1.0f32 - dark)

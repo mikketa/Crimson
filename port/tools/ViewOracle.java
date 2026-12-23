@@ -11,13 +11,15 @@ import com.mojang.renderpearl.api.commands.*;
 import com.mojang.renderpearl.api.device.*;
 import com.mojang.renderpearl.api.pipeline.*;
 import com.mojang.renderpearl.api.textures.*;
-import java.io.PrintStream;
+import java.awt.image.BufferedImage;
+import java.io.*;
 import java.lang.reflect.*;
 import java.nio.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.ReentrantLock;
+import javax.imageio.ImageIO;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.*;
 import net.minecraft.client.gui.*;
@@ -40,6 +42,7 @@ import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.*;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.util.*;
+import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.*;
 import net.minecraft.world.attribute.*;
 import net.minecraft.world.clock.WorldClock;
@@ -58,6 +61,7 @@ import org.joml.Vector4f;
 public class ViewOracle {
     static final String[] DIMENSIONS = {"overworld", "the_nether", "the_end"};
     static final List<GpuBuffer> DRAWN = new ArrayList<>();
+    static final List<ByteBuffer> MAPPED = new ArrayList<>();
     static final List<float[]> TRANSFORMS = new ArrayList<>();
     static Minecraft client;
     static Options options;
@@ -69,7 +73,11 @@ public class ViewOracle {
     record Buffer(long size, int usage, float[] floats) implements GpuBuffer {
         @Override public boolean isClosed() { return false; }
         @Override public void close() {}
-        @Override public GpuBufferSlice.MappedView map(long offset, long length, boolean read, boolean write) { throw new UnsupportedOperationException(); }
+        @Override public GpuBufferSlice.MappedView map(long offset, long length, boolean read, boolean write) {
+            ByteBuffer data = ByteBuffer.allocateDirect((int) length).order(ByteOrder.nativeOrder());
+            MAPPED.add(data);
+            return new GpuBufferSlice.MappedView(slice(offset, length), data, () -> {});
+        }
     }
 
     static class Transforms extends DynamicGpuData {
@@ -325,11 +333,13 @@ public class ViewOracle {
                 Vector4f forward = (Vector4f) PlayerOracle.get(state.cullFrustum, "viewVector");
                 sight = mix(all(sight, forward.x, forward.y, forward.z), p.getWaterVision());
                 FogData f = fogs.setupFog(camera, chunks, timer, 0.0F, level);
-                colors = all(colors, f.color.x, f.color.y, f.color.z, f.environmentalStart, f.environmentalEnd, f.renderDistanceStart, f.renderDistanceEnd, f.skyEnd);
+                colors = all(colors, f.color.x, f.color.y, f.color.z, f.environmentalStart, f.environmentalEnd, f.renderDistanceStart, f.renderDistanceEnd, f.skyEnd, f.cloudEnd);
                 LightmapRenderState lamp = new LightmapRenderState();
                 put(LightmapRenderStateExtractor.class, light, "needsUpdate", true);
                 light.extract(lamp, 1.0F);
                 colors = mix(vector(vector(vector(mix(colors, lamp.blockFactor), lamp.blockLightTint), lamp.skyLightColor), lamp.ambientColor), lamp.skyFactor);
+                Vector4f cloud = ARGB.vector4fFromARGB32(ARGB.colorFromVector4f(camera.attributeProbe().getValue(EnvironmentAttributes.CLOUD_COLOR, partial)));
+                colors = all(colors, cloud.x, cloud.y, cloud.z, cloud.w, camera.attributeProbe().getValue(EnvironmentAttributes.CLOUD_HEIGHT, partial));
                 SkyRenderState skies = new SkyRenderState();
                 sky.extractRenderState(level, partial, camera, skies);
                 RenderSystem.getModelViewStack().pushMatrix();
@@ -355,6 +365,39 @@ public class ViewOracle {
             h = h * 31 + (SectionPos.x(node) + 5000) * 100000 + (SectionPos.z(node) + 5000) * 10 + SectionPos.y(node) + 100000;
         }
         return h;
+    }
+
+    static void clouds(int seed) throws Exception {
+        RandomSource r = Oracle.source(false, 7000 + seed);
+        int width = 16 + r.nextInt(40), height = 3 + r.nextInt(width - 3), full = r.nextInt(101);
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            image.setRGB(x, y, (PlayerOracle.chance(r, full) ? 6 + r.nextInt(250) : r.nextInt(14)) << 24);
+        }
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+        ResourceManager resources = stub(ResourceManager.class, Map.of("open", a -> new ByteArrayInputStream(png.toByteArray())));
+        CloudRenderer clouds = new CloudRenderer();
+        put(CloudRenderer.class, clouds, "texture", ((Optional<?>) method(CloudRenderer.class, "prepare", ResourceManager.class, ProfilerFiller.class).invoke(clouds, resources, null)).orElseThrow());
+        for (int step = 0; step < 8; step++) {
+            float bottom = r.nextFloat() * 300.0F - 50.0F;
+            int range = 2 + r.nextInt(step == 0 ? 127 : 20);
+            double far = step % 2 == 0 ? 300.0 : 6.0e7;
+            double x = (r.nextDouble() - 0.5) * far;
+            double y = PlayerOracle.chance(r, 40) ? (double) bottom + r.nextDouble() * 5.0 : r.nextDouble() * 400.0 - 60.0;
+            double z = (r.nextDouble() - 0.5) * far;
+            long time = (long) r.nextInt(2000000000) * r.nextInt(6);
+            clouds.markForRebuild();
+            MAPPED.clear();
+            clouds.prepare(-1, CloudStatus.FANCY, bottom, range, new Vec3(x, y, z), time, r.nextFloat());
+            ByteBuffer faces = MAPPED.get(0);
+            int count = (Integer) PlayerOracle.get(clouds, "quadCount");
+            long h = 0;
+            for (int i = 0; i < count * 3; i++) h = h * 31 + (faces.get(i) & 255);
+            float[] corner = new float[3];
+            if (count > 0) for (int i = 0; i < 3; i++) corner[i] = MAPPED.get(1).getFloat(16 + i * 4);
+            Oracle.line("view_clouds", count == 0 ? 0 : all(h * 31 + count, corner));
+        }
     }
 
     static void sections(int seed) throws Exception {
@@ -424,6 +467,7 @@ public class ViewOracle {
         ShapesOracle.warm(factory);
         for (int seed = 0; seed < 24; seed++) walk(factory, seed);
         for (int seed = 0; seed < 60; seed++) sections(seed);
+        for (int seed = 0; seed < 40; seed++) clouds(seed);
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(Oracle.OUT); }
         System.exit(0);
     }

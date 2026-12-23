@@ -1,0 +1,92 @@
+// Port of CloudRenderer for fancy clouds: which faces of the cells around the camera are drawn, and where.
+// A face is one word: the halves of x and z in cells, a byte each, then a byte with the side, 16 for a face seen from inside and the last bits of z and x.
+// The two bytes are too short for more than 256 cells, as in the game.
+namespace minecraft.clouds
+
+pub const THICKNESS: f32 = 4.0
+const CELL: f32 = 12.0
+
+@derive(Copy, Eq)
+pub enum Side { Above, Inside, Below }
+
+@derive(Copy)
+pub struct Spot { x: i32, z: i32, corner: [f32; 3], side: Side }
+
+pub struct Clouds { width: i32, height: i32, cells: Vec<u8> }
+
+fn is_empty(i: minecraft.png.Image, x: i32, y: i32) -> bool { i.at(x.to_u64(), y.to_u64()) >> 24 < 10 }
+
+pub fn Clouds.new(i: minecraft.png.Image) -> Clouds {
+    let width = i.width.to_i32()
+    let height = i.height.to_i32()
+    let cells: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let cell: u8 = 0
+            if !is_empty(i, x, y) {
+                cell = 16
+                if is_empty(i, x, minecraft.mth.floor_mod(y - 1, height)) { cell |= 8 }
+                if is_empty(i, minecraft.mth.floor_mod(x + 1, height), y) { cell |= 4 }
+                if is_empty(i, x, minecraft.mth.floor_mod(y + 1, height)) { cell |= 2 }
+                if is_empty(i, minecraft.mth.floor_mod(x - 1, height), y) { cell |= 1 }
+            }
+            cells.push(cell)
+        }
+    }
+    Clouds { width: width, height: height, cells: move cells }
+}
+
+pub fn Clouds.spot(c: Clouds, bottom: f32, at: minecraft.phys.Vec3, time: i64, partial: f32) -> Spot {
+    let low = (bottom.to_f64() - at.y).to_f32()
+    let moved = (time % (c.width.to_i64() * 400)).to_f32() + partial
+    let x = at.x + (moved * 0.030000001f32).to_f64()
+    let z = at.z + 3.96f32.to_f64()
+    let across = c.width.to_f64() * 12.0
+    let along = c.height.to_f64() * 12.0
+    x = x - minecraft.mth.floor(x / across).to_f64() * across
+    z = z - minecraft.mth.floor(z / along).to_f64() * along
+    let cell_x = minecraft.mth.floor(x / 12.0)
+    let cell_z = minecraft.mth.floor(z / 12.0)
+    let in_x = (x - (cell_x.to_f32() * CELL).to_f64()).to_f32()
+    let in_z = (z - (cell_z.to_f32() * CELL).to_f64()).to_f32()
+    Spot { x: cell_x, z: cell_z, corner: [-in_x, low, -in_z], side: if low + THICKNESS < 0.0 { .Above } else if low > 0.0 { .Below } else { .Inside } }
+}
+
+fn face(x: i32, z: i32, flags: i32) -> u32 {
+    ((x >> 1 & 255) | (z >> 1 & 255) << 8 | (flags | (x & 1) << 7 | (z & 1) << 6) << 16).to_u32()
+}
+
+pub fn Clouds.faces(c: Clouds, s: Spot, range: i32) -> Vec<u32> {
+    let radius = ((range * 16).to_f32() / CELL).ceil().to_i32()
+    let out: Vec<u32> = []
+    for ring in 0..=radius * 2 {
+        for x in -ring..=ring {
+            let z = ring - x.abs()
+            if z > radius || x * x + z * z > radius * radius { continue }
+            if z != 0 { c.cell(s, x, -z, mut out) }
+            c.cell(s, x, z, mut out)
+        }
+    }
+    out
+}
+
+fn Clouds.cell(c: Clouds, s: Spot, x: i32, z: i32, mut out: Vec<u32>) {
+    let at = minecraft.mth.floor_mod(s.x + x, c.width) + minecraft.mth.floor_mod(s.z + z, c.height) * c.width
+    let cell = c.cells[at.to_u64()]
+    if cell == 0 { return }
+    if s.side != .Below { out.push(face(x, z, 1)) }
+    if s.side != .Above { out.push(face(x, z, 0)) }
+    if cell & 8 != 0 && z > 0 { out.push(face(x, z, 2)) }
+    if cell & 2 != 0 && z < 0 { out.push(face(x, z, 3)) }
+    if cell & 1 != 0 && x > 0 { out.push(face(x, z, 4)) }
+    if cell & 4 != 0 && x < 0 { out.push(face(x, z, 5)) }
+    if x.abs() <= 1 && z.abs() <= 1 {
+        for side in 0..6i32 { out.push(face(x, z, side | 16)) }
+    }
+}
+
+pub fn shown_color(c: [f32; 4]) -> [f32; 4] {
+    let out = c
+    for v in mut out { v = minecraft.mth.floor((v * 255.0).to_f64()).to_f32() / 255.0 }
+    out
+}

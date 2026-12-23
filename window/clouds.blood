@@ -1,0 +1,35 @@
+// Draws the clouds of minecraft.clouds. Their faces stay on the card until the camera enters another cell, or goes through them.
+// The card makes the corners of each face from its word.
+namespace window.clouds
+
+const LARGEST: u64 = 65536
+
+@derive(Copy)
+pub struct Cover { spot: minecraft.clouds.Spot, color: [f32; 4], range: i32 }
+
+pub struct Sky { clouds: minecraft.clouds.Clouds, look: u64, faces: u64, count: u64, last: Option<minecraft.clouds.Spot> }
+
+pub fn Sky.new(image: minecraft.png.Image, look: u64) -> Sky { Sky { clouds: minecraft.clouds.Clouds.new(image), look: look, faces: 0, count: 0, last: .None } }
+
+pub fn Sky.prepare(mut s: Sky, g: window.gpu.Gpu, pass: u64, c: Cover) needs { window.sdl.Sdl } {
+    if s.last is .Some(l) && l.x == c.spot.x && l.z == c.spot.z && l.side == c.spot.side { return }
+    s.last = .Some(c.spot)
+    let faces = s.clouds.faces(c.spot, c.range)
+    g.drop(s.faces)
+    s.faces = if faces.is_empty() { 0 } else { g.buffer(pass, faces, window.gpu.TABLE) }
+    s.count = faces.len()
+}
+
+pub fn Sky.draw(s: Sky, commands: u64, pass: u64, c: Cover) needs { window.sdl.Sdl } {
+    if s.count == 0 { return }
+    window.sdl.Sdl.use_pipeline(pass, s.look)
+    window.sdl.Sdl.vertex_table(pass, 0, [s.faces], 1)
+    let at = c.spot.corner
+    window.sdl.Sdl.vertex_values(commands, 1, [c.color[0], c.color[1], c.color[2], c.color[3], at[0], at[1], at[2], 0.0], 32)
+    let first: u64 = 0
+    while first < s.count {
+        let some = std.num.min(s.count - first, LARGEST)
+        window.sdl.Sdl.triangles(pass, (some * 6).to_u32(), 1, 0, (first * 4).to_i32(), 0)
+        first += some
+    }
+}

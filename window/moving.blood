@@ -1,0 +1,100 @@
+// The textures that move, like water, lava, fire and portals: every frame of every one lies in a second texture, and a small drawing puts the current one,
+// or a mix of two, over its place in the atlas, at each level and with the edge that surrounds sprites. Ticks only move the clocks: a frame draws what changed.
+namespace window.moving
+
+const TALLEST: u64 = 4096
+
+@derive(Copy)
+struct Source { x: u64, y: u64 }
+
+pub struct Moving { atlas: minecraft.atlas.Atlas, clocks: Vec<minecraft.animation.Animation>, waiting: Vec<Option<minecraft.animation.Stroke>>, sources: Vec<Source>, frames: u64, look: u64 }
+
+fn moving_only(a: minecraft.atlas.Atlas) -> minecraft.atlas.Atlas {
+    let out = minecraft.atlas.Atlas { width: a.width, height: a.height, mip_level: a.mip_level, padding: a.padding, sprites: [], names: Map.new() }
+    for s in a.sprites {
+        if !s.animated { continue }
+        out.sprites.push(minecraft.atlas.Sprite {
+            name: s.name.clone(), width: s.width, height: s.height, frames: s.frames.clone(), steps: s.steps.clone(), blends: s.blends, row: s.row, animated: true
+            transparency: s.transparency, strategy: s.strategy, bias: s.bias, levels: s.levels.clone(), x: s.x, y: s.y
+        })
+    }
+    out
+}
+
+fn lay_out(a: minecraft.atlas.Atlas, clocks: Vec<minecraft.animation.Animation>) -> (Vec<Source>, u64, u64) {
+    let sources: Vec<Source> = []
+    let next = Source { x: 0, y: 0 }
+    let wide: u64 = 0
+    let height: u64 = 1
+    for c in clocks {
+        let image: view minecraft.png.Image = a.sprites[c.sprite].levels[0]
+        if next.y != 0 && next.y + image.height > TALLEST {
+            next = Source { x: next.x + wide, y: 0 }
+            wide = 0
+        }
+        sources.push(next)
+        next.y += image.height
+        wide = std.num.max(wide, image.width)
+        height = std.num.max(height, next.y)
+    }
+    (move sources, std.num.max(next.x + wide, 1), height)
+}
+
+pub fn Moving.new(g: window.gpu.Gpu, pass: u64, from: minecraft.atlas.Atlas, look: u64) -> Moving needs { window.sdl.Sdl } {
+    let a = moving_only(from)
+    let clocks = minecraft.animation.all(a)
+    let waiting: Vec<Option<minecraft.animation.Stroke>> = Vec.filled(clocks.len(), .None)
+    let (sources, width, height) = lay_out(a, clocks)
+    let unit = 1u64 << a.mip_level
+    width = (width + unit - 1) / unit * unit
+    height = (height + unit - 1) / unit * unit
+    let frames = g.texture(width.to_u32(), height.to_u32(), a.mip_level.to_u32() + 1)
+    for level in 0..=a.mip_level {
+        let all = minecraft.png.Image.filled(width >> level, height >> level, 0)
+        for i in 0..clocks.len() {
+            let image: view minecraft.png.Image = a.sprites[clocks[i].sprite].levels[level]
+            for y in 0..image.height {
+                let to = (sources[i].x >> level) + ((sources[i].y >> level) + y) * all.width
+                for x in 0..image.width { all.pixels[to + x] = image.at(x, y) }
+            }
+        }
+        g.paint(pass, frames, level.to_u32(), all.width.to_u32(), all.height.to_u32(), window.scene.rgba(all))
+    }
+    for s in mut a.sprites { s.levels = [] }
+    Moving { atlas: move a, clocks: move clocks, waiting: move waiting, sources: move sources, frames: frames, look: look }
+}
+
+pub fn Moving.tick(mut m: Moving) {
+    for i in 0..m.clocks.len() {
+        m.clocks[i].tick(m.atlas.sprites[m.clocks[i].sprite])
+        if m.clocks[i].stroke(m.atlas.sprites[m.clocks[i].sprite]) is .Some(stroke) { m.waiting[i] = .Some(stroke) }
+    }
+}
+
+pub fn Moving.draw(mut m: Moving, commands: u64, atlas: u64, sampler: u64) needs { window.sdl.Sdl } {
+    if (m.waiting.all { w => w is .None }) { return }
+    let a: view minecraft.atlas.Atlas = m.atlas
+    for level in 0..=a.mip_level {
+        let pass = window.gpu.begin_level(commands, atlas, level.to_u32())
+        window.sdl.Sdl.use_pipeline(pass, m.look)
+        window.sdl.Sdl.fragment_texture(pass, 0, [m.frames, sampler], 1)
+        for i in 0..m.clocks.len() {
+            let .Some(stroke) = m.waiting[i] else { continue }
+            let s: view minecraft.atlas.Sprite = a.sprites[m.clocks[i].sprite]
+            let edge = a.padding.to_f32()
+            window.sdl.Sdl.vertex_values(commands, 0, [
+                (s.x >> level).to_f32(), (s.y >> level).to_f32(), (s.width + a.padding * 2 >> level).to_f32(), (s.height + a.padding * 2 >> level).to_f32()
+                (a.width >> level).to_f32(), (a.height >> level).to_f32(), edge / s.width.to_f32(), edge / s.height.to_f32(),
+            ], 32)
+            let values: Vec<f32> = [level.to_f32(), 0.0, (s.width >> level).to_f32(), (s.height >> level).to_f32()]
+            for frame in [stroke.from, stroke.to] {
+                values.push((m.sources[i].x + frame % s.row * s.width >> level).to_f32())
+                values.push((m.sources[i].y + frame / s.row * s.height >> level).to_f32())
+            }
+            window.sdl.Sdl.fragment_values(commands, 0, values, 32)
+            window.sdl.Sdl.corners(pass, 6, 1, (stroke.share << 3).to_u32(), 0)
+        }
+        window.sdl.Sdl.end_draw(pass)
+    }
+    for w in mut m.waiting { w = .None }
+}

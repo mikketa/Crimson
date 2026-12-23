@@ -1,9 +1,16 @@
 // Prints the block atlas, the models of every state and the vertices of sections from the client's own classes, in the same order as parity/mesh.blood.
 // No window is opened: the few client objects that need one are made without their constructor. Arguments: client jar, output file, sections written by `crimson parity-mesh`.
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Transparency;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.serialization.JsonOps;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -48,6 +55,8 @@ import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.LegacyStuffWrapper;
+import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
+import net.minecraft.client.resources.metadata.animation.FrameSize;
 import net.minecraft.client.resources.model.BlockStateModelLoader;
 import net.minecraft.client.resources.model.ClientItemInfoLoader;
 import net.minecraft.client.resources.model.ModelBakery;
@@ -93,6 +102,7 @@ import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
@@ -150,6 +160,60 @@ public class MeshOracle {
         put(null, Minecraft.class, "instance", client);
     }
 
+    static long animation(SpriteContents c) throws Exception {
+        Map<Object, Integer> frames = new IdentityHashMap<>();
+        Int2ObjectMap<GpuTextureView> views = new Int2ObjectOpenHashMap<>();
+        for (int f : c.getUniqueFrames()) {
+            GpuTextureView view = ViewOracle.stub(GpuTextureView.class, Map.of());
+            views.put(f, view);
+            frames.put(view, f);
+        }
+        long[] h = {0};
+        RenderPass pass = ViewOracle.stub(RenderPass.class, Map.of(
+            "setUniform", a -> a[1] instanceof GpuTextureView view ? h[0] = mix(h[0], (long) frames.get(view)) : null,
+            "draw", a -> h[0] = mix(h[0], (long) ((Integer) a[2] >> 3))));
+        put(null, RenderSystem.class, "fallbackPipelineCache", new ViewOracle.Pipelines());
+        var constructor = SpriteContents.AnimationState.class.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        var state = (SpriteContents.AnimationState) constructor.newInstance(c, field(SpriteContents.class, "animatedTexture").get(c), views, null);
+        for (int i = 0; i < 2000; i++) {
+            state.tick();
+            if (state.needsToDraw()) state.drawToAtlas(pass, null);
+            h[0] = mix(h[0], 5L);
+        }
+        return h[0];
+    }
+
+    static void dumpAnimations() throws Exception {
+        RandomSource r = new LegacyRandomSource(263);
+        for (int n = 0; n < 200; n++) {
+            int across = 1 + r.nextInt(3), down = 1 + r.nextInt(6);
+            String text = "{\"frametime\":" + (1 + r.nextInt(5)) + ",\"interpolate\":" + (r.nextInt(2) == 0);
+            if (r.nextInt(3) != 0) text += ",\"width\":" + (4 + r.nextInt(2) * 4);
+            if (r.nextInt(3) != 0) text += ",\"height\":" + (4 + r.nextInt(2) * 4);
+            if (r.nextInt(4) != 0) {
+                text += ",\"frames\":[";
+                for (int i = 0, count = 1 + r.nextInt(8); i < count; i++) {
+                    int frame = r.nextInt(across * down);
+                    if (i > 0) text += ",";
+                    text += r.nextInt(2) == 0 ? "" + frame : "{\"index\":" + frame + ",\"time\":" + (1 + r.nextInt(4)) + "}";
+                }
+                text += "]";
+            }
+            var section = AnimationMetadataSection.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(text + "}")).getOrThrow();
+            FrameSize size = section.calculateFrameSize(across * 8, down * 8);
+            if (across * 8 % size.width() != 0 || down * 8 % size.height() != 0) {
+                line("made_animation", (size.width() * 1000L + size.height()) * 31);
+                continue;
+            }
+            NativeImage image = new NativeImage(across * 8, down * 8, true);
+            SpriteContents c = new SpriteContents(
+                Identifier.withDefaultNamespace("made"), size, image, Optional.of(section), List.of(), Optional.empty());
+            line("made_animation", mix(c.width() * 1000L + c.height(), c.isAnimated() ? animation(c) : 0L));
+            image.close();
+        }
+    }
+
     static void dumpAtlas(SpriteLoader.Preparations atlas) throws Exception {
         List<TextureAtlasSprite> sprites = new ArrayList<>(atlas.regions().values());
         sprites.sort(Comparator.comparing(s -> s.contents().name().getPath()));
@@ -170,6 +234,7 @@ public class MeshOracle {
                     for (int x = 0; x < image.getWidth(); x++) p = mix(p, image.getPixel(x, y) & 0xFFFFFFFFL);
                 line("pixels", p);
             }
+            if (c.isAnimated()) line("animation", animation(c));
         }
     }
 
@@ -450,6 +515,7 @@ public class MeshOracle {
         SpriteLoader.Preparations blocks = stitch(resources, AtlasIds.BLOCKS, TextureAtlas.LOCATION_BLOCKS);
         SpriteLoader.Preparations items = stitch(resources, AtlasIds.ITEMS, TextureAtlas.LOCATION_ITEMS);
         dumpAtlas(blocks);
+        dumpAnimations();
         MaterialBaker materials = new MaterialBaker(blocks, items);
         ModelBakery.BakingResult baked = bake(resources, materials);
         BlockStateModelSet models = new BlockStateModelSet(baked.blockStateModels(), baked.missingModels().block());

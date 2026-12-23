@@ -4,6 +4,47 @@ namespace minecraft.mesh_parity
 
 fn mix_f(h: u64, v: f32) -> u64 { minecraft.parity.mix(h, v.to_bits().to_u64()) }
 
+fn dump_animation(s: minecraft.atlas.Sprite, i: u64) -> u64 {
+    let a = minecraft.animation.Animation { sprite: i }
+    let h: u64 = 0
+    for _ in 0..2000u64 {
+        a.tick(s)
+        if a.stroke(s) is .Some(stroke) {
+            h = minecraft.parity.mix(h, stroke.from)
+            if s.blends { h = minecraft.parity.mix(h, stroke.to) }
+            h = minecraft.parity.mix(h, stroke.share.to_u64())
+        }
+        h = minecraft.parity.mix(h, 5)
+    }
+    h
+}
+
+fn dump_animations(mut b: std.bytes.Bytes) fails { std.json.Bad, std.Malformed } {
+    let r = minecraft.random.RandomSource.legacy(263)
+    for _ in 0..200u64 {
+        let across = 1 + r.next_int_bounded(3)
+        let down = 1 + r.next_int_bounded(6)
+        let text = "{\"frametime\":${1 + r.next_int_bounded(5)},\"interpolate\":${r.next_int_bounded(2) == 0}"
+        if r.next_int_bounded(3) != 0 { text = "$text,\"width\":${4 + r.next_int_bounded(2) * 4}" }
+        if r.next_int_bounded(3) != 0 { text = "$text,\"height\":${4 + r.next_int_bounded(2) * 4}" }
+        if r.next_int_bounded(4) != 0 {
+            text = "$text,\"frames\":["
+            for i in 0..1 + r.next_int_bounded(8) {
+                let frame = r.next_int_bounded(across * down)
+                if i > 0 { text = "$text," }
+                text = if r.next_int_bounded(2) == 0 { "$text$frame" } else { "$text{\"index\":$frame,\"time\":${1 + r.next_int_bounded(4)}}" }
+            }
+            text = "$text]"
+        }
+        let s = minecraft.atlas.missing()
+        s.width = (across * 8).to_u64()
+        s.height = (down * 8).to_u64()
+        let bytes = std.bytes.of_str("$text}")
+        let _ = s.read_animation(std.json.Cursor.new(bytes))?
+        minecraft.parity.line(mut b, "made_animation", minecraft.parity.mix(s.width * 1000 + s.height, if s.animated { dump_animation(s, 0) } else { 0 }))
+    }
+}
+
 fn dump_atlas(mut b: std.bytes.Bytes, a: minecraft.atlas.Atlas) {
     minecraft.parity.line(mut b, "atlas", a.width << 40 | a.height << 16 | a.mip_level << 8 | a.padding)
     let order: Vec<u64> = []
@@ -22,6 +63,7 @@ fn dump_atlas(mut b: std.bytes.Bytes, a: minecraft.atlas.Atlas) {
             for v in level.pixels { p = minecraft.parity.mix(p, v.to_u64()) }
             minecraft.parity.line(mut b, "pixels", p)
         }
+        if s.animated { minecraft.parity.line(mut b, "animation", dump_animation(s, i)) }
     }
 }
 
@@ -235,6 +277,7 @@ pub fn run(args: Vec<str>)
     for biome in terrain.biomes.list { names.push(biome.name.clone()) }
     let mesher = minecraft.mesh.Mesher.load(args[0], args[1], states, names)?
     dump_atlas(mut b, mesher.atlas)
+    dump_animations(mut b)?
     dump_models(mut b, states, mesher.atlas, mesher.models)
     dump_looks(mut b, states, mesher.looks)
     let scenes: Vec<Scene> = []

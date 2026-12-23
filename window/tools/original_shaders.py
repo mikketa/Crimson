@@ -10,7 +10,7 @@ FRAME = "layout(set = 1, binding = 0) uniform Frame { mat4 ProjMat; mat4 ModelVi
 SECTION = "layout(set = 1, binding = 1) uniform Section { vec3 corner; float ChunkVisibility; };\n#define ChunkPosition ivec3(corner)\nconst ivec3 CameraBlockPos = ivec3(0);\n"
 FOG = (
     "layout(set = 3, binding = 0) uniform Fog { vec4 FogColor; float FogEnvironmentalStart; float FogEnvironmentalEnd;"
-    " float FogRenderDistanceStart; float FogRenderDistanceEnd; float FogSkyEnd; };\n"
+    " float FogRenderDistanceStart; float FogRenderDistanceEnd; float FogSkyEnd; float FogCloudsEnd; };\n"
 )
 SIZE = "const int UseRgss = 0;\n#define TextureSize textureSize(Sampler0, 0)\n"
 
@@ -20,6 +20,23 @@ LIGHTS = (
     " float BrightnessFactor; vec3 BlockLightTint; vec3 SkyLightColor; vec3 AmbientColor; vec3 NightVisionColor; };\n"
     "#define lightmapInfo Info(sky_strength, block_strength, 0.0, 0.0, 0.0, gamma, tint, sky, ambient, vec3(0.0))\n"
     "#define texCoord (gl_FragCoord.xy / 16.0)\n"
+)
+
+CLOUDS = (
+    "layout(set = 0, binding = 0) readonly buffer Faces { int faces[]; };\n"
+    "layout(set = 1, binding = 1) uniform Clouds { vec4 CloudColor; vec3 CloudOffset; };\nconst vec3 CellSize = vec3(12.0, 4.0, 12.0);\n"
+    "int face_byte(int at) { return bitfieldExtract(faces[at / 3], at % 3 * 8, 8); }\n"
+)
+PLACE = (
+    "layout(set = 1, binding = 0) uniform Place { vec4 area; vec2 size; vec2 edge; };\n#define UPadding edge.x\n#define VPadding edge.y\n"
+    "#define ProjectionMatrix mat4(2.0 / size.x, 0, 0, 0, 0, -2.0 / size.y, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1)\n"
+    "#define SpriteMatrix mat4(area.z, 0, 0, 0, 0, area.w, 0, 0, 0, 0, 1, 0, area.x, area.y, 0, 1)\n"
+)
+FRAMES = (
+    "layout(set = 2, binding = 0) uniform sampler2D frames;\n"
+    "layout(set = 3, binding = 0) uniform Frames { vec4 level_and_size; vec2 CurrentSprite; vec2 NextSprite; };\n#define MipMapLevel int(level_and_size.x)\n"
+    "vec4 texel(vec2 corner, vec2 uv, int level) {"
+    " return texelFetch(frames, ivec2(corner + clamp(floor(uv * level_and_size.zw), vec2(0.0), level_and_size.zw - 1.0)), level); }\n"
 )
 
 
@@ -40,6 +57,9 @@ def build(jar, path, values, out, defines=()):
     text = resolve(jar, f"core/{path}")
     text = re.sub(r"#version \d+\n", "", text)
     text = re.sub(r"layout\(std140\) uniform \w+ \{.*?\}[^;]*;", "", text, flags=re.S)
+    text = re.sub(r"texelFetch\(CloudFaces, ([^)]+)\)\.r", r"face_byte(\1)", text).replace("uniform isamplerBuffer CloudFaces;", "")
+    if values == FRAMES:
+        text = re.sub(r"uniform sampler2D \w+;", "", text).replace("textureLod(", "texel(")
     samplers = 0 if stage == "vert" else 2
     text = re.sub(r"uniform sampler2D", f"layout(set = {samplers}, binding = 0) uniform sampler2D", text)
     text = re.sub(r"layout\(location = 0\) in vec2 texCoord;", "", text) if values == LIGHTS else text
@@ -60,3 +80,7 @@ with zipfile.ZipFile(jar_path) as client:
     build(client, "sky.fsh", FOG + paint(1), f"{folder}/sky")
     build(client, f"{picture}.vsh", FRAME, f"{folder}/picture")
     build(client, f"{picture}.fsh", paint(0), f"{folder}/picture")
+    build(client, "clouds.vsh", FRAME + CLOUDS, f"{folder}/clouds")
+    build(client, "clouds.fsh", FOG, f"{folder}/clouds")
+    build(client, "animate_sprite.vsh", PLACE, f"{folder}/moving")
+    build(client, "animate_sprite_interpolate.fsh", FRAMES, f"{folder}/moving")

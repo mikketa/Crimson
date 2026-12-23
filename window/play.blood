@@ -160,6 +160,7 @@ fn Stage.tick(mut s: Stage, keys: minecraft.player.Keys, centers: std.sync.Chann
     s.probe.tick(move weights)
     s.player.tick(s.world, s.rules, keys)
     s.clock += 1
+    s.scene.moving.tick()
     s.probe.ticks = s.clock
     s.lit = false
     let block = s.player.at.block()
@@ -199,12 +200,18 @@ fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, se
     let lights: Option<[f32; 12]> = if s.lit { .None } else { .Some(s.lighting.values(mut s.probe, GAMMA)) }
     s.lit = true
     let vision = minecraft.fog.water_vision(s.player)
-    let fog = minecraft.fog.Fog.at(s.camera, mut s.probe, s.settings.chunks, s.world.low, vision, partial)
+    let fog = minecraft.fog.Fog.at(s.camera, mut s.probe, s.settings.chunks, s.settings.clouds, s.world.low, vision, partial)
     let sky: Vec<minecraft.sky.Draw> = []
     if s.camera.medium is .Air | .Water { sky = minecraft.sky.draws(s.probe.environment.skybox, s.camera.view, mut s.probe, s.player, partial) }
+    let clouds: Option<window.clouds.Cover> = .None
+    let color = minecraft.clouds.shown_color(s.probe.value(minecraft.environment.CLOUD_COLOR, partial))
+    if color[3] > 0.0 {
+        let spot = s.scene.clouds.clouds.spot(s.probe.value(minecraft.environment.CLOUD_HEIGHT, partial)[0], s.camera.at, s.clock, partial)
+        clouds = .Some(window.clouds.Cover { spot: spot, color: color, range: s.settings.clouds })
+    }
     let f = window.scene.Frame {
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
-        at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, now: now, settled: settled
+        at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
         lines: if details { s.details() } else { [] }
     }
     s.scene.draw(commands, pass, f)
