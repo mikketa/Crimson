@@ -136,6 +136,16 @@ class LivedOracle {
     }
 
     public static void main(String[] args) throws Exception {
+        try {
+            compare(args);
+        } catch (Exception | AssertionError e) {
+            e.printStackTrace();
+            System.exit(1);
+        }
+        System.exit(0);
+    }
+
+    static void compare(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         WholeOracle.listen();
@@ -163,6 +173,5 @@ class LivedOracle {
         WholeOracle.live(WholeOracle.apart(world, "-lives"), List.of(Level.OVERWORLD), RADIUS);
         WholeOracle.quiet("while living");
         System.out.println("lived: " + chunks.size() + " chunks, " + heights + " heights, " + entities + " block entities and the light of " + lights + " chunks are what a real server finds");
-        System.exit(0);
     }
 }

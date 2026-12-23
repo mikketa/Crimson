@@ -15,7 +15,7 @@ rm -rf "$out"
 mkdir -p "$out"
 start=(--seed 42 --time 6000 --fly --creative --at -88.5,69.2,-86.5 --items "stone=20,oak_stairs=4,chest=3,torch=5,water_bucket")
 work="click left; look 0,60; click right; slot 2; look 60,50; click right; slot 3; look 120,50; click right; slot 4; look 180,50; click right; slot 5; look -60,50; click right; wait 60"
-ticks=84
+ticks=122
 play() {
     world="$1"
     name="$2"
@@ -30,20 +30,20 @@ refused() {
     [ "$before" = "$(sums "$1")" ] || { echo "a refused world with $2 was changed"; exit 1; }
 }
 
-play built first "${start[@]}" --do "$work; look 0,40; tell"
+play built first "${start[@]}" --do "$work; look 0,40; wait 40; tell"
 cp -r "$out/built" "$out/kept"
-play built again --time 6000 --do "wait $((ticks + 1)); tell"
+play built again --time 6000 --do "wait $ticks; tell"
 cmp "$out/first.txt" "$out/again.txt"
 cmp "$out/first.bmp" "$out/again.bmp" || { echo "the world isn't the same once it is opened again"; exit 1; }
-play built other --time 6000 --do "click left; look 0,60; press left; wait 10; release left; look 0,40; wait $((ticks - 13)); tell"
+play built other --time 6000 --do "click left; look 0,60; press left; wait 10; release left; look 0,40; wait $((ticks - 16)); tell"
 if cmp -s "$out/first.bmp" "$out/other.bmp"; then echo "nothing that was done shows"; exit 1; fi
 
-play trip there "${start[@]}" --do "$work; go 300,120,300; wait 5; go -88.5,69.2,-86.5; wait 40; look 0,40; tell"
+play trip there "${start[@]}" --do "$work; go 300,120,300; wait 5; go -88.5,69.2,-86.5; wait 40; look 0,40; wait 40; tell"
 play trip back --time 6000 --do "wait $((ticks + 47)); tell"
 cmp "$out/there.txt" "$out/back.txt"
 cmp "$out/there.bmp" "$out/back.bmp" || { echo "a chunk that was left and found again isn't saved as it was"; exit 1; }
 
-flow="click left; slot 5; look -60,50; click right; wait 7"
+flow="click left; wait 200; slot 5; look -60,50; click right; wait 7"
 play paused half "${start[@]}" --do "$flow"
 play paused rest --do "wait 60"
 play straight whole "${start[@]}" --do "$flow; wait 100"
