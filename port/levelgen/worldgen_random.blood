@@ -1,0 +1,10 @@
+// Port of the seeds of net.minecraft.world.level.levelgen.WorldgenRandom.
+namespace minecraft.random
+
+@overflow(wrap)
+pub fn RandomSource.set_large_feature_seed(mut r: RandomSource, seed: i64, chunk_x: i32, chunk_z: i32) {
+    r.set_seed(seed)
+    let x_scale = r.next_long()
+    let z_scale = r.next_long()
+    r.set_seed((chunk_x.to_i64() * x_scale) ^ (chunk_z.to_i64() * z_scale) ^ seed)
+}

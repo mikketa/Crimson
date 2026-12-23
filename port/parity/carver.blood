@@ -1,0 +1,237 @@
+// Carver bits, in the same order as tools/CarverOracle.java.
+// The grass test repaints generated stone with layers of dirt and grass, and replaces the surface rules with an arbitrary one.
+namespace minecraft.carver_parity
+
+const SEEDS: [i64; 3] = [0, 42, -4172144997902289642]
+const TURN_SCALE: f64 = 10430.378350470453
+const OVERWORLD: minecraft.provider.World = minecraft.provider.World { min_y: -64, height: 384, sea_level: 63 }
+const NETHER: minecraft.provider.World = minecraft.provider.World { min_y: 0, height: 128, sea_level: 32 }
+const BLOCKS: [str; 11] = [
+    "minecraft:air",
+    "minecraft:stone",
+    "minecraft:water",
+    "minecraft:lava",
+    "minecraft:grass_block",
+    "minecraft:dirt",
+    "minecraft:mycelium",
+    "minecraft:bedrock",
+    "minecraft:sand",
+    "minecraft:podzol",
+    "minecraft:gravel",
+]
+const FLOATS: [str; 5] = [
+    "0.7",
+    "{\"type\":\"minecraft:constant\",\"value\":-1.25}",
+    "{\"type\":\"uniform\",\"min_inclusive\":-0.125,\"max_exclusive\":0.125}",
+    "{\"type\":\"minecraft:trapezoid\",\"min\":0.0,\"max\":6.0,\"plateau\":2.0}",
+    "{\"type\":\"minecraft:clamped_normal\",\"mean\":0.3,\"deviation\":1.7,\"min\":-1.1,\"max\":2.9}",
+]
+const INTS: [str; 9] = [
+    "5",
+    "{\"type\":\"minecraft:constant\",\"value\":9}",
+    "{\"type\":\"minecraft:uniform\",\"min_inclusive\":-3,\"max_inclusive\":11}",
+    "{\"type\":\"minecraft:biased_to_bottom\",\"min_inclusive\":2,\"max_inclusive\":17}",
+    "{\"type\":\"minecraft:very_biased_to_bottom\",\"min_inclusive\":0,\"max_inclusive\":14}",
+    "{\"type\":\"minecraft:trapezoid\",\"min\":-6,\"max\":6,\"plateau\":0}",
+    "{\"type\":\"minecraft:trapezoid\",\"min\":-6,\"max\":9,\"plateau\":4}",
+    "{\"type\":\"minecraft:trapezoid\",\"min\":-6,\"max\":9,\"plateau\":15}",
+    "{\"type\":\"minecraft:clamped_normal\",\"mean\":3.5,\"deviation\":4.5,\"min_inclusive\":-2,\"max_inclusive\":9}",
+]
+const HEIGHTS: [str; 12] = [
+    "{\"absolute\":12}",
+    "{\"type\":\"minecraft:constant\",\"value\":{\"below_top\":3}}",
+    "{\"type\":\"minecraft:uniform\",\"min_inclusive\":{\"above_bottom\":8},\"max_inclusive\":{\"relative_to_sea_level\":-5}}",
+    "{\"type\":\"minecraft:uniform\",\"min_inclusive\":{\"absolute\":7},\"max_inclusive\":{\"absolute\":7}}",
+    "{\"type\":\"minecraft:uniform\",\"min_inclusive\":{\"absolute\":40},\"max_inclusive\":{\"absolute\":7}}",
+    "{\"type\":\"minecraft:biased_to_bottom\",\"min_inclusive\":{\"above_bottom\":0},\"max_inclusive\":{\"below_top\":0},\"inner\":5}",
+    "{\"type\":\"minecraft:biased_to_bottom\",\"min_inclusive\":{\"absolute\":0},\"max_inclusive\":{\"absolute\":3},\"inner\":9}",
+    "{\"type\":\"minecraft:very_biased_to_bottom\",\"min_inclusive\":{\"above_bottom\":0},\"max_inclusive\":{\"below_top\":0},\"inner\":8}",
+    "{\"type\":\"minecraft:very_biased_to_bottom\",\"min_inclusive\":{\"absolute\":-9},\"max_inclusive\":{\"absolute\":-6}}",
+    "{\"type\":\"minecraft:trapezoid\",\"min_inclusive\":{\"above_bottom\":3},\"max_inclusive\":{\"absolute\":90},\"plateau\":20}",
+    "{\"type\":\"minecraft:trapezoid\",\"min_inclusive\":{\"absolute\":-20},\"max_inclusive\":{\"absolute\":90}}",
+    "{\"type\":\"minecraft:trapezoid\",\"min_inclusive\":{\"absolute\":5},\"max_inclusive\":{\"absolute\":15},\"plateau\":40}",
+]
+
+fn number(mut b: std.bytes.Bytes, tag: str, v: i32) { minecraft.parity.line(mut b, tag, v.to_i64().to_u64()) }
+
+fn trigonometry(mut b: std.bytes.Bytes) {
+    for group in 0..1024u64 {
+        let hash: u64 = 0
+        for i in 0..64u64 { hash = minecraft.parity.mix(hash, minecraft.mth.sin(((group * 64 + i).to_f64() + 0.5) / TURN_SCALE).to_bits().to_u64()) }
+        minecraft.parity.line(mut b, "sine_table", hash)
+    }
+    let r = minecraft.random.RandomSource.legacy(7)
+    for scale in [8.0f64, 1000.0, 1000000000.0] {
+        for _ in 0..500u64 {
+            let v = (r.next_double() - 0.5) * scale
+            minecraft.parity.line(mut b, "sin", minecraft.mth.sin(v).to_bits().to_u64())
+            minecraft.parity.line(mut b, "cos", minecraft.mth.cos(v).to_bits().to_u64())
+        }
+    }
+}
+
+fn providers(mut b: std.bytes.Bytes) fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let r = minecraft.random.RandomSource.legacy(11)
+    for text in FLOATS {
+        let bytes = std.bytes.of_str(text)
+        let p = minecraft.provider.FloatProvider.read(std.json.Cursor.new(bytes))?
+        for _ in 0..200u64 { minecraft.parity.line(mut b, "float_provider", p.sample(mut r).to_bits().to_u64()) }
+    }
+    for text in INTS {
+        let bytes = std.bytes.of_str(text)
+        let p = minecraft.provider.IntProvider.read(std.json.Cursor.new(bytes))?
+        for _ in 0..200u64 { number(mut b, "int_provider", p.sample(mut r)) }
+    }
+    for text in HEIGHTS {
+        let bytes = std.bytes.of_str(text)
+        let p = minecraft.provider.HeightProvider.read(std.json.Cursor.new(bytes))?
+        for w in [OVERWORLD, NETHER] {
+            for _ in 0..200u64 { number(mut b, "height_provider", p.sample(mut r, w)) }
+        }
+    }
+}
+
+fn dump_mask(mut b: std.bytes.Bytes, tag: str, m: minecraft.carver.Mask) {
+    for x in 0..16u64 {
+        let hash: u64 = 0
+        for i in 0..16 * m.height.to_u64() {
+            if m.carved[x * 16 * m.height.to_u64() + i] { hash = minecraft.parity.mix(hash, i) }
+        }
+        minecraft.parity.line(mut b, tag, hash)
+    }
+}
+
+fn masks(mut b: std.bytes.Bytes, c: minecraft.carver.Carvers) {
+    let r = minecraft.random.RandomSource.legacy(c.seed)
+    for w in [OVERWORLD, NETHER] {
+        for _ in 0..24u64 {
+            let x = r.next_int_between_inclusive(-1800000, 1800000)
+            let z = r.next_int_between_inclusive(-1800000, 1800000)
+            for i in 0..c.list.len() {
+                let mask = minecraft.carver.Mask.new(w)
+                for dx in -8..9i32 {
+                    for dz in -8..9i32 { c.list[i].start(w, c.seed, i.to_i64(), x, z, x + dx, z + dz, mut mask) }
+                }
+                dump_mask(mut b, "mask_$i", mask)
+            }
+            dump_mask(mut b, "mask_all", c.mask(w, x, z, { _, _ => 0 }))
+        }
+    }
+}
+
+fn dump_chunk(mut b: std.bytes.Bytes, tag: str, c: minecraft.chunk.Chunk, ids: Map<u32, u64>) {
+    for column in 0..256u64 {
+        let hash: u64 = 0
+        for y in 0..384u64 {
+            let i = column * 384 + y
+            hash = minecraft.parity.mix(hash, (ids.lookup(c.blocks[i].id) ?? 99) * 2 + (if c.fluid_updates.contains(i) { 1 } else { 0 }))
+        }
+        hash = minecraft.parity.mix(hash, c.ocean_floor[column].to_i64().to_u64())
+        hash = minecraft.parity.mix(hash, c.world_surface[column].to_i64().to_u64())
+        minecraft.parity.line(mut b, tag, hash)
+    }
+}
+
+fn place(mut r: minecraft.random.RandomSource) -> (i32, i32) {
+    let x = r.next_int_between_inclusive(-1800000, 1800000)
+    (x, r.next_int_between_inclusive(-1800000, 1800000))
+}
+
+fn has_canyon(c: minecraft.carver.Carvers, at: (i32, i32)) -> bool {
+    let mask = minecraft.carver.Mask.new(OVERWORLD)
+    for dx in -8..9i32 {
+        for dz in -8..9i32 { c.list[2].start(OVERWORLD, c.seed, 2, at.0, at.1, at.0 + dx, at.1 + dz, mut mask) }
+    }
+    !mask.empty
+}
+
+fn mixed_biome(x: i32, z: i32) -> u64 { minecraft.mth.floor_mod(x * 3 + z, 4).to_u64() }
+
+fn repaint(mut c: minecraft.chunk.Chunk, blocks: Vec<minecraft.block.State>) {
+    for x in 0..16i32 {
+        for z in 0..16i32 {
+            for y in c.min_y..c.min_y + c.height {
+                if c.get(x, y, z) != minecraft.block.STONE { continue }
+                let layer = minecraft.mth.floor_mod(y + x * 3 + z * 5, 11)
+                let block: u64 = match layer {
+                    1 => 4,
+                    5 => 6,
+                    0 | 4 | 6 | 8 => 5,
+                    2 | 10 => 10,
+                    _ => if minecraft.mth.floor_mod(x + y + z, 7) == 0 { 7 } else { 1 },
+                }
+                c.set(x, y, z, blocks[block])
+            }
+        }
+    }
+}
+
+fn fake_top(c: minecraft.chunk.Chunk, blocks: Vec<minecraft.block.State>, x: i32, y: i32, z: i32, under_fluid: bool) -> Option<minecraft.block.State> {
+    if under_fluid { return .Some(blocks[8]) }
+    let height = c.world_surface[((x & 15) + (z & 15) * 16).to_u64()]
+    for by in c.min_y..c.min_y + c.height {
+        if c.get(x & 15, by, z & 15) != minecraft.block.AIR { height += 1 }
+    }
+    match minecraft.mth.floor_mod((x * 7 ^ z * 3 ^ y) + height, 5) {
+        0 => .None,
+        1 => .Some(blocks[4]),
+        2 => .Some(blocks[2]),
+        3 => .Some(blocks[9]),
+        _ => .Some(blocks[6]),
+    }
+}
+
+fn chunks(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let g = minecraft.generator.Generator.load(root, settings, seed)?
+    let blocks: Vec<minecraft.block.State> = []
+    let ids: Map<u32, u64> = Map.new()
+    for i in 0..11u64 {
+        blocks.push(g.states.intern(BLOCKS[i]))
+        ids.insert(blocks[i].id, i)
+    }
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let r = minecraft.random.RandomSource.legacy(seed)
+    let all: Vec<minecraft.biome.Biome> = []
+    for name in ["minecraft:plains", "minecraft:nether_wastes", "minecraft:the_end", "minecraft:deep_ocean"] {
+        let biomes = minecraft.biome.Biomes.fixed(l, name)?
+        for biome in biomes.list { all.push(biome.clone()) }
+        let c = minecraft.carver.Carvers.load(l, mut g.states, biomes.list, seed)?
+        for i in 0..8u64 {
+            let at = place(mut r)
+            while c.list.len() == 3 && i % 2 == 0 && !has_canyon(c, at) { at = place(mut r) }
+            let n = g.noise_chunk(at.0, at.1)
+            let chunk = g.fill_from(mut n)
+            c.carve(g, mut n, biomes, mut chunk, { _, _, _, _, _, _ => .None })
+            dump_chunk(mut b, "carved", chunk, ids)
+        }
+    }
+    let c = minecraft.carver.Carvers.load(l, mut g.states, all, seed)?
+    let w = minecraft.provider.World { min_y: g.min_y, height: g.height, sea_level: g.sea.level }
+    for _ in 0..12u64 {
+        let at = place(mut r)
+        let n = g.noise_chunk(at.0, at.1)
+        let chunk = g.fill_from(mut n)
+        repaint(mut chunk, blocks)
+        let mask = c.mask(w, chunk.x, chunk.z, { x, z => mixed_biome(x, z) })
+        c.apply(g, mut n, mask, mut chunk, { at, _, x, y, z, under_fluid => fake_top(at, blocks, x, y, z, under_fluid) })
+        dump_chunk(mut b, "grass", chunk, ids)
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    trigonometry(mut b)
+    providers(mut b)?
+    let l = minecraft.density_json.Loader.new(root, 0)
+    let biomes = minecraft.biome.Biomes.fixed(l, "minecraft:plains")?
+    for biome in minecraft.biome.Biomes.fixed(l, "minecraft:nether_wastes")?.list { biomes.list.push(biome.clone()) }
+    let states = minecraft.block.States.new()
+    for seed in SEEDS { masks(mut b, minecraft.carver.Carvers.load(l, mut states, biomes.list, seed)?) }
+    for seed in SEEDS { chunks(mut b, root, "minecraft:overworld", seed)? }
+    chunks(mut b, root, "minecraft:amplified", 42)?
+}

@@ -1,5 +1,6 @@
 // Port of net.minecraft.util.Mth.
 // Floating-point operations keep Java's order: reordering them changes the last bit.
+// `sin` and `cos` give the entries of Java's 65536-step table without storing it.
 // `log` replaces std.f64.ln, which can be one unit off where Java's Math.log is correctly rounded.
 // `pow` is Java's (float) Math.pow of two floats. It differs from C on 1 to an infinite power, which is NaN.
 namespace minecraft.mth
@@ -8,6 +9,14 @@ namespace minecraft.mth
 pub fn floor(v: f64) -> i32 { v.floor().to_i32() }
 
 pub fn square(x: f64) -> f64 { x * x }
+
+const TURN_SCALE: f64 = 10430.378350470453
+
+fn table_sine(index: i64) -> f32 { ((index & 65535).to_f64() / TURN_SCALE).sin().to_f32() }
+
+pub fn sin(v: f64) -> f32 { table_sine((v * TURN_SCALE).to_i64()) }
+
+pub fn cos(v: f64) -> f32 { table_sine((v * TURN_SCALE + 16384.0).to_i64()) }
 
 @overflow(wrap)
 pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {

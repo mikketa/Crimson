@@ -1,0 +1,200 @@
+// Port of the random value providers in net.minecraft.util.valueproviders and net.minecraft.world.level.levelgen.heightproviders.
+// `clamped` and `weighted_list` aren't ported yet.
+namespace minecraft.provider
+
+@derive(Copy)
+pub struct World { min_y: i32, height: i32, sea_level: i32 }
+
+@derive(Copy)
+pub enum Anchor { Absolute(i32), AboveBottom(i32), BelowTop(i32), RelativeToSeaLevel(i32) }
+
+@derive(Copy)
+pub enum FloatProvider {
+    Constant(f32)
+    Uniform { min: f32, max: f32 }
+    Trapezoid { min: f32, max: f32, plateau: f32 }
+    ClampedNormal { mean: f32, deviation: f32, min: f32, max: f32 }
+}
+
+@derive(Copy)
+pub enum IntProvider {
+    Constant(i32)
+    Uniform { min: i32, max: i32 }
+    BiasedToBottom { min: i32, max: i32 }
+    VeryBiasedToBottom { min: i32, max: i32 }
+    Trapezoid { min: i32, max: i32, plateau: i32 }
+    ClampedNormal { mean: f32, deviation: f32, min: i32, max: i32 }
+}
+
+@derive(Copy)
+pub enum HeightProvider {
+    Constant(Anchor)
+    Uniform { min: Anchor, max: Anchor }
+    BiasedToBottom { min: Anchor, max: Anchor, inner: i32 }
+    VeryBiasedToBottom { min: Anchor, max: Anchor, inner: i32 }
+    Trapezoid { min: Anchor, max: Anchor, plateau: i32 }
+}
+
+fn decimal(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } {
+    std.num.parse_f32_bytes(c.field(key)?.raw()?)?
+}
+
+fn whole(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad } { c.field(key)?.as_i64()?.to_i32() }
+
+fn kind_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let name = c.field("type")?.as_str()?
+    if name.contains(":") { name } else { "minecraft:$name" }
+}
+
+pub fn FloatProvider.read(c: std.json.Cursor) -> FloatProvider fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    if c.kind()? == std.json.Kind.Number { return .Constant(std.num.parse_f32_bytes(c.raw()?)?) }
+    let kind = kind_of(c)?
+    match kind {
+        "minecraft:constant" => .Constant(decimal(c, "value")?),
+        "minecraft:uniform" => .Uniform { min: decimal(c, "min_inclusive")?, max: decimal(c, "max_exclusive")? },
+        "minecraft:trapezoid" => .Trapezoid { min: decimal(c, "min")?, max: decimal(c, "max")?, plateau: decimal(c, "plateau")? },
+        "minecraft:clamped_normal" => .ClampedNormal {
+            mean: decimal(c, "mean")?, deviation: decimal(c, "deviation")?, min: decimal(c, "min")?, max: decimal(c, "max")?
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "float provider $kind" },
+    }
+}
+
+pub fn IntProvider.read(c: std.json.Cursor) -> IntProvider fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    if c.kind()? == std.json.Kind.Number { return .Constant(c.as_i64()?.to_i32()) }
+    let kind = kind_of(c)?
+    match kind {
+        "minecraft:constant" => .Constant(whole(c, "value")?),
+        "minecraft:uniform" => .Uniform { min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")? },
+        "minecraft:biased_to_bottom" => .BiasedToBottom { min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")? },
+        "minecraft:very_biased_to_bottom" => .VeryBiasedToBottom { min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")? },
+        "minecraft:trapezoid" => .Trapezoid { min: whole(c, "min")?, max: whole(c, "max")?, plateau: whole(c, "plateau")? },
+        "minecraft:clamped_normal" => .ClampedNormal {
+            mean: decimal(c, "mean")?, deviation: decimal(c, "deviation")?, min: whole(c, "min_inclusive")?, max: whole(c, "max_inclusive")?
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "int provider $kind" },
+    }
+}
+
+pub fn Anchor.read(c: std.json.Cursor) -> Anchor fails { std.json.Bad } {
+    if c.get_field("absolute")? is .Some(y) { return .Absolute(y.as_i64()?.to_i32()) }
+    if c.get_field("above_bottom")? is .Some(offset) { return .AboveBottom(offset.as_i64()?.to_i32()) }
+    if c.get_field("below_top")? is .Some(offset) { return .BelowTop(offset.as_i64()?.to_i32()) }
+    .RelativeToSeaLevel(whole(c, "relative_to_sea_level")?)
+}
+
+pub fn HeightProvider.read(c: std.json.Cursor) -> HeightProvider fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    if c.get_field("type")?.is_none() { return .Constant(Anchor.read(c)?) }
+    let kind = kind_of(c)?
+    if kind == "minecraft:constant" { return .Constant(Anchor.read(c.field("value")?)?) }
+    if kind == "minecraft:weighted_list" { fail minecraft.density_json.Unsupported { what: "height provider $kind" } }
+    let min = Anchor.read(c.field("min_inclusive")?)?
+    let max = Anchor.read(c.field("max_inclusive")?)?
+    match kind {
+        "minecraft:uniform" => .Uniform { min: min, max: max },
+        "minecraft:biased_to_bottom" => .BiasedToBottom { min: min, max: max, inner: c.i64_or("inner", 1)?.to_i32() },
+        "minecraft:very_biased_to_bottom" => .VeryBiasedToBottom { min: min, max: max, inner: c.i64_or("inner", 1)?.to_i32() },
+        "minecraft:trapezoid" => .Trapezoid { min: min, max: max, plateau: c.i64_or("plateau", 0)?.to_i32() },
+        _ => fail minecraft.density_json.Unsupported { what: "height provider $kind" },
+    }
+}
+
+pub fn random_between(mut r: minecraft.random.RandomSource, min: f32, max: f32) -> f32 { r.next_float() * (max - min) + min }
+
+fn normal(mut r: minecraft.random.RandomSource, mean: f32, deviation: f32) -> f32 { mean + r.next_gaussian().to_f32() * deviation }
+
+pub fn FloatProvider.sample(p: FloatProvider, mut r: minecraft.random.RandomSource) -> f32 {
+    match p {
+        .Constant(value) => value,
+        .Uniform { min, max } => random_between(mut r, min, max),
+        .Trapezoid { min, max, plateau } => {
+            let range = max - min
+            let start = (range - plateau) / 2.0
+            let end = range - start
+            let first = r.next_float()
+            let second = r.next_float()
+            min + first * end + second * start
+        },
+        .ClampedNormal { mean, deviation, min, max } => minecraft.mth.clamp(normal(mut r, mean, deviation), min, max),
+    }
+}
+
+pub fn IntProvider.sample(p: IntProvider, mut r: minecraft.random.RandomSource) -> i32 {
+    match p {
+        .Constant(value) => value,
+        .Uniform { min, max } => r.next_int_between_inclusive(min, max),
+        .BiasedToBottom { min, max } => {
+            let limit = r.next_int_bounded(max - min + 1)
+            min + r.next_int_bounded(limit + 1)
+        },
+        .VeryBiasedToBottom { min, max } => {
+            let upper = r.next_int_bounded(max - min + 1)
+            let limit = r.next_int_bounded(upper + 1)
+            min + r.next_int_bounded(limit + 1)
+        },
+        .Trapezoid { min, max, plateau } => {
+            if plateau == 0 && max == -min {
+                let first = r.next_int_bounded(max + 1)
+                let second = r.next_int_bounded(max + 1)
+                return first - second
+            }
+            trapezoid(mut r, min, max, plateau)
+        },
+        .ClampedNormal { mean, deviation, min, max } => {
+            minecraft.mth.clamp(normal(mut r, mean, deviation), min.to_f32(), max.to_f32()).to_i32()
+        },
+    }
+}
+
+fn trapezoid(mut r: minecraft.random.RandomSource, min: i32, max: i32, plateau: i32) -> i32 {
+    let range = max - min
+    if plateau >= range { return r.next_int_between_inclusive(min, max) }
+    let start = (range - plateau) / 2
+    let first = r.next_int_between_inclusive(0, range - start)
+    let second = r.next_int_between_inclusive(0, start)
+    min + first + second
+}
+
+pub fn Anchor.resolve(a: Anchor, w: World) -> i32 {
+    match a {
+        .Absolute(y) => y,
+        .AboveBottom(offset) => w.min_y + offset,
+        .BelowTop(offset) => w.height - 1 + w.min_y - offset,
+        .RelativeToSeaLevel(offset) => w.sea_level + offset,
+    }
+}
+
+fn next_int(mut r: minecraft.random.RandomSource, min: i32, max: i32) -> i32 {
+    if min >= max { min } else { r.next_int_between_inclusive(min, max) }
+}
+
+pub fn HeightProvider.sample(p: HeightProvider, mut r: minecraft.random.RandomSource, w: World) -> i32 {
+    match p {
+        .Constant(at) => at.resolve(w),
+        .Uniform { min, max } => {
+            let low = min.resolve(w)
+            let high = max.resolve(w)
+            if low > high { low } else { r.next_int_between_inclusive(low, high) }
+        },
+        .BiasedToBottom { min, max, inner } => {
+            let low = min.resolve(w)
+            let span = max.resolve(w) - low - inner + 1
+            if span <= 0 { return low }
+            let limit = r.next_int_bounded(span)
+            r.next_int_bounded(limit + inner) + low
+        },
+        .VeryBiasedToBottom { min, max, inner } => {
+            let low = min.resolve(w)
+            let high = max.resolve(w)
+            if high - low - inner + 1 <= 0 { return low }
+            let upper = next_int(mut r, low + inner, high)
+            let biased = next_int(mut r, low, upper - 1)
+            next_int(mut r, low, biased - 1 + inner)
+        },
+        .Trapezoid { min, max, plateau } => {
+            let low = min.resolve(w)
+            let high = max.resolve(w)
+            if low > high { low } else { trapezoid(mut r, low, high, plateau) }
+        },
+    }
+}

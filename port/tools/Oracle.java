@@ -281,6 +281,7 @@ public class Oracle {
         }
         for (long seed : DENSITY_SEEDS) columns(lookup, seed);
         DimensionsOracle.run(lookup, Files.readAllLines(Path.of(args[0])));
+        CarverOracle.dump(lookup);
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

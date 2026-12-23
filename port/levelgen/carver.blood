@@ -1,0 +1,473 @@
+// Port of net.minecraft.world.level.levelgen.carver and of the carving steps of NoiseBasedChunkGenerator.
+// Every carver starting within 8 chunks marks blocks in a mask, then the mask is applied to the chunk with its own aquifer.
+namespace minecraft.carver
+
+const PI: f32 = 3.1415927
+const TWO_PI: f32 = 6.2831855
+const HALF_PI: f32 = 1.5707964
+const SOURCE_RANGE: i32 = 8
+const MAX_DISTANCE: i32 = 112
+const PROTECTED_TOP: i32 = 7
+
+@derive(Copy)
+pub struct Cave {
+    probability: f32
+    y: minecraft.provider.HeightProvider
+    count: minecraft.provider.IntProvider
+    thickness: minecraft.provider.FloatProvider
+    weird_thickness_bias: bool
+    room_vertical_radius: minecraft.provider.FloatProvider
+    horizontal_radius: minecraft.provider.FloatProvider
+    vertical_radius: minecraft.provider.FloatProvider
+    start_vertical_radius: minecraft.provider.FloatProvider
+    floor_level: minecraft.provider.FloatProvider
+}
+
+@derive(Copy)
+pub struct Canyon {
+    probability: f32
+    y: minecraft.provider.HeightProvider
+    vertical_rotation: minecraft.provider.FloatProvider
+    distance_factor: minecraft.provider.FloatProvider
+    thickness: minecraft.provider.FloatProvider
+    width_smoothness: i32
+    horizontal_radius_factor: minecraft.provider.FloatProvider
+    vertical_radius_default_factor: f32
+    vertical_radius_center_factor: f32
+    y_scale: minecraft.provider.FloatProvider
+}
+
+@derive(Copy)
+pub enum Carver { Cave(Cave), Canyon(Canyon) }
+
+fn provider(c: std.json.Cursor, key: str) -> minecraft.provider.FloatProvider
+    fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported }
+{
+    minecraft.provider.FloatProvider.read(c.field(key)?)?
+}
+
+pub fn Carver.read(c: std.json.Cursor) -> Carver fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let kind = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    match kind {
+        "minecraft:cave" => .Cave(Cave {
+            probability: minecraft.density_json.field_number(c, "probability")?
+            y: minecraft.provider.HeightProvider.read(c.field("y")?)?
+            count: minecraft.provider.IntProvider.read(c.field("count")?)?
+            thickness: provider(c, "thickness")?
+            weird_thickness_bias: c.bool_or("weird_thickness_bias", false)?
+            room_vertical_radius: provider(c, "room_vertical_radius_multiplier")?
+            horizontal_radius: provider(c, "horizontal_radius_multiplier")?
+            vertical_radius: provider(c, "vertical_radius_multiplier")?
+            start_vertical_radius: if c.get_field("start_vertical_radius_multiplier")?.is_some() {
+                provider(c, "start_vertical_radius_multiplier")?
+            } else {
+                minecraft.provider.FloatProvider.Constant(1.0)
+            }
+            floor_level: provider(c, "floor_level")?
+        }),
+        "minecraft:canyon" => {
+            let shape = c.field("shape")?
+            .Canyon(Canyon {
+                probability: minecraft.density_json.field_number(c, "probability")?
+                y: minecraft.provider.HeightProvider.read(c.field("y")?)?
+                vertical_rotation: provider(c, "vertical_rotation")?
+                distance_factor: provider(shape, "distance_factor")?
+                thickness: provider(shape, "thickness")?
+                width_smoothness: minecraft.density_json.whole(shape, "width_smoothness")?
+                horizontal_radius_factor: provider(shape, "horizontal_radius_factor")?
+                vertical_radius_default_factor: minecraft.density_json.field_number(shape, "vertical_radius_default_factor")?
+                vertical_radius_center_factor: minecraft.density_json.field_number(shape, "vertical_radius_center_factor")?
+                y_scale: provider(shape, "y_scale")?
+            })
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "carver $kind" },
+    }
+}
+
+pub struct Mask { min_y: i32, max_y: i32, height: i32, carved: Vec<bool>, empty: bool }
+
+pub fn Mask.new(w: minecraft.provider.World) -> Mask {
+    let min_y = w.min_y + 1
+    let max_y = w.min_y + w.height - 1 - PROTECTED_TOP
+    let height = max_y - min_y + 1
+    let carved: Vec<bool> = Vec.with_capacity(height.to_u64() * 256)
+    for _ in 0..height.to_u64() * 256 { carved.push(false) }
+    Mask { min_y: min_y, max_y: max_y, height: height, carved: move carved, empty: true }
+}
+
+@inline
+fn Mask.index(m: Mask, x: i32, y: i32, z: i32) -> u64 { (y - m.min_y + (z + x * 16) * m.height).to_u64() }
+
+@derive(Copy)
+struct Target { chunk_x: i32, chunk_z: i32 }
+
+fn at_least(v: i32, lowest: i32) -> i32 { if v < lowest { lowest } else { v } }
+
+fn at_most(v: i32, highest: i32) -> i32 { if v > highest { highest } else { v } }
+
+fn carve_ellipsoid(
+    t: Target, x: f64, y: f64, z: f64, horizontal: f64, vertical: f64, mut mask: Mask, skip: (f64, f64, f64, i32) -> bool,
+) {
+    let chunk_x = t.chunk_x * 16
+    let chunk_z = t.chunk_z * 16
+    let max_delta = 16.0 + horizontal * 2.0
+    if (x - (chunk_x + 8).to_f64()).abs() > max_delta || (z - (chunk_z + 8).to_f64()).abs() > max_delta { return }
+    let min_x = at_least(minecraft.mth.floor(x - horizontal) - chunk_x - 1, 0)
+    let max_x = at_most(minecraft.mth.floor(x + horizontal) - chunk_x, 15)
+    let min_y = at_least(minecraft.mth.floor(y - vertical) - 1, mask.min_y)
+    let max_y = at_most(minecraft.mth.floor(y + vertical) + 1, mask.max_y)
+    let min_z = at_least(minecraft.mth.floor(z - horizontal) - chunk_z - 1, 0)
+    let max_z = at_most(minecraft.mth.floor(z + horizontal) - chunk_z, 15)
+    for bx in min_x..max_x + 1 {
+        let xd = ((chunk_x + bx).to_f64() + 0.5 - x) / horizontal
+        for bz in min_z..max_z + 1 {
+            let zd = ((chunk_z + bz).to_f64() + 0.5 - z) / horizontal
+            if xd * xd + zd * zd >= 1.0 { continue }
+            for by in min_y + 1..max_y + 1 {
+                let yd = (by.to_f64() - 0.5 - y) / vertical
+                if !skip(xd, yd, zd, by) {
+                    let i = mask.index(bx, by, bz)
+                    mask.carved[i] = true
+                    mask.empty = false
+                }
+            }
+        }
+    }
+}
+
+fn can_reach(t: Target, x: f64, z: f64, step: i32, steps: i32, thickness: f32) -> bool {
+    let xd = x - (t.chunk_x * 16 + 8).to_f64()
+    let zd = z - (t.chunk_z * 16 + 8).to_f64()
+    let remaining = (steps - step).to_f64()
+    let reach = (thickness + 2.0 + 16.0).to_f64()
+    xd * xd + zd * zd - remaining * remaining <= reach * reach
+}
+
+fn outside_cave(xd: f64, yd: f64, zd: f64, floor_level: f64) -> bool {
+    yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0
+}
+
+fn wobble(mut r: minecraft.random.RandomSource) -> f32 {
+    let a = r.next_float()
+    let b = r.next_float()
+    let c = r.next_float()
+    (a - b) * c
+}
+
+@derive(Copy)
+struct Tunnel {
+    seed: i64
+    x: f64
+    y: f64
+    z: f64
+    horizontal: f64
+    vertical: f64
+    thickness: f32
+    yaw: f32
+    pitch: f32
+    step: i32
+    distance: i32
+    y_scale: f64
+    floor_level: f64
+}
+
+fn carve_tunnel(t: Target, tunnel: Tunnel, mut mask: Mask) {
+    let r = minecraft.random.RandomSource.legacy(tunnel.seed)
+    let distance = tunnel.distance
+    let split = r.next_int_bounded(distance / 2) + distance / 4
+    let steep = r.next_int_bounded(6) == 0
+    let x = tunnel.x
+    let y = tunnel.y
+    let z = tunnel.z
+    let yaw = tunnel.yaw
+    let pitch = tunnel.pitch
+    let yaw_speed: f32 = 0.0
+    let pitch_speed: f32 = 0.0
+    for step in tunnel.step..distance {
+        let swell = minecraft.mth.sin((PI * step.to_f32() / distance.to_f32()).to_f64())
+        let horizontal = 1.5 + (swell * tunnel.thickness).to_f64()
+        let vertical = horizontal * tunnel.y_scale
+        let level = minecraft.mth.cos(pitch.to_f64())
+        x += (minecraft.mth.cos(yaw.to_f64()) * level).to_f64()
+        y += minecraft.mth.sin(pitch.to_f64()).to_f64()
+        z += (minecraft.mth.sin(yaw.to_f64()) * level).to_f64()
+        pitch = pitch * (if steep { 0.92f32 } else { 0.7f32 })
+        pitch += pitch_speed * 0.1
+        yaw += yaw_speed * 0.1
+        pitch_speed = pitch_speed * 0.9
+        yaw_speed = yaw_speed * 0.75
+        pitch_speed += wobble(mut r) * 2.0
+        yaw_speed += wobble(mut r) * 4.0
+        if step == split && tunnel.thickness > 1.0 {
+            for side in [-HALF_PI, HALF_PI] {
+                let seed = r.next_long()
+                let thickness = r.next_float() * 0.5 + 0.5
+                carve_tunnel(t, Tunnel {
+                    seed: seed, x: x, y: y, z: z, thickness: thickness, yaw: yaw + side, pitch: pitch / 3.0, step: step, y_scale: 1.0, ..tunnel
+                }, mut mask)
+            }
+            return
+        }
+        if r.next_int_bounded(4) != 0 {
+            if !can_reach(t, x, z, step, distance, tunnel.thickness) { return }
+            carve_ellipsoid(
+                t, x, y, z, horizontal * tunnel.horizontal, vertical * tunnel.vertical, mut mask,
+                { xd, yd, zd, _ => outside_cave(xd, yd, zd, tunnel.floor_level) },
+            )
+        }
+    }
+}
+
+fn Cave.carve(
+    c: Cave, w: minecraft.provider.World, mut r: minecraft.random.RandomSource, t: Target, source_x: i32, source_z: i32, mut mask: Mask,
+) {
+    for _ in 0..c.count.sample(mut r) {
+        let x = (source_x * 16 + r.next_int_bounded(16)).to_f64()
+        let y = c.y.sample(mut r, w).to_f64()
+        let z = (source_z * 16 + r.next_int_bounded(16)).to_f64()
+        let horizontal = c.horizontal_radius.sample(mut r).to_f64()
+        let vertical = c.vertical_radius.sample(mut r).to_f64()
+        let start_vertical = c.start_vertical_radius.sample(mut r).to_f64()
+        let floor_level = c.floor_level.sample(mut r).to_f64()
+        let tunnels = 1
+        if r.next_int_bounded(4) == 0 {
+            let y_scale = c.room_vertical_radius.sample(mut r).to_f64()
+            let thickness = 1.0 + r.next_float() * 6.0
+            let radius = 1.5 + (minecraft.mth.sin(HALF_PI.to_f64()) * thickness).to_f64()
+            carve_ellipsoid(
+                t, x + 1.0, y, z, radius, radius * y_scale, mut mask, { xd, yd, zd, _ => outside_cave(xd, yd, zd, floor_level) },
+            )
+            tunnels += r.next_int_bounded(4)
+        }
+        for _ in 0..tunnels {
+            let yaw = r.next_float() * TWO_PI
+            let pitch = (r.next_float() - 0.5) / 4.0
+            let thickness = c.thickness.sample(mut r)
+            if c.weird_thickness_bias && r.next_int_bounded(10) == 0 {
+                let a = r.next_float()
+                let b = r.next_float()
+                thickness = thickness * (a * b * 3.0 + 1.0)
+            }
+            let distance = MAX_DISTANCE - r.next_int_bounded(MAX_DISTANCE / 4)
+            carve_tunnel(t, Tunnel {
+                seed: r.next_long(), x: x, y: y, z: z, horizontal: horizontal, vertical: vertical, thickness: thickness
+                yaw: yaw, pitch: pitch, step: 0, distance: distance, y_scale: start_vertical, floor_level: floor_level
+            }, mut mask)
+        }
+    }
+}
+
+fn Canyon.widths(c: Canyon, height: i32, mut r: minecraft.random.RandomSource) -> Vec<f64> {
+    let widths: Vec<f64> = Vec.with_capacity(height.to_u64())
+    let width: f32 = 1.0
+    for i in 0..height {
+        if i == 0 || r.next_int_bounded(c.width_smoothness) == 0 {
+            let a = r.next_float()
+            let b = r.next_float()
+            width = 1.0 + a * b
+        }
+        widths.push((width * width).to_f64())
+    }
+    widths
+}
+
+fn Canyon.carve(
+    c: Canyon, w: minecraft.provider.World, mut random: minecraft.random.RandomSource, t: Target, source_x: i32, source_z: i32,
+    mut mask: Mask,
+) {
+    let x = (source_x * 16 + random.next_int_bounded(16)).to_f64()
+    let y = c.y.sample(mut random, w).to_f64()
+    let z = (source_z * 16 + random.next_int_bounded(16)).to_f64()
+    let yaw = random.next_float() * TWO_PI
+    let pitch = c.vertical_rotation.sample(mut random)
+    let y_scale = c.y_scale.sample(mut random).to_f64()
+    let thickness = c.thickness.sample(mut random)
+    let distance = (MAX_DISTANCE.to_f32() * c.distance_factor.sample(mut random)).to_i32()
+    let r = minecraft.random.RandomSource.legacy(random.next_long())
+    let widths = c.widths(w.height, mut r)
+    let yaw_speed: f32 = 0.0
+    let pitch_speed: f32 = 0.0
+    for step in 0..distance {
+        let swell = minecraft.mth.sin((step.to_f32() * PI / distance.to_f32()).to_f64())
+        let base = 1.5 + (swell * thickness).to_f64()
+        let horizontal = base * c.horizontal_radius_factor.sample(mut r).to_f64()
+        let middle = 1.0 - (0.5 - step.to_f32() / distance.to_f32()).abs() * 2.0
+        let factor = c.vertical_radius_default_factor + c.vertical_radius_center_factor * middle
+        let vertical = factor.to_f64() * (base * y_scale) * minecraft.provider.random_between(mut r, 0.75, 1.0).to_f64()
+        let level = minecraft.mth.cos(pitch.to_f64())
+        x += (minecraft.mth.cos(yaw.to_f64()) * level).to_f64()
+        y += minecraft.mth.sin(pitch.to_f64()).to_f64()
+        z += (minecraft.mth.sin(yaw.to_f64()) * level).to_f64()
+        pitch = pitch * 0.7
+        pitch += pitch_speed * 0.05
+        yaw += yaw_speed * 0.05
+        pitch_speed = pitch_speed * 0.8
+        yaw_speed = yaw_speed * 0.5
+        pitch_speed += wobble(mut r) * 2.0
+        yaw_speed += wobble(mut r) * 4.0
+        if r.next_int_bounded(4) != 0 {
+            if !can_reach(t, x, z, step, distance, thickness) { return }
+            carve_ellipsoid(t, x, y, z, horizontal, vertical, mut mask, { xd, yd, zd, by =>
+                (xd * xd + zd * zd) * widths[(by - w.min_y - 1).to_u64()] + yd * yd / 6.0 >= 1.0
+            })
+        }
+    }
+}
+
+pub struct Carvers {
+    seed: i64
+    list: Vec<Carver>
+    by_biome: Vec<Vec<u64>>
+    uncarvable: Vec<minecraft.block.State>
+    grass_block: minecraft.block.State
+    mycelium: minecraft.block.State
+    dirt: minecraft.block.State
+}
+
+fn block_tag(root: str, name: str, mut states: minecraft.block.States, mut out: Vec<minecraft.block.State>)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let id = minecraft.density_json.qualified(name)
+    let colon = id.find(":")?
+    let space = id[0..colon]
+    let path = id[colon + 1..id.len()]
+    let text = std.sys.Fs.read_text("$root/$space/tags/block/$path.json")?
+    let bytes = std.bytes.of_str(text)
+    let values = std.json.Cursor.new(bytes).field("values")?
+    while values.next_elem()? is .Some(v) {
+        let entry = if v.kind()? == std.json.Kind.Object { v.field("id")?.as_str()? } else { v.as_str()? }
+        if entry.starts_with("#") {
+            block_tag(root, entry[1..entry.len()], mut states, mut out)?
+        } else {
+            out.push(states.intern(minecraft.density_json.qualified(entry)))
+        }
+    }
+}
+
+struct Known { list: Vec<Carver>, names: Map<str, u64> }
+
+fn Known.add(mut k: Known, l: minecraft.density_json.Loader, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    if c.kind()? == std.json.Kind.Object {
+        k.list.push(Carver.read(c)?)
+        return k.list.len() - 1
+    }
+    let id = minecraft.density_json.qualified(c.as_str()?)
+    if id.starts_with("#") { fail minecraft.density_json.Unsupported { what: "carver tag $id" } }
+    if k.names.lookup(id) is .Some(known) { return known }
+    let text = l.read("carver", id)?
+    let bytes = std.bytes.of_str(text)
+    k.list.push(Carver.read(std.json.Cursor.new(bytes))?)
+    k.names.insert(id, k.list.len() - 1)
+    k.list.len() - 1
+}
+
+pub fn Carvers.load(
+    l: minecraft.density_json.Loader, mut states: minecraft.block.States, biomes: Vec<minecraft.biome.Biome>, seed: i64,
+) -> Carvers
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let known = Known { list: [], names: Map.new() }
+    let by_biome: Vec<Vec<u64>> = []
+    for biome in biomes {
+        let text = l.read("biome", biome.name)?
+        let bytes = std.bytes.of_str(text)
+        let carvers = std.json.Cursor.new(bytes).field("carvers")?
+        let own: Vec<u64> = []
+        if carvers.kind()? == std.json.Kind.Array {
+            while carvers.next_elem()? is .Some(c) { own.push(known.add(l, c)?) }
+        } else {
+            own.push(known.add(l, carvers)?)
+        }
+        by_biome.push(move own)
+    }
+    let uncarvable: Vec<minecraft.block.State> = []
+    block_tag(l.root, "minecraft:uncarvable", mut states, mut uncarvable)?
+    let Known { list, .. } = move known
+    Carvers {
+        seed: seed, list: move list, by_biome: move by_biome, uncarvable: move uncarvable
+        grass_block: states.intern("minecraft:grass_block"), mycelium: states.intern("minecraft:mycelium")
+        dirt: states.intern("minecraft:dirt")
+    }
+}
+
+@overflow(wrap)
+fn offset_seed(seed: i64, index: i64) -> i64 { seed + index }
+
+pub fn Carver.start(
+    c: Carver, w: minecraft.provider.World, seed: i64, index: i64, chunk_x: i32, chunk_z: i32, source_x: i32, source_z: i32, mut mask: Mask,
+) {
+    let r = minecraft.random.RandomSource.legacy(0)
+    r.set_large_feature_seed(offset_seed(seed, index), source_x, source_z)
+    let t = Target { chunk_x: chunk_x, chunk_z: chunk_z }
+    let roll = r.next_float()
+    match c {
+        .Cave(cave) => if roll <= cave.probability { cave.carve(w, mut r, t, source_x, source_z, mut mask) },
+        .Canyon(canyon) => if roll <= canyon.probability { canyon.carve(w, mut r, t, source_x, source_z, mut mask) },
+    }
+}
+
+pub fn Carvers.mask(c: Carvers, w: minecraft.provider.World, chunk_x: i32, chunk_z: i32, biome_of_chunk: (i32, i32) -> u64) -> Mask {
+    let mask = Mask.new(w)
+    for dx in -SOURCE_RANGE..SOURCE_RANGE + 1 {
+        for dz in -SOURCE_RANGE..SOURCE_RANGE + 1 {
+            let own = c.by_biome[biome_of_chunk(chunk_x + dx, chunk_z + dz)]
+            for i in 0..own.len() {
+                c.list[own[i]].start(w, c.seed, i.to_i64(), chunk_x, chunk_z, chunk_x + dx, chunk_z + dz, mut mask)
+            }
+        }
+    }
+    mask
+}
+
+pub fn Carvers.apply(
+    c: Carvers, g: minecraft.generator.Generator, mut n: minecraft.generator.NoiseChunk, mask: Mask, mut chunk: minecraft.chunk.Chunk,
+    top_material: (minecraft.chunk.Chunk, mut minecraft.density.Context, i32, i32, i32, bool) -> Option<minecraft.block.State>,
+) {
+    if mask.empty { return }
+    for x in 0..16i32 {
+        for z in 0..16i32 {
+            let bottom = mask.min_y
+            while bottom <= mask.max_y {
+                if !mask.carved[mask.index(x, bottom, z)] {
+                    bottom += 1
+                    continue
+                }
+                let end = bottom
+                while end <= mask.max_y && mask.carved[mask.index(x, end, z)] { end += 1 }
+                let has_grass = false
+                for down in 1..end - bottom + 1 {
+                    let y = end - down
+                    let old = chunk.get(x, y, z)
+                    if c.uncarvable.contains(old) { continue }
+                    if old == c.grass_block || old == c.mycelium { has_grass = true }
+                    let world_x = chunk.x * 16 + x
+                    let world_z = chunk.z * 16 + z
+                    let .Some(state) = n.substance(g, world_x, y, world_z, 0.0) else { continue }
+                    chunk.set(x, y, z, state)
+                    if n.aquifer.updates_fluid && state.is_fluid() { chunk.update_fluid_later(x, y, z) }
+                    if !has_grass || chunk.get(x, y - 1, z) != c.dirt { continue }
+                    if top_material(chunk, mut n.context, world_x, y - 1, world_z, state.is_fluid()) is .Some(top) {
+                        chunk.set(x, y - 1, z, top)
+                        if top.is_fluid() { chunk.update_fluid_later(x, y - 1, z) }
+                    }
+                }
+                bottom = end
+            }
+        }
+    }
+}
+
+pub fn Carvers.carve(
+    c: Carvers, g: minecraft.generator.Generator, mut n: minecraft.generator.NoiseChunk, biomes: minecraft.biome.Biomes,
+    mut chunk: minecraft.chunk.Chunk,
+    top_material: (minecraft.chunk.Chunk, mut minecraft.density.Context, i32, i32, i32, bool) -> Option<minecraft.block.State>,
+) {
+    let w = minecraft.provider.World { min_y: g.min_y, height: g.height, sea_level: g.sea.level }
+    let free = minecraft.density.Context.new(false)
+    let mask = c.mask(w, chunk.x, chunk.z, { x, z => biomes.at_block(g.graph, mut free, x * 16, 0, z * 16) })
+    c.apply(g, mut n, mask, mut chunk, top_material)
+}
