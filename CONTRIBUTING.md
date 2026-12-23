@@ -188,6 +188,12 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/clouds`](port/client/clouds.blood) | Fancy clouds: place, color, visible faces | Flat clouds |
 | [`client/hud`](port/client/hud.blood) | Place of the crosshair and the hotbar, wheel, line of worn items | Hearts, experience, attack indicator, 3D crosshair of `F3` |
 | [`client/hand`](port/client/hand.blood) | The arm, what both hands hold, their sway, and the gestures of breaking, placing and changing items | Items in use such as bows and food, maps, loaded crossbows, special items such as chests and shields, skins of accounts |
+| [`client/gui/font`](port/client/gui/font.blood) | The fonts of the game with their Unicode characters, width, styles, shadows, line breaks | Languages written from right to left |
+| [`client/gui/language`](port/client/gui/language.blood) | The words of the game in the languages of your copy | Languages written from right to left |
+| [`client/gui/canvas`](port/client/gui/canvas.blood) | What a screen draws, as a list of rectangles, textures and texts: interface scale, nine-part sprites, clipping, tooltips | Items, drawing the list in the window |
+| [`client/gui/widget`](port/client/gui/widget.blood) | Buttons, sliders, text fields, tabs and scrolling lists, driven by the mouse and the keyboard | Narration, input methods |
+| [`client/gui/screens`](port/client/gui/screens.blood) | The options and their video, sound, control, mouse, key and language screens | Writing the options to disk, exclusive full screen modes, the other option screens |
+| [`client/gui/pages`](port/client/gui/pages.blood) | Title, pause, list of worlds, creation of a world, loading, saving and death | Editing and recreating a world, game rules, data packs, flat world settings, multiplayer, Realms |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
 | [`client/sound`](port/client/sound/sound.blood) | All that a player hears, in one call per tick, from the assets that the launcher downloaded | Records, note blocks, bells, buckets and tools, creatures, menus, subtitles |
 | [`client/sound/vorbis`](port/client/sound/vorbis.blood) | Ogg Vorbis, with the same samples as the JOrbis of the game | |
