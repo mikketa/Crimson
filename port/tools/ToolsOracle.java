@@ -75,6 +75,13 @@ public class ToolsOracle extends AliveOracle {
         "sea_pickle|brain_coral_block tube_coral_block sand|water water brain_coral_block stone",
         "stone|stone sand|water water water stone brain_coral_block",
         "sand|sand dirt|water water water oak_slab seagrass",
+        "moss_block|stone dirt|air air poppy rail nether_sprouts redstone_wire dirt",
+        "pale_moss_block|stone dirt|air rail poppy crimson_roots dead_bush repeater stone",
+        "warped_nylium|warped_nylium|air air rail torch warped_fungus crimson_fungus",
+        "oak_sapling|grass_block|air air air rail redstone_wire repeater oak_sapling",
+        "azalea|dirt moss_block|air air air rail poppy redstone_wire",
+        "mangrove_propagule|dirt mud|air air air rail redstone_wire repeater",
+        "brown_mushroom|mycelium podzol|air air air rail redstone_wire torch",
     };
     static final String[] HANDY = {"iron_axe", "diamond_shovel", "stone_hoe", "shears", "flint_and_steel", "fire_charge", "honeycomb"};
     static final String[] PAILS = {"bucket", "water_bucket", "lava_bucket", "powder_snow_bucket", "bucket", "stone"};
@@ -103,7 +110,7 @@ public class ToolsOracle extends AliveOracle {
                 for (int i = 0; i < 10; i++) {
                     BlockPos at = center.offset(random.nextInt(5) - 2, random.nextInt(5) - 1, random.nextInt(5) - 2);
                     BlockState state = random.nextInt(4) == 0 ? anyState(own) : oneOf(around);
-                    if (!parts[0].endsWith("_fungus") || state.canSurvive(level, at)) quietly(at, state);
+                    quietly(at, state);
                 }
                 quietly(center, anyState(own));
                 light.runLightUpdates();
