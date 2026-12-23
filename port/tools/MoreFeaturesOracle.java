@@ -21,6 +21,7 @@ import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.feature.EndSpikeFeature;
 import net.minecraft.world.level.levelgen.placement.*;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 
 class MoreFeaturesOracle {
     static final Map<String, ResourceKey<Level>> DIMENSIONS = Map.of("overworld", Level.OVERWORLD, "nether", Level.NETHER, "end", Level.END);
@@ -97,6 +98,9 @@ class MoreFeaturesOracle {
     }
 
     static void area(ServerLevel level, int x, int z) throws Exception {
+        Method pack = net.minecraft.world.level.chunk.storage.SerializableChunkData.class.getDeclaredMethod(
+            "packStructureData", StructurePieceSerializationContext.class, ChunkPos.class, Map.class, Map.class);
+        pack.setAccessible(true);
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
             ChunkAccess c = level.getChunkSource().getChunk(x + dx, z + dz, ChunkStatus.TERRAIN, true);
             int start = Oracle.OUT.length();
@@ -117,6 +121,8 @@ class MoreFeaturesOracle {
                 hash = FeaturesOracle.mix(hash, WorldOracle.hash(known));
             }
             Oracle.line("area_entities", hash);
+            Oracle.line("area_structures", WorldOracle.hash((CompoundTag) pack.invoke(
+                null, StructurePieceSerializationContext.fromLevel(level), c.getPos(), c.getAllStarts(), c.getAllReferences())));
         }
     }
 

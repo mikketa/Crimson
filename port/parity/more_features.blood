@@ -88,6 +88,9 @@ fn dump_area(mut b: std.bytes.Bytes, mut l: minecraft.level.Level, x: i32, z: i3
             let entities: u64 = c.entities.len()
             for found in c.entities { entities = minecraft.parity.mix(entities, minecraft.world_parity.tag_hash(.Compound(found.clone()))) }
             minecraft.parity.line(mut b, "area_entities", entities)
+            let ground = minecraft.structure.Ground { generator: l.terrain.generator, biomes: l.terrain.biomes }
+            let starts = minecraft.structure_save.chunk(mut l.terrain.structures, ground, x + dx, z + dz)
+            minecraft.parity.line(mut b, "area_structures", minecraft.world_parity.tag_hash(.Compound(move starts)))
         }
     }
 }
