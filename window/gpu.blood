@@ -7,6 +7,8 @@ namespace window.gpu
 pub const COLORS: u32 = 4
 const DEPTHS: u32 = 60
 const SPIRV: u32 = 2
+const ONE_MINUS_SRC_COLOR: u32 = 4
+const ONE_MINUS_DST_COLOR: u32 = 6
 const SRC_ALPHA: u32 = 7
 const ONE_MINUS_SRC_ALPHA: u32 = 8
 const ONE: u32 = 2
@@ -15,7 +17,7 @@ const ZERO: u32 = 1
 pub struct Broken { what: str }
 
 @derive(Copy, Eq)
-pub enum Blend { Opaque, Translucent, Glowing }
+pub enum Blend { Opaque, Translucent, Glowing, Inverted }
 
 @derive(Copy)
 pub struct Look { blend: Blend, depth: bool, terrain: bool, samplers: u32, vertex_values: u32, fragment_values: u32, tables: u32 = 0, onto_texture: bool = false }
@@ -78,6 +80,7 @@ fn blending(blend: Blend, format: u32) -> [u32; 9] {
         .Opaque => [format, 0, 0, 0, 0, 0, 0, 0, 0],
         .Translucent => [format, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, 1, ONE, ONE_MINUS_SRC_ALPHA, 1, 256, 0],
         .Glowing => [format, SRC_ALPHA, ONE, 1, ONE, ZERO, 1, 256, 0],
+        .Inverted => [format, ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, 1, ONE, ZERO, 1, 256, 0],
     }
 }
 

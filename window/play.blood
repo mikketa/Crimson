@@ -1,5 +1,5 @@
 // The game loop: 20 ticks per second, then a frame between two ticks, in the order of Minecraft.runTick.
-// Keys are the game's defaults: W, A, S and D, Space, left Shift, left Control, F3 for the details and F11 for the full screen.
+// Keys are the game's defaults: W, A, S and D, Space, left Shift, left Control, 1 to 9 and the wheel for the bar, F3 for the details and F11 for the full screen.
 // Escape gives the mouse back, a click takes it again. Closing the window ends the game.
 // The game starts on the first dry ground around the origin, or where --at says, and the player waits, frozen, until the chunks around it exist. `--shot` is the same loop without a window: it waits for the whole view,
 // walks, then keeps one picture, always the same for the same arguments.
@@ -12,7 +12,7 @@ const STRIDE: i32 = 6
 const UPLOADS: u64 = 64
 const GAMMA: f32 = 0.5
 
-struct Input { keys: minecraft.player.Keys = minecraft.player.Keys {}, dx: f64 = 0.0, dy: f64 = 0.0, held: bool = false, full: bool = false, details: bool = false, closed: bool = false }
+struct Input { keys: minecraft.player.Keys = minecraft.player.Keys {}, dx: f64 = 0.0, dy: f64 = 0.0, held: bool = false, full: bool = false, details: bool = false, closed: bool = false, slot: i32 = 0, wheel: minecraft.hud.Wheel = minecraft.hud.Wheel {} }
 
 struct Stage {
     launch: window.launch.Launch
@@ -47,6 +47,7 @@ fn Input.press(mut i: Input, code: u32, down: bool, g: window.gpu.Gpu) needs { w
         44 => { i.keys.jump = down },
         225 => { i.keys.sneak = down },
         224 => { i.keys.sprint = down },
+        v if v >= 30 && v <= 38 => { if down { i.slot = (code - 30).to_i32() } },
         41 => { if down { i.release(g) } },
         60 => { if down { i.details = !i.details } },
         68 => {
@@ -82,6 +83,7 @@ fn Input.poll(mut i: Input, g: window.gpu.Gpu) needs { window.sdl.Sdl } {
                     i.dy += std.f32.from_bits(event[10]).to_f64()
                 }
             },
+            1027 => { if i.held { i.slot = i.wheel.turn(std.f32.from_bits(event[6]).to_f64(), std.f32.from_bits(event[7]).to_f64(), i.slot) } },
             1025 => { if !i.held { i.take(g) } },
             527 => i.release(g),
             _ => {},
@@ -195,7 +197,7 @@ fn Stage.details(s: Stage) -> Vec<str> {
     ]
 }
 
-fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool) needs { window.sdl.Sdl } {
+fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool, slot: i32) needs { window.sdl.Sdl } {
     s.camera.update(s.world, s.rules, s.player, s.settings, partial, s.scene.target.width, s.scene.target.height)
     let lights: Option<[f32; 12]> = if s.lit { .None } else { .Some(s.lighting.values(mut s.probe, GAMMA)) }
     s.lit = true
@@ -212,7 +214,7 @@ fn Stage.draw(mut s: Stage, commands: u64, pass: u64, partial: f32, now: i64, se
     let f = window.scene.Frame {
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
         at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
-        lines: if details { s.details() } else { [] }
+        lines: if details { s.details() } else { [] }, slot: slot
     }
     s.scene.draw(commands, pass, f)
 }
@@ -248,7 +250,7 @@ fn Stage.live(mut s: Stage, news: std.sync.Channel<window.builder.News>, centers
             s.frames = 0
             s.second = now
         }
-        s.draw(commands, pass, timer.partial, now, .None, input.details)
+        s.draw(commands, pass, timer.partial, now, .None, input.details, input.slot)
         let visible = g.show(commands, s.scene.target)
         let _ = window.sdl.Sdl.submit(commands)
         if !visible { std.sys.Clock.sleep(std.time.millis(20)) }
@@ -285,7 +287,7 @@ fn Stage.shoot(mut s: Stage, news: std.sync.Channel<window.builder.News>, center
     s.fill(news)
     let commands = window.sdl.Sdl.commands(g.device)
     let pass = window.sdl.Sdl.copy(commands)
-    s.draw(commands, pass, 0.5, 0, .Some(s.launch.fade), s.launch.details)
+    s.draw(commands, pass, 0.5, 0, .Some(s.launch.fade), s.launch.details, 0)
     let _ = window.sdl.Sdl.submit(commands)
     g.read(s.scene.target)
 }

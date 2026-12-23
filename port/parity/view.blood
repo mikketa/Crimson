@@ -227,6 +227,32 @@ fn sections(mut b: std.bytes.Bytes, seed: i64) {
     }
 }
 
+fn hud(mut b: std.bytes.Bytes) {
+    let r = minecraft.parity.source(false, 12000)
+    let wheel = minecraft.hud.Wheel {}
+    let slot: i32 = 0
+    for i in 0..600u64 {
+        let width = 1 + r.next_int_bounded(if i % 4 == 0 { 700 } else { 4000 })
+        let height = 1 + r.next_int_bounded(if i % 4 == 0 { 500 } else { 2400 })
+        for _ in 0..4u64 {
+            let x = if chance(mut r, 50) { 0.0 } else { (r.next_int_bounded(41) - 20).to_f64() / 8.0 }
+            let y = if chance(mut r, 30) { 0.0 } else { (r.next_int_bounded(41) - 20).to_f64() / 8.0 }
+            slot = wheel.turn(x, y, slot)
+        }
+        let h = minecraft.hud.scale(width, height).to_u64()
+        for p in minecraft.hud.pieces(width, height, slot) {
+            let sprite: u64 = match p.sprite {
+                .Crosshair => 0,
+                .Bar => 1,
+                .Selection => 2,
+            }
+            h = minecraft.parity.mix(h, sprite)
+            for v in [p.x, p.y, p.width, p.height] { h = minecraft.parity.mix(h, (v + 1000).to_u64()) }
+        }
+        minecraft.parity.line(mut b, "view_hud", h)
+    }
+}
+
 pub fn run(args: [str])
     needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -242,5 +268,6 @@ pub fn run(args: [str])
     for seed in 0..24i64 { walk(mut b, mut stage, seed)? }
     for seed in 0..60i64 { sections(mut b, seed) }
     for seed in 0..40i64 { clouds(mut b, seed) }
+    hud(mut b)
     std.sys.Stdio.write_out(b)?
 }

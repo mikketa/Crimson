@@ -3,6 +3,7 @@
 // Arguments: client jar, output file.
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.blaze3d.pipeline.TextureTarget;
+import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
@@ -24,6 +25,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.*;
 import net.minecraft.client.gui.*;
 import net.minecraft.client.gui.components.BossHealthOverlay;
+import net.minecraft.client.gui.components.debug.DebugScreenEntryList;
 import net.minecraft.client.multiplayer.*;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.chunk.*;
@@ -46,6 +48,7 @@ import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.*;
 import net.minecraft.world.attribute.*;
 import net.minecraft.world.clock.WorldClock;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.biome.*;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -400,6 +403,52 @@ public class ViewOracle {
         }
     }
 
+    static class Canvas extends GuiGraphicsExtractor {
+        long drawn;
+
+        Canvas() { super(null, null, 0, 0); }
+
+        @Override public int guiWidth() { return client.getWindow().getGuiScaledWidth(); }
+        @Override public int guiHeight() { return client.getWindow().getGuiScaledHeight(); }
+        @Override public void nextStratum() {}
+        @Override public void blitSprite(RenderPipeline pipeline, Identifier sprite, int x, int y, int width, int height) {
+            drawn = drawn * 31 + List.of("hud/crosshair", "hud/hotbar", "hud/hotbar_selection").indexOf(sprite.getPath());
+            for (int v : new int[]{x, y, width, height}) drawn = drawn * 31 + v + 1000;
+        }
+    }
+
+    static void hud() throws Exception {
+        RandomSource r = Oracle.source(false, 12000);
+        option("attackIndicator", AttackIndicatorStatus.CROSSHAIR);
+        option("discreteMouseScroll", false);
+        option("mouseWheelSensitivity", 1.0);
+        PlayerOracle.set(client.player, "attackStrengthTicker", 1000);
+        put(Minecraft.class, client, "debugEntries", PlayerOracle.set(ShapesOracle.blank(DebugScreenEntryList.class), "currentlyEnabled", List.of()));
+        put(Minecraft.class, client, "gameMode", PlayerOracle.set(ShapesOracle.blank(MultiPlayerGameMode.class), "localPlayerMode", GameType.SURVIVAL));
+        put(Minecraft.class, client, "framerateLimitTracker", ShapesOracle.blank(FramerateLimitTracker.class));
+        put(Hud.class, client.gui.hud, "minecraft", client);
+        Window window = client.getWindow();
+        put(Window.class, window, "handle", 1L);
+        Method crosshair = method(Hud.class, "extractCrosshair", GuiGraphicsExtractor.class, DeltaTracker.class);
+        Method bar = method(Hud.class, "extractItemHotbar", GuiGraphicsExtractor.class, DeltaTracker.class);
+        MouseHandler mouse = new MouseHandler(client);
+        for (int i = 0; i < 600; i++) {
+            put(Window.class, window, "framebufferWidth", 1 + r.nextInt(i % 4 == 0 ? 700 : 4000));
+            put(Window.class, window, "framebufferHeight", 1 + r.nextInt(i % 4 == 0 ? 500 : 2400));
+            for (int n = 0; n < 4; n++) {
+                double x = PlayerOracle.chance(r, 50) ? 0.0 : (double) (r.nextInt(41) - 20) / 8.0;
+                double y = PlayerOracle.chance(r, 30) ? 0.0 : (double) (r.nextInt(41) - 20) / 8.0;
+                mouse.onScroll(1L, x, y);
+            }
+            window.setGuiScale(window.calculateScale(0, false));
+            Canvas canvas = ShapesOracle.blank(Canvas.class);
+            canvas.drawn = window.getGuiScale();
+            crosshair.invoke(client.gui.hud, canvas, DeltaTracker.ZERO);
+            bar.invoke(client.gui.hud, canvas, DeltaTracker.ZERO);
+            Oracle.line("view_hud", canvas.drawn);
+        }
+    }
+
     static void sections(int seed) throws Exception {
         RandomSource r = Oracle.source(false, 9000 + seed);
         int radius = 2 + r.nextInt(seed % 5 == 0 ? 11 : 6), low = r.nextInt(6) - 5, tall = 4 + r.nextInt(21);
@@ -468,6 +517,7 @@ public class ViewOracle {
         for (int seed = 0; seed < 24; seed++) walk(factory, seed);
         for (int seed = 0; seed < 60; seed++) sections(seed);
         for (int seed = 0; seed < 40; seed++) clouds(seed);
+        hud();
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(Oracle.OUT); }
         System.exit(0);
     }

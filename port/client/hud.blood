@@ -1,0 +1,45 @@
+// What Hud draws over the world for a player who carries nothing: the crosshair and the bar of nine slots, in units of the interface scale.
+// The wheel changes the slot like MouseHandler. The marks of an attack are missing, because nobody can hit anything yet.
+namespace minecraft.hud
+
+pub const SLOTS: i32 = 9
+
+@derive(Copy, Eq)
+pub enum Sprite { Crosshair, Bar, Selection }
+
+@derive(Copy)
+pub struct Piece { sprite: Sprite, x: i32, y: i32, width: i32, height: i32 }
+
+pub fn scale(width: i32, height: i32) -> i32 {
+    let out: i32 = 1
+    while out < width && out < height && width / (out + 1) >= 320 && height / (out + 1) >= 240 { out += 1 }
+    out
+}
+
+pub fn pieces(width: i32, height: i32, slot: i32) -> [Piece; 3] {
+    let s = scale(width, height)
+    let across = (width + s - 1) / s
+    let down = (height + s - 1) / s
+    [
+        Piece { sprite: .Crosshair, x: (across - 15) / 2, y: (down - 15) / 2, width: 15, height: 15 }
+        Piece { sprite: .Bar, x: across / 2 - 91, y: down - 22, width: 182, height: 22 }
+        Piece { sprite: .Selection, x: across / 2 - 92 + slot * 20, y: down - 23, width: 24, height: 23 }
+    ]
+}
+
+pub struct Wheel { x: f64 = 0.0, y: f64 = 0.0 }
+
+fn sign(v: f64) -> i32 { if v > 0.0 { 1 } else if v < 0.0 { -1 } else { 0 } }
+
+pub fn Wheel.turn(mut w: Wheel, x: f64, y: f64, slot: i32) -> i32 {
+    if w.x != 0.0 && sign(x) != sign(w.x) { w.x = 0.0 }
+    if w.y != 0.0 && sign(y) != sign(w.y) { w.y = 0.0 }
+    w.x += x
+    w.y += y
+    let across = w.x.to_i32()
+    let along = w.y.to_i32()
+    w.x -= across.to_f64()
+    w.y -= along.to_f64()
+    let step = if along == 0 { -across } else { along }
+    minecraft.mth.floor_mod(slot - std.num.clamp(step, -1, 1), SLOTS)
+}

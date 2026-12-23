@@ -22,10 +22,10 @@ pub fn Font.read(i: minecraft.png.Image) -> Font {
     Font { texture: 0, widths: move widths }
 }
 
-fn quad(mut out: Vec<u32>, x: f32, y: f32, width: f32, height: f32, u: f32, v: f32, size: f32, color: u32) {
+pub fn quad(mut out: Vec<u32>, x: f32, y: f32, width: f32, height: f32, u: f32, v: f32, across: f32, down: f32, color: u32) {
     let rgba = color & 0xFF00FF00 | (color & 255) << 16 | color >> 16 & 255
-    for (right, down) in [(0.0f32, 0.0f32), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
-        for f in [x + right * width, y + down * height, 0.0, u + right * size, v + down * size] { out.push(f.to_bits()) }
+    for (right, low) in [(0.0f32, 0.0f32), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+        for f in [x + right * width, y + low * height, 0.0, u + right * across, v + low * down] { out.push(f.to_bits()) }
         out.push(rgba)
     }
 }
@@ -36,7 +36,7 @@ pub fn Font.boxes(f: Font, lines: Vec<str>) -> Vec<u32> {
         if lines[i].is_empty() { continue }
         let width: u32 = 0
         for letter in std.bytes.of_str(lines[i]) { width += f.widths[letter.to_u64()] }
-        quad(mut out, 1.0, i.to_f32() * 9.0 + 1.0, width.to_f32() + 1.0, 9.0, 0.0, 0.0, 0.0, BOX)
+        quad(mut out, 1.0, i.to_f32() * 9.0 + 1.0, width.to_f32() + 1.0, 9.0, 0.0, 0.0, 0.0, 0.0, BOX)
     }
     out
 }
@@ -47,16 +47,10 @@ pub fn Font.letters(f: Font, lines: Vec<str>) -> Vec<u32> {
         let x: u32 = 2
         for letter in std.bytes.of_str(lines[i]) {
             let at = letter.to_u64()
-            if letter != 32 { quad(mut out, x.to_f32(), i.to_f32() * 9.0 + 2.0, 8.0, 8.0, (at % 16).to_f32() / 16.0, (at / 16).to_f32() / 16.0, 0.0625, INK) }
+            if letter != 32 { quad(mut out, x.to_f32(), i.to_f32() * 9.0 + 2.0, 8.0, 8.0, (at % 16).to_f32() / 16.0, (at / 16).to_f32() / 16.0, 0.0625, 0.0625, INK) }
             x += f.widths[at]
         }
     }
-    out
-}
-
-pub fn scale(width: u32, height: u32) -> u32 {
-    let out: u32 = 1
-    while out < width && out < height && width / (out + 1) >= 320 && height / (out + 1) >= 240 { out += 1 }
     out
 }
 
