@@ -1,0 +1,155 @@
+// Port of the huge mushrooms of the Overworld and of the huge fungi of the Nether, as world generation grows them.
+namespace minecraft.recipes
+
+const STEM_CORNERS: f32 = 0.1
+
+fn grow_cap(mut l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    if l.is_air(p) || l.traits.has(l.traits.mushroom_replaceable, l.get(p)) { let _ = l.set(p, state) }
+}
+
+fn mushroom_fits(r: Recipes, l: minecraft.level.Level, m: HugeMushroom, origin: minecraft.pos.Pos, height: i32) -> bool {
+    let lowest = l.terrain.generator.world_min_y
+    if origin.y < lowest + 1 || origin.y + height + 1 > lowest + l.terrain.generator.world_height - 1 { return false }
+    if !r.allows(l, m.ground, origin.below()) { return false }
+    for y in 0..=height {
+        let radius = if m.red || y <= 3 { 0 } else { m.radius }
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let state = l.get(origin.offset(x, y, z))
+                if !state.is_air() && !l.traits.has(l.traits.leaves, state) { return false }
+            }
+        }
+    }
+    true
+}
+
+fn cap_faces(l: minecraft.level.Level, state: minecraft.block.State, faces: [(str, bool); 5]) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let turned = state
+    for (face, open) in faces { turned = s.try_with(turned, face, if open { "true" } else { "false" }) ?? return state }
+    turned
+}
+
+fn Recipes.mushroom(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, m: HugeMushroom, origin: minecraft.pos.Pos,
+) -> bool {
+    let height = random.next_int_bounded(3) + 4
+    if random.next_int_bounded(12) == 0 { height *= 2 }
+    if !mushroom_fits(r, l, m, origin, height) { return false }
+    for y in (if m.red { height - 3 } else { height })..=height {
+        let radius = if m.red && y == height { m.radius - 1 } else { m.radius }
+        let center = m.radius - 2
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let edge_x = x.abs() == radius
+                let edge_z = z.abs() == radius
+                if if m.red { y < height && edge_x == edge_z } else { edge_x && edge_z } { continue }
+                let cap = r.provided_state(l, mut random, m.cap, origin)
+                let state = if m.red {
+                    cap_faces(l, cap, [("up", y >= height - 1), ("west", x < -center), ("east", x > center), ("north", z < -center), ("south", z > center)])
+                } else {
+                    cap_faces(l, cap, [
+                        ("west", x == -radius || (edge_z && x == 1 - radius)), ("east", x == radius || (edge_z && x == radius - 1))
+                        ("north", z == -radius || (edge_x && z == 1 - radius)), ("south", z == radius || (edge_x && z == radius - 1))
+                        ("south", z == radius || (edge_x && z == radius - 1))
+                    ])
+                }
+                grow_cap(mut l, origin.offset(x, y, z), state)
+            }
+        }
+    }
+    for y in 0..height {
+        let stem = r.provided_state(l, mut random, m.stem, origin)
+        grow_cap(mut l, origin.above(y), stem)
+    }
+    true
+}
+
+fn Recipes.fungus(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, f: HugeFungus, origin: minecraft.pos.Pos,
+) -> bool {
+    if !l.terrain.generator.states.same_block(l.get(origin.below()), f.base) { return false }
+    let height = 4 + random.next_int_bounded(10)
+    if random.next_int_bounded(12) == 0 { height *= 2 }
+    if origin.y + height + 1 >= l.world.height { return false }
+    let huge = random.next_float() < 0.06
+    let _ = l.set(origin, minecraft.block.AIR)
+    let radius: i32 = if huge { 1 } else { 0 }
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            for y in 0..height {
+                let p = origin.offset(x, y, z)
+                if !l.terrain.generator.states.replaceable(l.get(p)) && !r.allows(l, f.replaceable, p) { continue }
+                if huge && x != 0 && z != 0 && random.next_float() >= STEM_CORNERS { continue }
+                let _ = l.set(p, f.stem)
+            }
+        }
+    }
+    grow_hat(mut l, mut random, f, origin, height, huge)
+    true
+}
+
+fn grow_hat(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, f: HugeFungus, origin: minecraft.pos.Pos, height: i32, huge: bool,
+) {
+    let hat_height = std.num.min(random.next_int_bounded(1 + height / 3) + 5, height)
+    let start = height - hat_height
+    for y in start..=height {
+        let radius: i32 = if y < height - random.next_int_bounded(3) { 2 } else { 1 }
+        if hat_height > 8 && y < start + 4 { radius = 3 }
+        if huge { radius += 1 }
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let p = origin.offset(x, y, z)
+                if !l.terrain.generator.states.replaceable(l.get(p)) { continue }
+                let edge_x = x.abs() == radius
+                let edge_z = z.abs() == radius
+                let inside = !edge_x && !edge_z && y != height
+                if y < start + 3 {
+                    if !inside { hat_drop(mut l, mut random, f, p) }
+                } else if inside { hat_block(mut l, mut random, f, p, 0.1, 0.2, 0.1) } else if edge_x && edge_z {
+                    hat_block(mut l, mut random, f, p, 0.01, 0.7, 0.083)
+                } else { hat_block(mut l, mut random, f, p, 0.0005, 0.98, 0.07) }
+            }
+        }
+    }
+}
+
+fn hat_block(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, f: HugeFungus, p: minecraft.pos.Pos, decor: f32, hat: f32,
+    vines: f32,
+) {
+    if random.next_float() < decor {
+        let _ = l.set(p, f.decor)
+        return
+    }
+    if random.next_float() >= hat { return }
+    let _ = l.set(p, f.hat)
+    if random.next_float() < vines && f.vines { weeping_vines(mut l, mut random, p.below()) }
+}
+
+fn hat_drop(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, f: HugeFungus, p: minecraft.pos.Pos) {
+    if l.terrain.generator.states.same_block(l.get(p.below()), f.hat) {
+        let _ = l.set(p, f.hat)
+        return
+    }
+    if random.next_float().to_f64() >= 0.15 { return }
+    let _ = l.set(p, f.hat)
+    if f.vines && random.next_int_bounded(11) == 0 { weeping_vines(mut l, mut random, p.below()) }
+}
+
+fn weeping_vines(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, top: minecraft.pos.Pos) {
+    if !l.is_air(top) { return }
+    let length = 1 + random.next_int_bounded(5)
+    if random.next_int_bounded(7) == 0 { length *= 2 }
+    for down in 0..=length {
+        let p = top.below(down)
+        if !l.is_air(p) { continue }
+        if down == length || !l.is_air(p.below()) {
+            let age = 23 + random.next_int_bounded(3)
+            let _ = l.set(p, l.terrain.generator.states.with(named_state(l, "weeping_vines"), "age", "$age"))
+            return
+        }
+        let _ = l.set(p, named_state(l, "weeping_vines_plant"))
+    }
+}

@@ -49,7 +49,9 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
 | [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structure blocks |
-| [`levelgen/decoration`](port/levelgen/decoration.blood) | Order and placement of features, ores, disks, springs, lava lakes, ice, icebergs, boulders, large dripstones | Trees and plants, geodes, dungeons, other features, Nether, End, saving decorated chunks |
+| [`levelgen/decoration`](port/levelgen/decoration.blood) | Order and placement of features, ores, disks, springs, lava lakes, ice, icebergs, boulders, large dripstones | Other plants, geodes, dungeons, other features, Nether, End, saving decorated chunks |
+| [`levelgen/trees`](port/levelgen/trees.blood) | Every tree, fallen trees, huge mushrooms and huge fungi, as world generation grows them | Pale moss on the ground, planted fungi, bees in their nests |
+| [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, redstone wire, locked repeaters, Nether portals |
 | [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | Structure blocks, mansion layout |
 | [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |

@@ -102,9 +102,11 @@ class SurvivalOracle {
 
     static void dump(Path file) throws Exception {
         List<String> providers = Files.readAllLines(file);
+        List<String> trees = Files.readAllLines(file.resolveSibling("trees.txt"));
         FeaturesOracle.serve(0, server -> {
             run(server, providers);
             NeighborsOracle.run(server);
+            TreesOracle.run(server, trees, 24);
         });
     }
 }

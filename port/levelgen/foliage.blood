@@ -1,0 +1,262 @@
+// Port of net.minecraft.world.level.levelgen.feature.foliageplacers: the rows of leaves of each kind of tree.
+namespace minecraft.recipes
+
+fn Recipes.foliage_height(r: Recipes, mut random: minecraft.random.RandomSource, shape: Foliage, tree_height: i32) -> i32 {
+    match shape {
+        .Acacia => 0,
+        .DarkOak => 4,
+        .Blob(height) | .Bush(height) | .Fancy(height) | .Jungle(height) => height,
+        .MegaPine(height) | .Pine(height) => r.sample(mut random, height),
+        .Cherry { height, .. } => r.sample(mut random, height),
+        .Poplar { height, .. } => r.sample(mut random, height),
+        .Spread { height, .. } => r.sample(mut random, height),
+        .Spruce(trunk) => std.num.max(4, tree_height - r.sample(mut random, trunk)),
+    }
+}
+
+fn Recipes.foliage_radius(r: Recipes, mut random: minecraft.random.RandomSource, t: Tree, trunk_height: i32) -> i32 {
+    let radius = r.sample(mut random, t.radius)
+    match t.foliage_shape {
+        .Pine(_) => radius + random.next_int_bounded(std.num.max(trunk_height + 1, 1)),
+        _ => radius,
+    }
+}
+
+fn put_leaves(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    g.foliage.insert(p)
+    let _ = l.set(p, state, false)
+}
+
+fn Recipes.put_leaf(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, mut g: Growth,
+) -> bool {
+    if !grows_over(l, p) || minecraft.survival.holds(l.terrain.generator.states, l.get(p), "persistent", "true") { return false }
+    let state = r.provided_state(l, mut random, t.foliage, p)
+    let wet = l.terrain.generator.states.fluid(l.get(p)).kind == .Water
+    let soaked = l.terrain.generator.states.try_with(state, "waterlogged", if wet { "true" } else { "false" }) ?? state
+    put_leaves(mut l, mut g, p, soaked)
+    true
+}
+
+fn skips(mut random: minecraft.random.RandomSource, shape: Foliage, x: i32, y: i32, z: i32, radius: i32, double: bool) -> bool {
+    if shape is .DarkOak && y == 0 && double && (x == -radius || x >= radius) && (z == -radius || z >= radius) { return true }
+    let dx = if double { std.num.min(x.abs(), (x - 1).abs()) } else { x.abs() }
+    let dz = if double { std.num.min(z.abs(), (z - 1).abs()) } else { z.abs() }
+    let corner = dx == radius && dz == radius
+    match shape {
+        .Acacia => if y == 0 { (dx > 1 || dz > 1) && dx != 0 && dz != 0 } else { corner && radius > 0 },
+        .Blob(_) => corner && (random.next_int_bounded(2) == 0 || y == 0),
+        .Bush(_) => corner && random.next_int_bounded(2) == 0,
+        .Fancy(_) => {
+            let a = dx.to_f32() + 0.5
+            let b = dz.to_f32() + 0.5
+            a * a + b * b > (radius * radius).to_f32()
+        },
+        .Cherry { wide_hole, corner_hole, .. } => {
+            if y == -1 && (dx == radius || dz == radius) && random.next_float() < wide_hole { return true }
+            if radius > 2 { corner || (dx + dz > radius * 2 - 2 && random.next_float() < corner_hole) } else {
+                corner && random.next_float() < corner_hole
+            }
+        },
+        .DarkOak => if y == -1 && !double { corner } else { y == 1 && dx + dz > radius * 2 - 2 },
+        .Jungle(_) | .MegaPine(_) => dx + dz >= 7 || dx * dx + dz * dz > radius * radius,
+        .Pine(_) | .Spruce(_) => corner && radius > 0,
+        .Poplar { .. } | .Spread { .. } => false,
+    }
+}
+
+fn Recipes.leaf_row(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, radius: i32, y: i32,
+    double: bool, mut g: Growth,
+) {
+    let most = if double { radius + 1 } else { radius }
+    for x in -radius..=most {
+        for z in -radius..=most {
+            if skips(mut random, t.foliage_shape, x, y, z, radius, double) { continue }
+            let _ = r.put_leaf(mut l, mut random, t, p.offset(x, y, z), mut g)
+        }
+    }
+}
+
+fn Recipes.place_foliage(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, on: Attachment, height: i32, radius: i32,
+    offset: i32, mut g: Growth,
+) {
+    let wide = radius + on.wider
+    let double = on.double
+    let p = on.at
+    let top = p.above(offset)
+    match t.foliage_shape {
+        .Acacia => {
+            r.leaf_row(mut l, mut random, t, top, wide, -1 - height, double, mut g)
+            r.leaf_row(mut l, mut random, t, top, radius - 1, -height, double, mut g)
+            r.leaf_row(mut l, mut random, t, top, wide - 1, 0, double, mut g)
+        },
+        .Blob(_) => {
+            for down in 0..=height {
+                let y = offset - down
+                r.leaf_row(mut l, mut random, t, p, std.num.max(wide - 1 - y / 2, 0), y, double, mut g)
+            }
+        },
+        .Bush(_) => {
+            for down in 0..=height {
+                let y = offset - down
+                r.leaf_row(mut l, mut random, t, p, wide - 1 - y, y, double, mut g)
+            }
+        },
+        .Fancy(_) => {
+            for down in 0..=height {
+                let more: i32 = if down != 0 && down != height { 1 } else { 0 }
+                r.leaf_row(mut l, mut random, t, p, wide + more, offset - down, double, mut g)
+            }
+        },
+        .Cherry { hanging, longer, .. } => {
+            r.leaf_row(mut l, mut random, t, top, wide - 3, height - 3, double, mut g)
+            r.leaf_row(mut l, mut random, t, top, wide - 2, height - 4, double, mut g)
+            let y = height - 5
+            while y >= 0 {
+                r.leaf_row(mut l, mut random, t, top, wide - 1, y, double, mut g)
+                y -= 1
+            }
+            r.hanging_row(mut l, mut random, t, top, wide - 1, -1, double, hanging, longer, mut g)
+            r.hanging_row(mut l, mut random, t, top, wide - 2, -2, double, hanging, longer, mut g)
+        },
+        .DarkOak => {
+            r.leaf_row(mut l, mut random, t, top, radius + 2, -1, double, mut g)
+            r.leaf_row(mut l, mut random, t, top, if double { radius + 3 } else { radius + 1 }, 0, double, mut g)
+            if double {
+                r.leaf_row(mut l, mut random, t, top, radius + 2, 1, double, mut g)
+                if random.next_boolean() { r.leaf_row(mut l, mut random, t, top, radius, 2, double, mut g) }
+            }
+        },
+        .Jungle(_) => {
+            let layers = if double { height } else { 1 + random.next_int_bounded(2) }
+            for down in 0..=layers {
+                let y = offset - down
+                r.leaf_row(mut l, mut random, t, p, wide + 1 - y, y, double, mut g)
+            }
+        },
+        .MegaPine(_) => {
+            let last: i32 = 0
+            for y in p.y - height + offset..=p.y + offset {
+                let down = p.y - y
+                let smooth = wide + minecraft.mth.floor((down.to_f32() / height.to_f32() * 3.5).to_f64())
+                let jagged = if down > 0 && smooth == last && y & 1 == 0 { smooth + 1 } else { smooth }
+                r.leaf_row(mut l, mut random, t, p.with_y(y), jagged, 0, double, mut g)
+                last = smooth
+            }
+        },
+        .Pine(_) => {
+            let size: i32 = 0
+            for down in 0..=height {
+                r.leaf_row(mut l, mut random, t, p, size, offset - down, double, mut g)
+                if size >= 1 && down == height - 1 { size -= 1 } else if size < wide { size += 1 }
+            }
+        },
+        .Spruce(_) => {
+            let size = random.next_int_bounded(2)
+            let most: i32 = 1
+            let least: i32 = 0
+            let y = offset
+            while y >= -height {
+                r.leaf_row(mut l, mut random, t, p, size, y, double, mut g)
+                if size >= most {
+                    size = least
+                    least = 1
+                    most = std.num.min(most + 1, wide)
+                } else { size += 1 }
+                y -= 1
+            }
+        },
+        .Spread { attempts, .. } => {
+            for _ in 0..attempts {
+                let x = random.next_int_bounded(radius)
+                x -= random.next_int_bounded(radius)
+                let y = random.next_int_bounded(height)
+                y -= random.next_int_bounded(height)
+                let z = random.next_int_bounded(radius)
+                z -= random.next_int_bounded(radius)
+                let _ = r.put_leaf(mut l, mut random, t, p.offset(x, y, z), mut g)
+            }
+        },
+        .Poplar { hole, .. } => {
+            let rows = Rows { top: top, height: height, flip: random.next_boolean(), hole: hole, double: double }
+            r.poplar_row(mut l, mut random, t, rows, wide - 3, height - 1, mut g)
+            r.poplar_row(mut l, mut random, t, rows, wide - 2, height - 2, mut g)
+            r.poplar_row(mut l, mut random, t, rows, wide - 2, height - 3, mut g)
+            let y = height - 4
+            while y >= 1 {
+                r.poplar_row(mut l, mut random, t, rows, wide - 1, y, mut g)
+                y -= 1
+            }
+            r.poplar_logs(mut l, mut random, t, rows, wide - 1, height - 4, mut g)
+            r.poplar_row(mut l, mut random, t, rows, wide - 2, 0, mut g)
+            r.poplar_row(mut l, mut random, t, rows, std.num.min(std.num.max(wide - 3, 1), 2), -1, mut g)
+        },
+    }
+}
+
+fn Recipes.hanging_row(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, p: minecraft.pos.Pos, radius: i32, y: i32,
+    double: bool, hanging: f32, longer: f32, mut g: Growth,
+) {
+    r.leaf_row(mut l, mut random, t, p, radius, y, double, mut g)
+    let more: i32 = if double { 1 } else { 0 }
+    for i in 0..4u64 {
+        let along = minecraft.survival.step(minecraft.survival.HORIZONTAL[i])
+        let edge = minecraft.survival.step(minecraft.survival.HORIZONTAL[(i + 1) % 4])
+        let away = if edge.x + edge.z > 0 { radius + more } else { radius }
+        for k in -radius..radius + more {
+            let at = p.offset(edge.x * away + along.x * k, y - 1, edge.z * away + along.z * k)
+            if !g.foliage.contains(at.above()) || !r.hang_leaf(mut l, mut random, t, p.below(), at, hanging, mut g) { continue }
+            let _ = r.hang_leaf(mut l, mut random, t, p.below(), at.below(), longer, mut g)
+        }
+    }
+}
+
+fn Recipes.hang_leaf(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, log: minecraft.pos.Pos, p: minecraft.pos.Pos,
+    chance: f32, mut g: Growth,
+) -> bool {
+    distance(p, log) < 7 && random.next_float() <= chance && r.put_leaf(mut l, mut random, t, p, mut g)
+}
+
+@derive(Copy)
+struct Rows { top: minecraft.pos.Pos, height: i32, flip: bool, hole: f32, double: bool }
+
+fn Rows.partial(w: Rows, y: i32) -> bool { w.height - 1 == y || w.height - 2 == y }
+
+fn Rows.reach(w: Rows, x: i32, y: i32, z: i32, radius: i32) -> i32 {
+    let small = if w.flip { (x > 0 && z > 0) || (z < 0 && x < 0) } else { (x > 0 && z < 0) || (z > 0 && x < 0) }
+    radius * 2 - (if small { radius - 1 } else if w.partial(y) { radius + 1 } else { radius })
+}
+
+fn Recipes.poplar_row(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: Growth,
+) {
+    let most = if w.double { radius + 1 } else { radius }
+    for x in -radius..=most {
+        for z in -radius..=most {
+            if w.partial(y) && (x.abs() == radius || z.abs() == radius) { continue }
+            let less: i32 = if random.next_float() <= w.hole { 1 } else { 0 }
+            if x.abs() + z.abs() > w.reach(x, y, z, radius) - less { continue }
+            let _ = r.put_leaf(mut l, mut random, t, w.top.offset(x, y, z), mut g)
+        }
+    }
+}
+
+fn Recipes.poplar_logs(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, w: Rows, radius: i32, y: i32, mut g: Growth,
+) {
+    let most = if w.double { radius + 1 } else { radius }
+    for x in -radius..=most {
+        for z in -radius..=most {
+            if x.abs() + z.abs() > w.reach(x, y, z, radius) - 2 { continue }
+            if !(z == 0 && radius - x.abs() >= 4) && !(x == 0 && radius - z.abs() >= 4) { continue }
+            let p = w.top.offset(x, y, z)
+            if l.get(p) != r.provided_state(l, mut random, t.foliage, p) { continue }
+            let log = turned(l, r.provided_state(l, mut random, t.trunk, p), if z == 0 { "x" } else { "z" })
+            put_leaves(mut l, mut g, p, log)
+        }
+    }
+}

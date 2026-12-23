@@ -79,6 +79,13 @@ pub fn Recipes.grow(
             let first = random.next_boolean()
             r.place(mut l, mut random, if first { yes } else { no }, origin)
         },
+        .Tree(index) => r.grow_tree(mut l, mut random, r.woods.trees[index], origin),
+        .FallenTree(index) => {
+            r.fall(mut l, mut random, r.woods.fallen[index], origin)
+            true
+        },
+        .HugeMushroom(index) => r.mushroom(mut l, mut random, r.woods.mushrooms[index], origin),
+        .HugeFungus(index) => r.fungus(mut l, mut random, r.woods.fungi[index], origin),
     }
 }
 

@@ -1,0 +1,358 @@
+// java.util.HashSet of block positions, for the code that depends on the order in which the game walks through one.
+// A bucket is a list, and past eight positions it is also a red-black tree of hashes: the root moves to the front of the list,
+// and a new position goes right after its parent. Both sides of the tree share one code, where `side` is 0 for left and 1 for right.
+namespace minecraft.pos_set
+
+const NONE: u64 = std.u64.MAX
+
+struct Entry { at: minecraft.pos.Pos, hash: i32, next: u64, prev: u64, up: u64, kids: [u64; 2], red: bool, treed: bool }
+
+pub struct PosSet {
+    entries: Vec<Entry>
+    heads: Vec<u64>
+    size: u64
+    lowest: u64
+}
+
+pub fn PosSet.new() -> PosSet { PosSet { entries: [], heads: Vec.filled(16, NONE), size: 0, lowest: 0 } }
+
+@overflow(wrap)
+fn hash_of(p: minecraft.pos.Pos) -> i32 {
+    let h = ((p.y + p.z * 31) * 31 + p.x).to_u32()
+    (h ^ (h >> 16)).to_i32()
+}
+
+fn PosSet.bucket(s: PosSet, hash: i32) -> u64 { hash.to_i64().to_u64() & (s.heads.len() - 1) }
+
+pub fn PosSet.is_empty(s: PosSet) -> bool { s.size == 0 }
+
+pub fn PosSet.contains(s: PosSet, p: minecraft.pos.Pos) -> bool {
+    let i = s.heads[s.bucket(hash_of(p))]
+    while i != NONE {
+        if s.entries[i].at == p { return true }
+        i = s.entries[i].next
+    }
+    false
+}
+
+fn PosSet.is_red(s: PosSet, i: u64) -> bool { i != NONE && s.entries[i].red }
+
+fn PosSet.rotate(mut s: PosSet, root: u64, p: u64, side: u64) -> u64 {
+    if p == NONE || s.entries[p].kids[1 - side] == NONE { return root }
+    let r = s.entries[p].kids[1 - side]
+    let inner = s.entries[r].kids[side]
+    let up = s.entries[p].up
+    s.entries[p].kids[1 - side] = inner
+    if inner != NONE { s.entries[inner].up = p }
+    s.entries[r].up = up
+    s.entries[r].kids[side] = p
+    s.entries[p].up = r
+    if up == NONE {
+        s.entries[r].red = false
+        return r
+    }
+    if s.entries[up].kids[0] == p { s.entries[up].kids[0] = r } else { s.entries[up].kids[1] = r }
+    root
+}
+
+fn PosSet.balance_insertion(mut s: PosSet, start: u64, added: u64) -> u64 {
+    let root = start
+    let x = added
+    s.entries[x].red = true
+    while true {
+        let up = s.entries[x].up
+        if up == NONE {
+            s.entries[x].red = false
+            return x
+        }
+        let top = s.entries[up].up
+        if !s.entries[up].red || top == NONE { return root }
+        let side: u64 = if s.entries[top].kids[0] == up { 0 } else { 1 }
+        let uncle = s.entries[top].kids[1 - side]
+        if s.is_red(uncle) {
+            s.entries[uncle].red = false
+            s.entries[up].red = false
+            s.entries[top].red = true
+            x = top
+            continue
+        }
+        if s.entries[up].kids[1 - side] == x {
+            x = up
+            root = s.rotate(root, x, side)
+            up = s.entries[x].up
+            top = s.entries[up].up
+        }
+        s.entries[up].red = false
+        if top != NONE {
+            s.entries[top].red = true
+            root = s.rotate(root, top, 1 - side)
+        }
+    }
+    root
+}
+
+fn PosSet.balance_deletion(mut s: PosSet, start: u64, moved: u64) -> u64 {
+    let root = start
+    let x = moved
+    while x != root {
+        let up = s.entries[x].up
+        if up == NONE {
+            s.entries[x].red = false
+            return x
+        }
+        if s.entries[x].red {
+            s.entries[x].red = false
+            return root
+        }
+        let side: u64 = if s.entries[up].kids[0] == x { 0 } else { 1 }
+        let other = s.entries[up].kids[1 - side]
+        if s.is_red(other) {
+            s.entries[other].red = false
+            s.entries[up].red = true
+            root = s.rotate(root, up, side)
+            up = s.entries[x].up
+            other = s.entries[up].kids[1 - side]
+        }
+        if other == NONE {
+            x = up
+            continue
+        }
+        let near = s.entries[other].kids[side]
+        let far = s.entries[other].kids[1 - side]
+        if !s.is_red(near) && !s.is_red(far) {
+            s.entries[other].red = true
+            x = up
+            continue
+        }
+        if !s.is_red(far) {
+            if near != NONE { s.entries[near].red = false }
+            s.entries[other].red = true
+            root = s.rotate(root, other, 1 - side)
+            up = s.entries[x].up
+            other = s.entries[up].kids[1 - side]
+        }
+        if other != NONE {
+            s.entries[other].red = s.entries[up].red
+            far = s.entries[other].kids[1 - side]
+            if far != NONE { s.entries[far].red = false }
+        }
+        s.entries[up].red = false
+        root = s.rotate(root, up, side)
+        x = root
+    }
+    root
+}
+
+fn PosSet.descend(mut s: PosSet, root: u64, x: u64) -> u64 {
+    let p = root
+    while true {
+        let side: u64 = if s.entries[p].hash > s.entries[x].hash { 0 } else { 1 }
+        let next = s.entries[p].kids[side]
+        if next == NONE {
+            s.entries[p].kids[side] = x
+            s.entries[x].up = p
+            break
+        }
+        p = next
+    }
+    p
+}
+
+fn PosSet.to_front(mut s: PosSet, bucket: u64, root: u64) {
+    let first = s.heads[bucket]
+    if root == first { return }
+    let next = s.entries[root].next
+    let prev = s.entries[root].prev
+    if next != NONE { s.entries[next].prev = prev }
+    if prev != NONE { s.entries[prev].next = next }
+    s.entries[first].prev = root
+    s.entries[root].next = first
+    s.entries[root].prev = NONE
+    s.heads[bucket] = root
+}
+
+fn PosSet.plant(mut s: PosSet, bucket: u64) {
+    let root = NONE
+    let before = NONE
+    let x = s.heads[bucket]
+    while x != NONE {
+        let next = s.entries[x].next
+        s.entries[x].prev = before
+        s.entries[x].kids = [NONE, NONE]
+        s.entries[x].up = NONE
+        s.entries[x].red = false
+        s.entries[x].treed = true
+        if root == NONE { root = x } else {
+            let _ = s.descend(root, x)
+            root = s.balance_insertion(root, x)
+        }
+        before = x
+        x = next
+    }
+    s.to_front(bucket, root)
+}
+
+fn PosSet.root_of(s: PosSet, i: u64) -> u64 {
+    let root = i
+    while s.entries[root].up != NONE { root = s.entries[root].up }
+    root
+}
+
+fn PosSet.replace_kid(mut s: PosSet, up: u64, old: u64, new: u64) {
+    if s.entries[up].kids[0] == old { s.entries[up].kids[0] = new } else if s.entries[up].kids[1] == old { s.entries[up].kids[1] = new }
+}
+
+fn PosSet.swap_down(mut s: PosSet, start: u64, p: u64) -> u64 {
+    let root = start
+    let left = s.entries[p].kids[0]
+    let right = s.entries[p].kids[1]
+    let next = right
+    while s.entries[next].kids[0] != NONE { next = s.entries[next].kids[0] }
+    let red = s.entries[next].red
+    s.entries[next].red = s.entries[p].red
+    s.entries[p].red = red
+    let below = s.entries[next].kids[1]
+    let top = s.entries[p].up
+    if next == right {
+        s.entries[p].up = next
+        s.entries[next].kids[1] = p
+    } else {
+        let up = s.entries[next].up
+        s.entries[p].up = up
+        s.replace_kid(up, next, p)
+        s.entries[next].kids[1] = right
+        s.entries[right].up = next
+    }
+    s.entries[p].kids = [NONE, below]
+    if below != NONE { s.entries[below].up = p }
+    s.entries[next].kids[0] = left
+    s.entries[left].up = next
+    s.entries[next].up = top
+    if top == NONE { root = next } else { s.replace_kid(top, p, next) }
+    root
+}
+
+fn PosSet.uproot(mut s: PosSet, first: u64, p: u64) {
+    let root = s.root_of(first)
+    if s.entries[p].kids[0] != NONE && s.entries[p].kids[1] != NONE { root = s.swap_down(root, p) }
+    let left = s.entries[p].kids[0]
+    let right = s.entries[p].kids[1]
+    let moved = if left != NONE { left } else if right != NONE { right } else { p }
+    if moved != p {
+        let up = s.entries[p].up
+        s.entries[moved].up = up
+        if up == NONE {
+            root = moved
+            s.entries[moved].red = false
+        } else { s.replace_kid(up, p, moved) }
+    }
+    if !s.entries[p].red { let _ = s.balance_deletion(root, moved) }
+    if moved == p && s.entries[p].up != NONE { s.replace_kid(s.entries[p].up, p, NONE) }
+}
+
+fn PosSet.grow(mut s: PosSet) {
+    let old = s.heads.clone()
+    let size = old.len()
+    s.heads = Vec.filled(size * 2, NONE)
+    s.lowest = 0
+    for bucket in 0..size {
+        let tails: [u64; 2] = [NONE, NONE]
+        let counts: [u64; 2] = [0, 0]
+        let i = old[bucket]
+        let treed = i != NONE && s.entries[i].treed
+        while i != NONE {
+            let next = s.entries[i].next
+            let half = s.bucket(s.entries[i].hash) / size
+            s.entries[i].next = NONE
+            s.entries[i].prev = tails[half]
+            if tails[half] == NONE { s.heads[bucket + half * size] = i } else { s.entries[tails[half]].next = i }
+            tails[half] = i
+            counts[half] += 1
+            i = next
+        }
+        if !treed { continue }
+        for half in 0..2u64 {
+            let head = s.heads[bucket + half * size]
+            if counts[half] > 6 {
+                if counts[1 - half] > 0 { s.plant(bucket + half * size) }
+                continue
+            }
+            let i = head
+            while i != NONE {
+                s.entries[i].treed = false
+                i = s.entries[i].next
+            }
+        }
+    }
+}
+
+pub fn PosSet.insert(mut s: PosSet, p: minecraft.pos.Pos) {
+    if s.contains(p) { return }
+    let x = s.entries.len()
+    let hash = hash_of(p)
+    s.entries.push(Entry { at: p, hash: hash, next: NONE, prev: NONE, up: NONE, kids: [NONE, NONE], red: false, treed: false })
+    let bucket = s.bucket(hash)
+    s.lowest = std.num.min(s.lowest, bucket)
+    let i = s.heads[bucket]
+    if i == NONE { s.heads[bucket] = x } else if s.entries[i].treed {
+        s.entries[x].treed = true
+        let root = s.root_of(i)
+        let up = s.descend(root, x)
+        let next = s.entries[up].next
+        s.entries[x].next = next
+        s.entries[x].prev = up
+        s.entries[up].next = x
+        if next != NONE { s.entries[next].prev = x }
+        let top = s.balance_insertion(root, x)
+        s.to_front(bucket, top)
+    } else {
+        let count: u64 = 2
+        while s.entries[i].next != NONE {
+            i = s.entries[i].next
+            count += 1
+        }
+        s.entries[i].next = x
+        if count > 8 {
+            if s.heads.len() < 64 { s.grow() } else { s.plant(bucket) }
+        }
+    }
+    s.size += 1
+    if s.size * 4 > s.heads.len() * 3 { s.grow() }
+}
+
+pub fn PosSet.take_first(mut s: PosSet) -> Option<minecraft.pos.Pos> {
+    while s.lowest < s.heads.len() {
+        let i = s.heads[s.lowest]
+        if i == NONE {
+            s.lowest += 1
+            continue
+        }
+        let next = s.entries[i].next
+        s.heads[s.lowest] = next
+        s.size -= 1
+        if s.entries[i].treed && next != NONE {
+            s.entries[next].prev = NONE
+            s.uproot(i, i)
+        }
+        return .Some(s.entries[i].at)
+    }
+    .None
+}
+
+pub fn PosSet.list(s: PosSet) -> Vec<minecraft.pos.Pos> {
+    let found: Vec<minecraft.pos.Pos> = []
+    for head in s.heads {
+        let i = head
+        while i != NONE {
+            found.push(s.entries[i].at)
+            i = s.entries[i].next
+        }
+    }
+    found
+}
+
+pub fn PosSet.by_height(s: PosSet) -> Vec<minecraft.pos.Pos> {
+    let found = s.list()
+    found.sort_by({ a, b => a.y.cmp(b.y) })
+    found
+}

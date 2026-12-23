@@ -1,0 +1,341 @@
+// Reading of trees, fallen trees, huge mushrooms and huge fungi. Lengths and offsets are indices of ints, blocks are indices of providers.
+namespace minecraft.recipes
+
+@derive(Copy)
+pub enum Trunk {
+    Straight
+    Forking
+    Giant
+    MegaJungle
+    DarkOak
+    Fancy
+    Bending { min_leaves: i32, bend: u64 }
+    Upwards { steps: u64, chance: f32, length: u64, through: u64 }
+    Cherry { count: u64, length: u64, start_min: i32, start_max: i32, end: u64 }
+    Poplar { above: u64, branches: u64 }
+}
+
+@derive(Copy)
+pub enum Foliage {
+    Acacia
+    Blob(i32)
+    Bush(i32)
+    Fancy(i32)
+    Cherry { height: u64, wide_hole: f32, corner_hole: f32, hanging: f32, longer: f32 }
+    DarkOak
+    Jungle(i32)
+    MegaPine(u64)
+    Pine(u64)
+    Poplar { height: u64, hole: f32 }
+    Spread { height: u64, attempts: i32 }
+    Spruce(u64)
+}
+
+@derive(Copy)
+pub struct Clearance { limit: i32, upper_limit: i32, lower: i32, middle: i32, upper: i32, min_clipped: Option<i32> }
+
+@derive(Copy)
+pub struct Roots {
+    trunk_offset: u64
+    provider: u64
+    above: Option<u64>
+    above_chance: f32
+    through: u64
+    muddy_in: u64
+    muddy: u64
+    max_width: i32
+    max_length: u64
+    skew: f32
+}
+
+@derive(Copy)
+pub enum Ornament {
+    TrunkVine
+    LeafVine(f32)
+    PaleMoss { leaves: f32, trunk: f32, ground: f32, patch: u64 }
+    CreakingHeart(f32)
+    Cocoa(f32)
+    ShelfMushroom(f32)
+    Beehive(f32)
+    AlterGround(u64)
+    OnLeaves { chance: f32, apart_xz: i32, apart_y: i32, provider: u64, empty: i32 }
+    OnLogs { chance: f32, provider: u64 }
+    OnGround { tries: i32, radius: i32, height: i32, provider: u64 }
+}
+
+pub struct Decoration { ornament: Ornament, sides: Vec<minecraft.block.Side> }
+
+pub struct Tree {
+    trunk: u64
+    foliage: u64
+    below: u64
+    trunk_shape: Trunk
+    base_height: i32
+    height_a: i32
+    height_b: i32
+    foliage_shape: Foliage
+    radius: u64
+    offset: u64
+    clearance: Clearance
+    roots: Option<Roots>
+    decorations: Vec<Decoration>
+    ignore_vines: bool
+}
+
+pub struct FallenTree { trunk: u64, length: u64, stump: Vec<Decoration>, log: Vec<Decoration> }
+
+@derive(Copy)
+pub struct HugeMushroom { cap: u64, stem: u64, radius: i32, ground: u64, red: bool }
+
+@derive(Copy)
+pub struct HugeFungus {
+    base: minecraft.block.State
+    stem: minecraft.block.State
+    hat: minecraft.block.State
+    decor: minecraft.block.State
+    replaceable: u64
+    vines: bool
+}
+
+pub struct Woods { trees: Vec<Tree>, fallen: Vec<FallenTree>, mushrooms: Vec<HugeMushroom>, fungi: Vec<HugeFungus> }
+
+fn Recipes.wood(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.json.Cursor) -> Feature
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    match kind {
+        "minecraft:tree" => {
+            let tree = r.tree(mut l, c)?
+            r.woods.trees.push(move tree)
+            .Tree(r.woods.trees.len() - 1)
+        },
+        "minecraft:fallen_tree" => {
+            let trunk = r.provider_field(mut l, c, "trunk_provider")?
+            let length = r.int_field(c, "log_length")?
+            let stump = r.decorations(mut l, c.field("stump_decorators")?)?
+            let log = r.decorations(mut l, c.field("log_decorators")?)?
+            r.woods.fallen.push(FallenTree { trunk: trunk, length: length, stump: move stump, log: move log })
+            .FallenTree(r.woods.fallen.len() - 1)
+        },
+        "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" => {
+            let cap = r.provider_field(mut l, c, "cap_provider")?
+            let stem = r.provider_field(mut l, c, "stem_provider")?
+            let ground = r.predicate_field(mut l, c, "can_place_on")?
+            r.woods.mushrooms.push(HugeMushroom {
+                cap: cap, stem: stem, radius: c.i64_or("foliage_radius", 2)?.to_i32(), ground: ground, red: kind == "minecraft:huge_red_mushroom"
+            })
+            .HugeMushroom(r.woods.mushrooms.len() - 1)
+        },
+        "minecraft:huge_fungus" => {
+            if c.bool_or("planted", false)? { fail unsupported("planted huge fungus") }
+            let replaceable = r.predicate_field(mut l, c, "replaceable_blocks")?
+            let hat = Recipes.state(mut l, c, "hat_state")?
+            r.woods.fungi.push(HugeFungus {
+                base: Recipes.state(mut l, c, "valid_base_block")?, stem: Recipes.state(mut l, c, "stem_state")?, hat: hat
+                decor: Recipes.state(mut l, c, "decor_state")?, replaceable: replaceable
+                vines: l.terrain.generator.states.name(hat) == "minecraft:nether_wart_block"
+            })
+            .HugeFungus(r.woods.fungi.len() - 1)
+        },
+        _ => fail unsupported("feature $kind"),
+    }
+}
+
+fn Recipes.tree(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Tree
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let trunk = r.provider_field(mut l, c, "trunk_provider")?
+    let foliage = r.provider_field(mut l, c, "foliage_provider")?
+    let below = r.provider_field(mut l, c, "below_trunk_provider")?
+    let trunk_placer = c.field("trunk_placer")?
+    let foliage_placer = c.field("foliage_placer")?
+    let trunk_shape = r.trunk_shape(mut l, trunk_placer)?
+    let foliage_shape = r.foliage_shape(foliage_placer)?
+    let radius = r.int_field(foliage_placer, "radius")?
+    let offset = r.int_field(foliage_placer, "offset")?
+    let roots: Option<Roots> = .None
+    if c.get_field("root_placer")? is .Some(placer) {
+        let found = r.roots(mut l, placer)?
+        roots = .Some(found)
+    }
+    let decorations = r.decorations(mut l, c.field("decorators")?)?
+    Tree {
+        trunk: trunk, foliage: foliage, below: below, trunk_shape: trunk_shape, base_height: whole(trunk_placer, "base_height")?
+        height_a: whole(trunk_placer, "height_rand_a")?, height_b: whole(trunk_placer, "height_rand_b")?, foliage_shape: foliage_shape
+        radius: radius, offset: offset, clearance: clearance(c.field("minimum_size")?)?, roots: roots, decorations: move decorations
+        ignore_vines: c.bool_or("ignore_vines", false)?
+    }
+}
+
+fn clearance(c: std.json.Cursor) -> Clearance fails { std.json.Bad, minecraft.density_json.Unsupported } {
+    let kind = kind_of(c)?
+    let min_clipped: Option<i32> = match c.get_field("min_clipped_height")? { .Some(height) => .Some(height.as_i64()?.to_i32()), .None => .None }
+    let three = kind == "minecraft:three_layers_feature_size"
+    if !three && kind != "minecraft:two_layers_feature_size" { fail unsupported("tree size $kind") }
+    let upper = c.i64_or("upper_size", 1)?.to_i32()
+    Clearance {
+        limit: c.i64_or("limit", 1)?.to_i32(), upper_limit: if three { c.i64_or("upper_limit", 1)?.to_i32() } else { 0 }
+        lower: c.i64_or("lower_size", 0)?.to_i32(), middle: if three { c.i64_or("middle_size", 1)?.to_i32() } else { upper }, upper: upper
+        min_clipped: min_clipped
+    }
+}
+
+fn Recipes.trunk_shape(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Trunk
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    match kind {
+        "minecraft:straight_trunk_placer" => .Straight,
+        "minecraft:forking_trunk_placer" => .Forking,
+        "minecraft:giant_trunk_placer" => .Giant,
+        "minecraft:mega_jungle_trunk_placer" => .MegaJungle,
+        "minecraft:dark_oak_trunk_placer" => .DarkOak,
+        "minecraft:fancy_trunk_placer" => .Fancy,
+        "minecraft:bending_trunk_placer" => {
+            let bend = r.int_field(c, "bend_length")?
+            .Bending { min_leaves: c.i64_or("min_height_for_leaves", 1)?.to_i32(), bend: bend }
+        },
+        "minecraft:upwards_branching_trunk_placer" => {
+            let steps = r.int_field(c, "extra_branch_steps")?
+            let length = r.int_field(c, "extra_branch_length")?
+            .Upwards {
+                steps: steps, chance: number(c, "place_branch_per_log_probability")?, length: length
+                through: l.traits.set_of(l.terrain.generator.states, c.field("can_grow_through")?)?
+            }
+        },
+        "minecraft:cherry_trunk_placer" => {
+            let count = r.int_field(c, "branch_count")?
+            let length = r.int_field(c, "branch_horizontal_length")?
+            let end = r.int_field(c, "branch_end_offset_from_top")?
+            let start = c.field("branch_start_offset_from_top")?
+            .Cherry { count: count, length: length, start_min: whole(start, "min_inclusive")?, start_max: whole(start, "max_inclusive")?, end: end }
+        },
+        "minecraft:poplar_trunk_placer" => {
+            let above = r.int_field(c, "trunk_height_above_branches")?
+            let branches = r.int_field(c, "branch_amount")?
+            .Poplar { above: above, branches: branches }
+        },
+        _ => fail unsupported("trunk placer $kind"),
+    }
+}
+
+fn Recipes.foliage_shape(mut r: Recipes, c: std.json.Cursor) -> Foliage
+    fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    match kind {
+        "minecraft:acacia_foliage_placer" => .Acacia,
+        "minecraft:blob_foliage_placer" => .Blob(whole(c, "height")?),
+        "minecraft:bush_foliage_placer" => .Bush(whole(c, "height")?),
+        "minecraft:fancy_foliage_placer" => .Fancy(whole(c, "height")?),
+        "minecraft:cherry_foliage_placer" => {
+            let height = r.int_field(c, "height")?
+            .Cherry {
+                height: height, wide_hole: number(c, "wide_bottom_layer_hole_chance")?, corner_hole: number(c, "corner_hole_chance")?
+                hanging: number(c, "hanging_leaves_chance")?, longer: number(c, "hanging_leaves_extension_chance")?
+            }
+        },
+        "minecraft:dark_oak_foliage_placer" => .DarkOak,
+        "minecraft:jungle_foliage_placer" => .Jungle(whole(c, "height")?),
+        "minecraft:mega_pine_foliage_placer" => .MegaPine(r.int_field(c, "crown_height")?),
+        "minecraft:pine_foliage_placer" => .Pine(r.int_field(c, "height")?),
+        "minecraft:poplar_foliage_placer" => {
+            let height = r.int_field(c, "height")?
+            .Poplar { height: height, hole: number(c, "side_hole_chance")? }
+        },
+        "minecraft:random_spread_foliage_placer" => {
+            let height = r.int_field(c, "foliage_height")?
+            .Spread { height: height, attempts: whole(c, "leaf_placement_attempts")? }
+        },
+        "minecraft:spruce_foliage_placer" => .Spruce(r.int_field(c, "trunk_height")?),
+        _ => fail unsupported("foliage placer $kind"),
+    }
+}
+
+fn Recipes.roots(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Roots
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    if kind != "minecraft:mangrove_root_placer" { fail unsupported("root placer $kind") }
+    let trunk_offset = r.int_field(c, "trunk_offset_y")?
+    let provider = r.provider_field(mut l, c, "root_provider")?
+    let above: Option<u64> = .None
+    let above_chance: f32 = 0.0
+    if c.get_field("above_root_placement")? is .Some(placement) {
+        let found = r.provider_field(mut l, placement, "above_root_provider")?
+        above = .Some(found)
+        above_chance = number(placement, "above_root_placement_chance")?
+    }
+    let own = c.field("mangrove_root_placement")?
+    let muddy = r.provider_field(mut l, own, "muddy_roots_provider")?
+    Roots {
+        trunk_offset: trunk_offset, provider: provider, above: above, above_chance: above_chance
+        through: l.traits.set_of(l.terrain.generator.states, own.field("can_grow_through")?)?
+        muddy_in: l.traits.set_of(l.terrain.generator.states, own.field("muddy_roots_in")?)?, muddy: muddy
+        max_width: whole(own, "max_root_width")?, max_length: whole(own, "max_root_length")?.to_u64(), skew: number(own, "random_skew_chance")?
+    }
+}
+
+fn Recipes.decorations(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Vec<Decoration>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let list: Vec<Decoration> = []
+    let entries = c
+    while entries.next_elem()? is .Some(entry) {
+        let ornament = r.ornament(mut l, entry)?
+        let sides: Vec<minecraft.block.Side> = []
+        if entry.get_field("directions")? is .Some(names) {
+            while names.next_elem()? is .Some(name) { sides.push(side_of(name.as_str()?)?) }
+        }
+        list.push(Decoration { ornament: ornament, sides: move sides })
+    }
+    list
+}
+
+fn Recipes.ornament(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> Ornament
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = kind_of(c)?
+    match kind {
+        "minecraft:trunk_vine" => .TrunkVine,
+        "minecraft:leave_vine" => .LeafVine(number(c, "probability")?),
+        "minecraft:pale_moss" => {
+            let ground = number(c, "ground_probability")?
+            let patch: u64 = 0
+            if ground > 0.0 {
+                let bytes = std.bytes.of_str("\"minecraft:pale_moss_patch\"")
+                patch = r.feature(mut l, std.json.Cursor.new(bytes))?
+            }
+            .PaleMoss { leaves: number(c, "leaves_probability")?, trunk: number(c, "trunk_probability")?, ground: ground, patch: patch }
+        },
+        "minecraft:creaking_heart" => .CreakingHeart(number(c, "probability")?),
+        "minecraft:cocoa" => .Cocoa(number(c, "probability")?),
+        "minecraft:shelf_mushroom" => .ShelfMushroom(number(c, "probability")?),
+        "minecraft:beehive" => .Beehive(number(c, "probability")?),
+        "minecraft:alter_ground" => .AlterGround(r.provider_field(mut l, c, "provider")?),
+        "minecraft:attached_to_leaves" => {
+            let provider = r.provider_field(mut l, c, "block_provider")?
+            .OnLeaves {
+                chance: number(c, "probability")?, apart_xz: whole(c, "exclusion_radius_xz")?, apart_y: whole(c, "exclusion_radius_y")?
+                provider: provider, empty: whole(c, "required_empty_blocks")?
+            }
+        },
+        "minecraft:attached_to_logs" => {
+            let provider = r.provider_field(mut l, c, "block_provider")?
+            .OnLogs { chance: number(c, "probability")?, provider: provider }
+        },
+        "minecraft:place_on_ground" => {
+            let provider = r.provider_field(mut l, c, "block_state_provider")?
+            .OnGround {
+                tries: c.i64_or("tries", 128)?.to_i32(), radius: c.i64_or("radius", 2)?.to_i32(), height: c.i64_or("height", 1)?.to_i32()
+                provider: provider
+            }
+        },
+        _ => fail unsupported("tree decorator $kind"),
+    }
+}

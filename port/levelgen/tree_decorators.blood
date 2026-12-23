@@ -1,0 +1,327 @@
+// Port of net.minecraft.world.level.levelgen.feature.treedecorators.
+// A bee nest draws the numbers for its bees, but the bees themselves aren't kept: block entities aren't ported.
+namespace minecraft.recipes
+
+struct Grown { logs: Vec<minecraft.pos.Pos>, leaves: Vec<minecraft.pos.Pos>, roots: Vec<minecraft.pos.Pos> }
+
+fn Grown.lowest(grown: Grown) -> Vec<minecraft.pos.Pos> {
+    let found: Vec<minecraft.pos.Pos> = []
+    if grown.roots.is_empty() || (!grown.logs.is_empty() && grown.roots[0].y == grown.logs[0].y) {
+        for p in grown.logs { found.push(p) }
+    }
+    for p in grown.roots { found.push(p) }
+    found
+}
+
+fn named_state(l: minecraft.level.Level, name: str) -> minecraft.block.State { l.terrain.generator.states.intern(name) }
+
+fn put_ornament(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    g.decorations.insert(p)
+    let _ = l.set(p, state, false)
+}
+
+fn Recipes.decorate(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, decorations: Vec<Decoration>, mut g: Growth,
+) {
+    if decorations.is_empty() { return }
+    let grown = Grown { logs: g.trunks.by_height(), leaves: g.foliage.by_height(), roots: g.roots.by_height() }
+    for d in decorations {
+        match d.ornament {
+            .TrunkVine => trunk_vines(mut l, mut random, grown, mut g),
+            .LeafVine(chance) => leaf_vines(mut l, mut random, grown, chance, mut g),
+            .PaleMoss { leaves, trunk, ground, patch } => r.pale_moss(mut l, mut random, grown, leaves, trunk, ground, patch, mut g),
+            .CreakingHeart(chance) => creaking_heart(mut l, mut random, grown, chance, mut g),
+            .Cocoa(chance) => cocoa(mut l, mut random, grown, chance, mut g),
+            .ShelfMushroom(chance) => shelf_mushrooms(mut l, mut random, grown, chance, mut g),
+            .Beehive(chance) => beehive(mut l, mut random, grown, chance, mut g),
+            .AlterGround(provider) => r.alter_ground(mut l, mut random, grown, provider, mut g),
+            .OnLeaves { chance, apart_xz, apart_y, provider, empty } => {
+                r.hang_on_leaves(mut l, mut random, grown, d.sides, HangRules {
+                    chance: chance, apart_xz: apart_xz, apart_y: apart_y, provider: provider, empty: empty
+                }, mut g)
+            },
+            .OnLogs { chance, provider } => {
+                let logs = grown.logs.clone()
+                shuffle(mut logs, mut random)
+                for log in logs {
+                    let side = d.sides[random.next_int_bounded(d.sides.len().to_i32()).to_u64()]
+                    let p = log.plus(minecraft.survival.step(side))
+                    if random.next_float() > chance || !l.is_air(p) { continue }
+                    let state = r.provided_state(l, mut random, provider, p)
+                    put_ornament(mut l, mut g, p, state)
+                }
+            },
+            .OnGround { tries, radius, height, provider } => {
+                r.litter(mut l, mut random, grown, tries, radius, height, provider, mut g)
+            },
+        }
+    }
+}
+
+fn put_vine(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, face: str) {
+    let vine = l.terrain.generator.states.with(l.traits.vine, face, "true")
+    put_ornament(mut l, mut g, p, vine)
+}
+
+const VINE_SIDES: [(minecraft.pos.Pos, str); 4] = [
+    (minecraft.pos.Pos { x: -1, y: 0, z: 0 }, "east"), (minecraft.pos.Pos { x: 1, y: 0, z: 0 }, "west"),
+    (minecraft.pos.Pos { x: 0, y: 0, z: -1 }, "south"), (minecraft.pos.Pos { x: 0, y: 0, z: 1 }, "north"),
+]
+
+fn trunk_vines(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, mut g: Growth) {
+    for log in grown.logs {
+        for (by, face) in VINE_SIDES {
+            if random.next_int_bounded(3) > 0 && l.is_air(log.plus(by)) { put_vine(mut l, mut g, log.plus(by), face) }
+        }
+    }
+}
+
+fn leaf_vines(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, chance: f32, mut g: Growth) {
+    for leaf in grown.leaves {
+        for (by, face) in VINE_SIDES {
+            let p = leaf.plus(by)
+            if random.next_float() >= chance || !l.is_air(p) { continue }
+            put_vine(mut l, mut g, p, face)
+            for down in 1..=4i32 {
+                if !l.is_air(p.below(down)) { break }
+                put_vine(mut l, mut g, p.below(down), face)
+            }
+        }
+    }
+}
+
+fn Recipes.pale_moss(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, leaves: f32, trunk: f32, ground: f32,
+    patch: u64, mut g: Growth,
+) {
+    let logs = grown.logs.clone()
+    shuffle(mut logs, mut random)
+    if logs.is_empty() { return }
+    let lowest = logs[0]
+    for p in logs {
+        if p.y < lowest.y { lowest = p }
+    }
+    if random.next_float() < ground { let _ = r.grow(mut l, mut random, patch, lowest.above()) }
+    for p in grown.logs {
+        if random.next_float() < trunk && l.is_air(p.below()) { hanging_moss(mut l, mut random, p.below(), mut g) }
+    }
+    for p in grown.leaves {
+        if random.next_float() < leaves && l.is_air(p.below()) { hanging_moss(mut l, mut random, p.below(), mut g) }
+    }
+}
+
+fn hanging_moss(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, from: minecraft.pos.Pos, mut g: Growth) {
+    let moss = named_state(l, "pale_hanging_moss")
+    let p = from
+    while l.is_air(p.below()) && random.next_float() >= 0.5 {
+        put_ornament(mut l, mut g, p, l.terrain.generator.states.with(moss, "tip", "false"))
+        p = p.below()
+    }
+    put_ornament(mut l, mut g, p, l.terrain.generator.states.with(moss, "tip", "true"))
+}
+
+fn creaking_heart(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, chance: f32, mut g: Growth) {
+    if grown.logs.is_empty() || random.next_float() >= chance { return }
+    let logs = grown.logs.clone()
+    shuffle(mut logs, mut random)
+    for p in logs {
+        let closed = true
+        for d in minecraft.pos.DIRECTIONS {
+            if !l.traits.has(l.traits.logs, l.get(p.plus(d))) { closed = false }
+        }
+        if !closed { continue }
+        let s: view minecraft.block.States = l.terrain.generator.states
+        let heart = s.with(s.with(s.intern("creaking_heart"), "creaking_heart_state", "dormant"), "natural", "true")
+        put_ornament(mut l, mut g, p, heart)
+        return
+    }
+}
+
+fn cocoa(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, chance: f32, mut g: Growth) {
+    if random.next_float() >= chance || grown.logs.is_empty() { return }
+    for log in grown.logs {
+        if log.y - grown.logs[0].y > 2 { continue }
+        for side in minecraft.survival.HORIZONTAL {
+            if random.next_float() > 0.25 { continue }
+            let p = log.plus(minecraft.survival.step(minecraft.survival.opposite(side)))
+            if !l.is_air(p) { continue }
+            let age = random.next_int_bounded(3)
+            let s: view minecraft.block.States = l.terrain.generator.states
+            let pod = s.with(s.with(s.intern("cocoa"), "age", "$age"), "facing", minecraft.survival.side_name(side))
+            put_ornament(mut l, mut g, p, pod)
+        }
+    }
+}
+
+fn is_shelf(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    l.terrain.generator.states.same_block(l.get(p), named_state(l, "shelf_mushroom"))
+}
+
+fn beside_shelf(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    for side in minecraft.survival.HORIZONTAL {
+        if is_shelf(l, p.plus(minecraft.survival.step(side))) { return true }
+    }
+    false
+}
+
+fn shelf_fits(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    if !l.terrain.generator.states.replaceable(l.get(p)) || minecraft.traits.is_water(l.get(p)) { return false }
+    for side in minecraft.survival.HORIZONTAL {
+        if minecraft.traits.is_water(l.get(p.plus(minecraft.survival.step(side)))) { return false }
+    }
+    true
+}
+
+fn put_shelf(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, side: minecraft.block.Side, mut g: Growth,
+) {
+    let age = random.next_int_bounded(2)
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let shelf = s.with(s.with(s.intern("shelf_mushroom"), "age", "$age"), "facing", minecraft.survival.side_name(side))
+    put_ornament(mut l, mut g, p, shelf)
+}
+
+fn shelf_mushrooms(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, chance: f32, mut g: Growth) {
+    if random.next_float() >= chance || grown.logs.is_empty() { return }
+    let first = grown.logs[0]
+    let last = grown.logs[grown.logs.len() - 1]
+    if first.y == last.y {
+        let sides: [minecraft.block.Side; 2] = if first.x != last.x { [.North, .South] } else { [.East, .West] }
+        for log in grown.logs {
+            for side in sides {
+                if random.next_float() > 0.25 { continue }
+                let p = log.plus(minecraft.survival.step(side))
+                if !shelf_fits(l, p) || beside_shelf(l, p) || beside_shelf(l, log) { continue }
+                put_shelf(mut l, mut random, p, side, mut g)
+            }
+        }
+        return
+    }
+    let turn = random.next_int_bounded(4).to_u64()
+    for log in grown.logs {
+        if log.y - first.y < 1 || log.y - first.y > 4 { continue }
+        for i in turn..turn + 2 {
+            if random.next_float() > 0.25 { continue }
+            let side = minecraft.survival.HORIZONTAL[i % 4]
+            let p = log.plus(minecraft.survival.step(side))
+            if !shelf_fits(l, p) || is_shelf(l, p.below()) { continue }
+            put_shelf(mut l, mut random, p, side, mut g)
+            break
+        }
+    }
+}
+
+fn beehive(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, chance: f32, mut g: Growth) {
+    if grown.logs.is_empty() || random.next_float() >= chance { return }
+    let bottom = grown.logs[0].y
+    let y = if grown.leaves.is_empty() {
+        std.num.min(bottom + 1 + random.next_int_bounded(3), grown.logs[grown.logs.len() - 1].y)
+    } else { std.num.max(grown.leaves[0].y - 1, bottom + 1) }
+    let places: Vec<minecraft.pos.Pos> = []
+    for log in grown.logs {
+        if log.y != y { continue }
+        places.push(log.offset(1, 0, 0))
+        places.push(log.offset(0, 0, 1))
+        places.push(log.offset(-1, 0, 0))
+    }
+    shuffle(mut places, mut random)
+    for p in places {
+        if !l.is_air(p) || !l.is_air(p.offset(0, 0, 1)) { continue }
+        let nest = l.terrain.generator.states.with(named_state(l, "bee_nest"), "facing", "south")
+        put_ornament(mut l, mut g, p, nest)
+        if l.get(p) != nest { return }
+        for _ in 0..2 + random.next_int_bounded(2) { let _ = random.next_int_bounded(599) }
+        return
+    }
+}
+
+fn Recipes.alter_ground(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, provider: u64, mut g: Growth,
+) {
+    let places = grown.lowest()
+    for p in places {
+        if p.y != places[0].y { continue }
+        for (x, z) in [(-1i32, -1i32), (2, -1), (-1, 2), (2, 2)] { r.alter_circle(mut l, mut random, p.offset(x, 0, z), provider, mut g) }
+        for _ in 0..5u64 {
+            let picked = random.next_int_bounded(64)
+            let x = picked % 8
+            let z = picked / 8
+            if x == 0 || x == 7 || z == 0 || z == 7 { r.alter_circle(mut l, mut random, p.offset(x - 3, 0, z - 3), provider, mut g) }
+        }
+    }
+}
+
+fn Recipes.alter_circle(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, center: minecraft.pos.Pos, provider: u64, mut g: Growth,
+) {
+    for x in -2..=2i32 {
+        for z in -2..=2i32 {
+            if x.abs() == 2 && z.abs() == 2 { continue }
+            for down in 0..=5i32 {
+                let p = center.offset(x, 2 - down, z)
+                if r.optional_state(l, mut random, provider, p) is .Some(state) {
+                    put_ornament(mut l, mut g, p, state)
+                    break
+                }
+                if down > 2 && !l.is_air(p) { break }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct HangRules { chance: f32, apart_xz: i32, apart_y: i32, provider: u64, empty: i32 }
+
+fn Recipes.hang_on_leaves(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, sides: Vec<minecraft.block.Side>,
+    rules: HangRules, mut g: Growth,
+) {
+    let leaves = grown.leaves.clone()
+    shuffle(mut leaves, mut random)
+    let taken: Vec<minecraft.pos.Pos> = []
+    for leaf in leaves {
+        let step = minecraft.survival.step(sides[random.next_int_bounded(sides.len().to_i32()).to_u64()])
+        let p = leaf.plus(step)
+        let close = false
+        for other in taken {
+            if (p.x - other.x).abs() <= rules.apart_xz && (p.z - other.z).abs() <= rules.apart_xz && (p.y - other.y).abs() <= rules.apart_y {
+                close = true
+            }
+        }
+        if close || random.next_float() >= rules.chance { continue }
+        let free = true
+        for i in 1..=rules.empty {
+            if !l.is_air(leaf.offset(step.x * i, step.y * i, step.z * i)) { free = false }
+        }
+        if !free { continue }
+        taken.push(p)
+        let state = r.provided_state(l, mut random, rules.provider, p)
+        put_ornament(mut l, mut g, p, state)
+    }
+}
+
+fn Recipes.litter(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, grown: Grown, tries: i32, radius: i32, height: i32,
+    provider: u64, mut g: Growth,
+) {
+    let places = grown.lowest()
+    if places.is_empty() { return }
+    let low = places[0]
+    let high = places[0]
+    for p in places {
+        if p.y != places[0].y { continue }
+        low = minecraft.pos.at(std.num.min(low.x, p.x), p.y, std.num.min(low.z, p.z))
+        high = minecraft.pos.at(std.num.max(high.x, p.x), p.y, std.num.max(high.z, p.z))
+    }
+    for _ in 0..tries {
+        let x = low.x - radius + random.next_int_bounded(high.x - low.x + 2 * radius + 1)
+        let y = low.y - height + random.next_int_bounded(2 * height + 1)
+        let z = low.z - radius + random.next_int_bounded(high.z - low.z + 2 * radius + 1)
+        let p = minecraft.pos.at(x, y + 1, z)
+        let above = l.get(p)
+        if !above.is_air() && !l.terrain.generator.states.same_block(above, l.traits.vine) { continue }
+        if !l.terrain.generator.states.solid_render(l.get(p.below())) || l.height(.MotionBlockingNoLeaves, x, z) > y + 1 { continue }
+        let state = r.provided_state(l, mut random, provider, p)
+        put_ornament(mut l, mut g, p, state)
+    }
+}

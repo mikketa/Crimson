@@ -1,0 +1,152 @@
+// Every tree, huge mushroom and huge fungus of parity/trees.txt, each placed in scenes of random ground, water and clutter.
+// The same order as tools/TreesOracle.java. The generator says it is as high as the Nether's, which limits huge fungi.
+namespace minecraft.trees_parity
+
+const UNDER: [str; 8] = [
+    "grass_block", "mycelium", "podzol", "mud", "crimson_nylium", "crimson_nylium", "crimson_nylium", "warped_nylium",
+]
+const GROUND: [str; 16] = [
+    "grass_block", "dirt", "coarse_dirt", "podzol", "mud", "sand", "stone", "netherrack", "mycelium", "moss_block", "clay",
+    "farmland", "gravel", "red_sand", "rooted_dirt", "oak_planks",
+]
+const CLUTTER: [str; 40] = [
+    "short_grass", "vine", "oak_leaves", "birch_leaves", "mangrove_leaves", "oak_log", "water", "snow", "poppy", "moss_carpet",
+    "stone", "mangrove_roots", "mud", "fern", "hanging_roots", "oak_fence", "cobblestone_wall", "glass_pane", "tall_grass",
+    "shelf_mushroom", "cobweb", "grass_block", "oak_stairs", "lava", "weeping_vines", "nether_wart_block", "sand", "cocoa",
+    "farmland", "pale_hanging_moss", "mangrove_propagule", "twisting_vines_plant", "bee_nest", "leaf_litter", "cobblestone_wall",
+    "cobblestone_wall", "cobblestone_wall", "cobblestone_wall", "oak_fence", "oak_fence",
+]
+
+struct Palette { under: Vec<minecraft.block.State>, ground: Vec<u64>, clutter: Vec<u64> }
+
+fn any(l: minecraft.level.Level, mut random: minecraft.random.RandomSource, blocks: Vec<u64>) -> minecraft.block.State {
+    let block = blocks[random.next_int_bounded(blocks.len().to_i32()).to_u64()]
+    minecraft.survival_parity.random_state(l.terrain.generator.states, mut random, block)
+}
+
+fn scene(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, palette: Palette) -> i32 {
+    let roll = random.next_int_bounded(10)
+    let base: i32 = match roll {
+        0 => 319 - random.next_int_bounded(30),
+        1 => random.next_int_bounded(4) - 64,
+        2 | 3 => 112 + random.next_int_bounded(12),
+        _ => 60 + random.next_int_bounded(8),
+    }
+    let first = any(l, mut random, palette.ground)
+    let second = any(l, mut random, palette.ground)
+    let depth: i32 = if random.next_int_bounded(4) == 0 { 1 + random.next_int_bounded(3) } else { 0 }
+    let gaps: [i32; 3] = [0, 60, 12]
+    let gap = gaps[random.next_int_bounded(3).to_u64()]
+    for x in -16..32i32 {
+        for z in -16..32i32 {
+            let top = if random.next_int_bounded(8) == 0 { base - 1 } else { base }
+            for y in base - 3..=top {
+                let state = if random.next_int_bounded(4) == 0 { second } else { first }
+                let _ = l.set(minecraft.pos.at(x, y, z), state, false)
+            }
+            if depth > 0 {
+                for y in top + 1..=base + depth { let _ = l.set(minecraft.pos.at(x, y, z), minecraft.block.WATER, false) }
+            }
+            if gap > 0 && random.next_int_bounded(gap) == 0 {
+                let state = any(l, mut random, palette.clutter)
+                let _ = l.set(minecraft.pos.at(x, top + 1, z), state, false)
+            }
+        }
+    }
+    for _ in 0..gap * 2 {
+        let x = random.next_int_bounded(24) - 4
+        let y = base + 1 + random.next_int_bounded(24)
+        let z = random.next_int_bounded(24) - 4
+        let state = any(l, mut random, palette.clutter)
+        let _ = l.set(minecraft.pos.at(x, y, z), state, false)
+    }
+    let under = palette.under[random.next_int_bounded(palette.under.len().to_i32()).to_u64()]
+    let _ = l.set(minecraft.pos.at(8, base, 8), under, false)
+    base
+}
+
+@overflow(wrap)
+fn scene_hash(l: minecraft.level.Level, base: i32) -> u64 {
+    let hash: u64 = 0
+    for x in -16..32i32 {
+        for z in -16..32i32 {
+            for y in std.num.max(-64i32, base - 8)..std.num.min(320i32, base + 64) {
+                hash = minecraft.parity.mix(hash, l.get(minecraft.pos.at(x, y, z)).id.to_u64())
+            }
+        }
+    }
+    for slot in l.near {
+        for t in l.slots[slot].ticks {
+            let kind = if t.fluid { 1000000 + l.terrain.generator.states.fluid(t.state).kind.code() } else {
+                l.terrain.generator.states.default_of(t.state).id.to_u64()
+            }
+            hash += minecraft.parity.mix(minecraft.features_parity.mix_position(7, t.at), kind) * 0x9E3779B97F4A7C15
+        }
+    }
+    hash
+}
+
+fn wipe(mut l: minecraft.level.Level, bottom: i32, top: i32) {
+    for slot in l.near {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                let start = l.slots[slot].chunk.index(x, bottom, z)
+                for i in start..start + (top - bottom).to_u64() { l.slots[slot].chunk.blocks[i] = minecraft.block.AIR }
+            }
+        }
+        for i in 0..1024u64 { l.slots[slot].heights[i] = l.world.min_y }
+        l.slots[slot].ticks.clear()
+        l.slots[slot].ticked = Set.new()
+    }
+}
+
+fn dump_order(mut b: std.bytes.Bytes) {
+    let random = minecraft.random.RandomSource.xoroshiro(45)
+    for i in 0..240i32 {
+        let set = minecraft.pos_set.PosSet.new()
+        let width = 1 + random.next_int_bounded(16)
+        let height = 1 + random.next_int_bounded(8)
+        let hash: u64 = 0
+        for _ in 0..20 + i * 3 {
+            let at = random.next_int_bounded(width)
+            let x = if i % 4 == 3 { at * 2 } else { at - 5 }
+            let y = random.next_int_bounded(height) - 2
+            let z = if i % 2 == 0 { random.next_int_bounded(width) - 7 } else { random.next_int_bounded(3) - x }
+            set.insert(minecraft.pos.at(x, y, z))
+            if random.next_int_bounded(3) > 0 { continue }
+            if set.take_first() is .Some(p) { hash = minecraft.features_parity.mix_position(hash, p) }
+        }
+        for p in set.list() { hash = minecraft.features_parity.mix_position(hash, p) }
+        minecraft.parity.line(mut b, "set_order", hash)
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str, features: str, scenes: i32 = 24)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", 0)?)?
+    l.center(0, 0)
+    l.random = minecraft.random.RandomSource.xoroshiro(7)
+    l.world = minecraft.provider.World { min_y: l.world.min_y, height: 128, sea_level: l.world.sea_level }
+    wipe(mut l, -64, 320)
+    let palette = Palette { under: [], ground: [], clutter: [] }
+    for name in UNDER { palette.under.push(l.terrain.generator.states.intern(name)) }
+    for name in GROUND { palette.ground.push(l.terrain.generator.states.block(l.terrain.generator.states.intern(name))) }
+    for name in CLUTTER { palette.clutter.push(l.terrain.generator.states.block(l.terrain.generator.states.intern(name))) }
+    let random = minecraft.random.RandomSource.xoroshiro(44)
+    let r = minecraft.recipes.Recipes.new(root)
+    for text in features.lines() {
+        let bytes = std.bytes.of_str(text)
+        let feature = r.feature(mut l, std.json.Cursor.new(bytes))?
+        for _ in 0..scenes {
+            let base = scene(mut l, mut random, palette)
+            let placed = r.grow(mut l, mut random, feature, minecraft.pos.at(8, base + 1, 8))
+            minecraft.parity.line(mut b, "tree", minecraft.parity.mix(scene_hash(l, base), if placed { 1 } else { 0 }))
+            minecraft.parity.line(mut b, "tree_random", random.next_long().to_u64())
+            wipe(mut l, std.num.max(-64i32, base - 8), std.num.min(320i32, base + 64))
+        }
+    }
+    dump_order(mut b)
+    minecraft.parity.line(mut b, "tree_shared_random", l.random.next_long().to_u64())
+}

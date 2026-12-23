@@ -1,0 +1,313 @@
+// Port of TreeFeature: height and room checks, roots, leaves that count their distance to a log, and the shapes of the blocks around.
+// Trunks are in trunks.blood, foliage in foliage.blood and decorators in tree_decorators.blood.
+namespace minecraft.recipes
+
+struct Growth {
+    roots: minecraft.pos_set.PosSet
+    trunks: minecraft.pos_set.PosSet
+    foliage: minecraft.pos_set.PosSet
+    decorations: minecraft.pos_set.PosSet
+}
+
+@derive(Copy)
+struct Attachment { at: minecraft.pos.Pos, wider: i32 = 0, double: bool = false }
+
+fn Growth.new() -> Growth {
+    Growth {
+        roots: minecraft.pos_set.PosSet.new(), trunks: minecraft.pos_set.PosSet.new(), foliage: minecraft.pos_set.PosSet.new()
+        decorations: minecraft.pos_set.PosSet.new()
+    }
+}
+
+fn any_side(mut random: minecraft.random.RandomSource) -> minecraft.block.Side {
+    minecraft.survival.HORIZONTAL[random.next_int_bounded(4).to_u64()]
+}
+
+fn shuffle<T>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
+    let i = list.len()
+    while i > 1 {
+        let other = random.next_int_bounded(i.to_i32()).to_u64()
+        list.swap(i - 1, other)
+        i -= 1
+    }
+}
+
+fn turned(l: minecraft.level.Level, state: minecraft.block.State, axis: str) -> minecraft.block.State {
+    if axis.is_empty() { state } else { with_property(l.terrain.generator.states, state, "axis", 3, axis) }
+}
+
+fn axis_of(side: minecraft.block.Side) -> str {
+    match side {
+        .Down | .Up => "y",
+        .North | .South => "z",
+        .West | .East => "x",
+    }
+}
+
+fn distance(a: minecraft.pos.Pos, b: minecraft.pos.Pos) -> i32 { (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() }
+
+fn grows_over(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    state.is_air() || l.traits.has(l.traits.tree_replaceable, state)
+}
+
+fn Clearance.radius(c: Clearance, height: i32, y: i32) -> i32 {
+    if y < c.limit { c.lower } else if y >= height - c.upper_limit { c.upper } else { c.middle }
+}
+
+fn Recipes.free_height(l: minecraft.level.Level, t: Tree, height: i32, p: minecraft.pos.Pos) -> i32 {
+    for y in 0..=height + 1 {
+        let radius = t.clearance.radius(height, y)
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let at = p.offset(x, y, z)
+                let vine = !t.ignore_vines && l.terrain.generator.states.same_block(l.get(at), l.traits.vine)
+                if vine || !trunk_free(l, t.trunk_shape, at) { return y - 2 }
+            }
+        }
+    }
+    height
+}
+
+fn Recipes.raise(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos, mut g: Growth,
+) -> bool {
+    let a = random.next_int_bounded(t.height_a + 1)
+    let height = t.base_height + a + random.next_int_bounded(t.height_b + 1)
+    let foliage_height = r.foliage_height(mut random, t.foliage_shape, height)
+    let radius = r.foliage_radius(mut random, t, height - foliage_height)
+    let trunk = if t.roots is .Some(roots) { origin.above(r.sample(mut random, roots.trunk_offset)) } else { origin }
+    let bottom = std.num.min(origin.y, trunk.y)
+    let top = std.num.max(origin.y, trunk.y) + height + 1
+    let lowest = l.terrain.generator.world_min_y
+    if bottom < lowest + 1 || top > lowest + l.terrain.generator.world_height { return false }
+    let clipped = Recipes.free_height(l, t, height, trunk)
+    if clipped < height && clipped < (t.clearance.min_clipped ?? std.i32.MAX) { return false }
+    if t.roots is .Some(roots) {
+        if !r.place_roots(mut l, mut random, roots, origin, trunk, mut g) { return false }
+    }
+    let attachments = r.place_trunk(mut l, mut random, t, clipped, trunk, mut g)
+    for one in attachments {
+        let offset = r.sample(mut random, t.offset)
+        r.place_foliage(mut l, mut random, t, one, foliage_height, radius, offset, mut g)
+    }
+    true
+}
+
+fn Recipes.grow_tree(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos,
+) -> bool {
+    let g = Growth.new()
+    if !r.raise(mut l, mut random, t, origin, mut g) || (g.trunks.is_empty() && g.foliage.is_empty()) { return false }
+    r.decorate(mut l, mut random, t.decorations, mut g)
+    let low = minecraft.pos.at(std.i32.MAX, std.i32.MAX, std.i32.MAX)
+    let high = minecraft.pos.at(std.i32.MIN, std.i32.MIN, std.i32.MIN)
+    for part in 0..4i32 {
+        let list = match part {
+            0 => g.roots.list(),
+            1 => g.trunks.list(),
+            2 => g.foliage.list(),
+            _ => g.decorations.list(),
+        }
+        for p in list {
+            low = minecraft.pos.at(std.num.min(low.x, p.x), std.num.min(low.y, p.y), std.num.min(low.z, p.z))
+            high = minecraft.pos.at(std.num.max(high.x, p.x), std.num.max(high.y, p.y), std.num.max(high.z, p.z))
+        }
+    }
+    let box = Box { low: low, x: high.x - low.x + 1, y: high.y - low.y + 1, z: high.z - low.z + 1, full: [] }
+    box.full = Vec.filled((box.x * box.y * box.z).to_u64(), false)
+    count_distances(mut l, g, mut box)
+    reshape_edges(mut l, box)
+    true
+}
+
+struct Box { low: minecraft.pos.Pos, x: i32, y: i32, z: i32, full: Vec<bool> }
+
+fn Box.index(b: Box, p: minecraft.pos.Pos) -> Option<u64> {
+    let x = p.x - b.low.x
+    let y = p.y - b.low.y
+    let z = p.z - b.low.z
+    if x < 0 || x >= b.x || y < 0 || y >= b.y || z < 0 || z >= b.z { return .None }
+    .Some(((x * b.y + y) * b.z + z).to_u64())
+}
+
+fn Box.fill(mut b: Box, p: minecraft.pos.Pos) {
+    if b.index(p) is .Some(i) { b.full[i] = true }
+}
+
+fn count_distances(mut l: minecraft.level.Level, g: Growth, mut b: Box) {
+    for p in g.decorations.list() { b.fill(p) }
+    for p in g.roots.list() { b.fill(p) }
+    let waiting: Vec<minecraft.pos_set.PosSet> = []
+    for _ in 0..7u64 { waiting.push(minecraft.pos_set.PosSet.new()) }
+    for p in g.trunks.list() { waiting[0].insert(p) }
+    let nearest: i32 = 0
+    while nearest < 7 {
+        let .Some(p) = waiting[nearest.to_u64()].take_first() else {
+            nearest += 1
+            continue
+        }
+        if nearest != 0 {
+            let state = l.terrain.generator.states.with(l.get(p), "distance", "$nearest")
+            let _ = l.set(p, state, false)
+        }
+        b.fill(p)
+        for d in minecraft.pos.DIRECTIONS {
+            let next = p.plus(d)
+            let .Some(i) = b.index(next) else { continue }
+            if b.full[i] { continue }
+            let .Some(known) = minecraft.neighbors.distance_at(l, l.get(next)) else { continue }
+            let found = std.num.min(known, nearest + 1)
+            if found < 7 {
+                waiting[found.to_u64()].insert(next)
+                nearest = std.num.min(nearest, found)
+            }
+        }
+    }
+}
+
+fn reshape(mut l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) {
+    let near = p.plus(minecraft.survival.step(side))
+    let state = l.get(p)
+    let other = l.get(near)
+    let found = minecraft.neighbors.updated(mut l, state, p, side, other)
+    if found != state { let _ = l.set(p, found) }
+    let answer = minecraft.neighbors.updated(mut l, other, near, minecraft.survival.opposite(side), found)
+    if answer != other { let _ = l.set(near, answer) }
+}
+
+fn reshape_edges(mut l: minecraft.level.Level, b: Box) {
+    for turn in 0..3i32 {
+        let (first, second, along) = match turn {
+            0 => (b.x, b.y, b.z),
+            1 => (b.z, b.x, b.y),
+            _ => (b.y, b.z, b.x),
+        }
+        let (back, ahead): (minecraft.block.Side, minecraft.block.Side) = match turn {
+            0 => (.North, .South),
+            1 => (.Down, .Up),
+            _ => (.West, .East),
+        }
+        for i in 0..first {
+            for j in 0..second {
+                let inside = false
+                for k in 0..=along {
+                    let p = match turn {
+                        0 => b.low.offset(i, j, k),
+                        1 => b.low.offset(j, k, i),
+                        _ => b.low.offset(k, i, j),
+                    }
+                    let full = match b.index(p) { .Some(at) => b.full[at], .None => false }
+                    if full && !inside { reshape(mut l, p, back) }
+                    if inside && !full { reshape(mut l, p.plus(minecraft.survival.step(back)), ahead) }
+                    inside = full
+                }
+            }
+        }
+    }
+}
+
+fn Recipes.place_roots(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: Roots, origin: minecraft.pos.Pos,
+    trunk: minecraft.pos.Pos, mut g: Growth,
+) -> bool {
+    for y in origin.y..trunk.y {
+        if !root_fits(l, roots, origin.with_y(y)) { return false }
+    }
+    let found: Vec<minecraft.pos.Pos> = [trunk.below()]
+    for side in minecraft.survival.HORIZONTAL {
+        let start = trunk.plus(minecraft.survival.step(side))
+        let branch: Vec<minecraft.pos.Pos> = []
+        if !spread_roots(l, mut random, roots, start, side, trunk, mut branch, 0) { return false }
+        for p in branch { found.push(p) }
+        found.push(start)
+    }
+    for p in found {
+        if l.traits.has(roots.muddy_in, l.get(p)) {
+            let state = r.provided_state(l, mut random, roots.muddy, p)
+            put_root(mut l, mut g, p, state)
+            continue
+        }
+        if !root_fits(l, roots, p) { continue }
+        let state = r.provided_state(l, mut random, roots.provider, p)
+        put_root(mut l, mut g, p, state)
+        let .Some(provider) = roots.above else { continue }
+        if random.next_float() < roots.above_chance && l.is_air(p.above()) {
+            let carpet = r.provided_state(l, mut random, provider, p.above())
+            put_root(mut l, mut g, p.above(), carpet)
+        }
+    }
+    true
+}
+
+fn put_root(mut l: minecraft.level.Level, mut g: Growth, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    let kind = l.terrain.generator.states.fluid(l.get(p)).kind
+    let wet = kind == .Water || kind == .FlowingWater
+    let soaked = l.terrain.generator.states.try_with(state, "waterlogged", if wet { "true" } else { "false" }) ?? state
+    g.roots.insert(p)
+    let _ = l.set(p, soaked, false)
+}
+
+fn root_fits(l: minecraft.level.Level, roots: Roots, p: minecraft.pos.Pos) -> bool {
+    grows_over(l, p) || l.traits.has(roots.through, l.get(p))
+}
+
+fn spread_roots(
+    l: minecraft.level.Level, mut random: minecraft.random.RandomSource, roots: Roots, p: minecraft.pos.Pos, side: minecraft.block.Side,
+    trunk: minecraft.pos.Pos, mut found: Vec<minecraft.pos.Pos>, layer: u64,
+) -> bool {
+    if layer == roots.max_length || found.len() > roots.max_length { return false }
+    let next = p.plus(minecraft.survival.step(side))
+    let width = distance(p, trunk)
+    let choices: Vec<minecraft.pos.Pos> = [p.below()]
+    if width > roots.max_width - 3 && width <= roots.max_width {
+        if random.next_float() < roots.skew { choices.push(next.below()) }
+    } else if width <= roots.max_width && !(random.next_float() < roots.skew) && random.next_boolean() {
+        choices = [next]
+    }
+    for at in choices {
+        if !root_fits(l, roots, at) { continue }
+        found.push(at)
+        if !spread_roots(l, mut random, roots, at, side, trunk, mut found, layer + 1) { return false }
+    }
+    true
+}
+
+fn Recipes.fall(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: FallenTree, origin: minecraft.pos.Pos,
+) {
+    let stump = Growth.new()
+    r.lay_log(mut l, mut random, t.trunk, origin, "", mut stump)
+    r.decorate(mut l, mut random, t.stump, mut stump)
+    let side = any_side(mut random)
+    let step = minecraft.survival.step(side)
+    let length = r.sample(mut random, t.length) - 2
+    let away = 2 + random.next_int_bounded(2)
+    let start = origin.offset(step.x * away, 1, step.z * away)
+    for _ in 0..6u64 {
+        if grows_over(l, start) && held_up(l, start) { break }
+        start = start.below()
+    }
+    let gap: i32 = 0
+    for i in 0..length {
+        let p = start.offset(step.x * i, 0, step.z * i)
+        if !grows_over(l, p) { return }
+        gap = if held_up(l, p) { 0 } else { gap + 1 }
+        if gap > 2 { return }
+    }
+    let log = Growth.new()
+    for i in 0..length { r.lay_log(mut l, mut random, t.trunk, start.offset(step.x * i, 0, step.z * i), axis_of(side), mut log) }
+    r.decorate(mut l, mut random, t.log, mut log)
+}
+
+fn held_up(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { l.terrain.generator.states.sturdy(l.get(p.below()), .Up, .Full) }
+
+fn Recipes.lay_log(
+    r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: u64, p: minecraft.pos.Pos, axis: str,
+    mut g: Growth,
+) {
+    let state = turned(l, r.provided_state(l, mut random, provider, p), axis)
+    let _ = l.set(p, state)
+    l.mark_above(p)
+    g.trunks.insert(p)
+}

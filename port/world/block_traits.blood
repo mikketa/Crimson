@@ -19,6 +19,11 @@ pub struct Traits {
     red_mushroom: minecraft.block.State
     dripstone: minecraft.block.State
     bedrock: minecraft.block.State
+    vine: minecraft.block.State
+    logs: u64
+    leaves: u64
+    tree_replaceable: u64
+    mushroom_replaceable: u64
 }
 
 pub fn Traits.new(root: str, s: minecraft.block.States) -> Traits
@@ -30,10 +35,14 @@ pub fn Traits.new(root: str, s: minecraft.block.States) -> Traits
         cave_air: s.intern("cave_air"), ice: s.intern("ice"), packed_ice: s.intern("packed_ice"), blue_ice: s.intern("blue_ice")
         snow: s.intern("snow"), snow_block: s.intern("snow_block"), magma: s.intern("magma_block"), soul_sand: s.intern("soul_sand")
         brown_mushroom: s.intern("brown_mushroom"), red_mushroom: s.intern("red_mushroom"), dripstone: s.intern("dripstone_block")
-        bedrock: s.intern("bedrock")
+        bedrock: s.intern("bedrock"), vine: s.intern("vine"), logs: 0, leaves: 0, tree_replaceable: 0, mushroom_replaceable: 0
     }
     t.no_snow = t.tag(s, "cannot_support_snow_layer")?
     t.snow_anyway = t.tag(s, "support_override_snow_layer")?
+    t.logs = t.tag(s, "logs")?
+    t.leaves = t.tag(s, "leaves")?
+    t.tree_replaceable = t.tag(s, "replaceable_by_trees")?
+    t.mushroom_replaceable = t.tag(s, "replaceable_by_mushrooms")?
     t
 }
 
