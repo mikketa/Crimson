@@ -1,0 +1,45 @@
+// The way to the speakers, through the audio streams of SDL3. `Audio.open` gives nothing when the machine has no speakers: the game then stays silent.
+// Call `feed` once per frame with the `Sound` of the player: it asks for what is missing to stay 80 ms ahead, on the thread of the game.
+// SDL converts to whatever the speakers want, on its own thread, and plays silence when the game is late. `close` when the window closes.
+namespace window.audio
+
+const AHEAD: u64 = 3840
+const LEAST: u64 = 480
+const SPEAKERS: u32 = 0xFFFFFFFF
+const REALS: u32 = 0x8120
+
+pub extern service Speakers {
+    fn init(flags: u32) -> u8 = "SDL_InitSubSystem";
+    fn quit(flags: u32) = "SDL_QuitSubSystem";
+    fn open(device: u32, @ptr format: [u32], callback: u64, data: u64) -> u64 = "SDL_OpenAudioDeviceStream";
+    fn start(stream: u64) -> u8 = "SDL_ResumeAudioStreamDevice";
+    fn waiting(stream: u64) -> i32 = "SDL_GetAudioStreamQueued";
+    fn put(stream: u64, @ptr samples: [f32], size: i32) -> u8 = "SDL_PutAudioStreamData";
+    fn close(stream: u64) = "SDL_DestroyAudioStream";
+}
+
+@derive(Copy)
+pub struct Audio { stream: u64 }
+
+pub fn Audio.open() -> Option<Audio> needs { Speakers } {
+    if Speakers.init(16) & 1 == 0 { return .None }
+    let stream = Speakers.open(SPEAKERS, [REALS, 2, minecraft.mixer.RATE.to_u32()], 0, 0)
+    if stream == 0 || Speakers.start(stream) & 1 == 0 {
+        if stream != 0 { Speakers.close(stream) }
+        Speakers.quit(16)
+        return .None
+    }
+    .Some(Audio { stream: stream })
+}
+
+pub fn Audio.feed(a: Audio, mut sound: minecraft.sound.Sound) needs { Speakers, std.sys.Fs } {
+    let waiting = std.num.max(Speakers.waiting(a.stream), 0).to_u64() / 8
+    if waiting + LEAST > AHEAD { return }
+    let samples = sound.render(AHEAD - waiting)
+    let _ = Speakers.put(a.stream, samples, (samples.len() * 4).to_i32())
+}
+
+pub fn Audio.close(a: Audio) needs { Speakers } {
+    Speakers.close(a.stream)
+    Speakers.quit(16)
+}
