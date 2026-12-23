@@ -53,7 +53,14 @@ fn mix_piece(h: u64, p: minecraft.canvas.Piece) -> u64 {
 pub fn mix_canvas(h: u64, c: minecraft.canvas.Canvas) -> u64 {
     let out = h
     for p in c.pieces { out = mix_piece(out, p) }
-    out
+    mix(out, match c.cursor {
+        .Arrow => 0,
+        .Beam => 1,
+        .Hand => 2,
+        .Refused => 3,
+        .Vertical => 4,
+        .Horizontal => 5,
+    })
 }
 
 fn some_draw(mut c: minecraft.canvas.Canvas, mut r: minecraft.random.RandomSource, look: minecraft.canvas.Look, names: [str], words: [str]) {

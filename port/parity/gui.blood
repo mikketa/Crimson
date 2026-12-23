@@ -177,6 +177,8 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let seed: i64 = 0
     let art = minecraft.canvas.Art.load(args[0])?
     let look = minecraft.canvas.Look { art: move art, fonts: move fonts, words: minecraft.language.Language.load(files, "en_us")? }
+    let languages: Vec<minecraft.language.Info> = []
+    for l in minecraft.language.list(files)? { if !l.rtl { languages.push(l.clone()) } }
     for code in LANGUAGES {
         look.words = minecraft.language.Language.load(files, code)?
         dump_language(mut b, look.words)
@@ -191,6 +193,7 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         }
         look.fonts.choose(false, false)
         if code == "en_us" { minecraft.screens_parity.dump(mut b, look, words) }
+        if code != "ja_jp" { minecraft.pages_parity.dump(mut b, seed, look, languages, code) }
         seed += 1
     }
     std.sys.Stdio.write_out(b)?

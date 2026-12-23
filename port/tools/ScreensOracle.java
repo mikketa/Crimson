@@ -25,7 +25,7 @@ import org.joml.Matrix3x2fc;
 public class ScreensOracle {
     static final Map<Identifier, AbstractTexture> TEXTURES = new HashMap<>();
     static final Map<GpuTextureView, String> NAMES = new IdentityHashMap<>();
-    static final List<CursorType> CURSORS = List.of(CursorType.DEFAULT, CursorTypes.IBEAM, CursorTypes.POINTING_HAND, CursorTypes.NOT_ALLOWED, CursorTypes.RESIZE_NS, CursorTypes.RESIZE_EW);
+    static final List<CursorType> CURSORS = new ArrayList<>(List.of(CursorType.DEFAULT));
     static List<String> sprites;
     static Window window;
 
@@ -109,6 +109,7 @@ public class ScreensOracle {
     }
 
     static void prepare() throws Exception {
+        cursors();
         window = ShapesOracle.blank(Window.class);
         PlayerOracle.set(GuiOracle.client, "window", window);
         PlayerOracle.set(GuiOracle.client, "textureManager", ShapesOracle.blank(GuiOracle.Textures.class));
@@ -127,6 +128,23 @@ public class ScreensOracle {
         sprites = new ArrayList<>();
         for (Identifier id : made.regions().keySet()) sprites.add(id.getPath());
         Collections.sort(sprites);
+    }
+
+    static void cursors() throws Exception {
+        Field unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+        unsafe.setAccessible(true);
+        Object u = unsafe.get(null);
+        Constructor<CursorType> maker = CursorType.class.getDeclaredConstructor(String.class, long.class);
+        maker.setAccessible(true);
+        for (String name : new String[]{"IBEAM", "POINTING_HAND", "NOT_ALLOWED", "RESIZE_NS", "RESIZE_EW"}) {
+            CursorType made = maker.newInstance(name, 1L);
+            CURSORS.add(made);
+            Field f = CursorTypes.class.getField(name);
+            f.get(null);
+            Object base = u.getClass().getMethod("staticFieldBase", Field.class).invoke(u, f);
+            long at = (Long) u.getClass().getMethod("staticFieldOffset", Field.class).invoke(u, f);
+            u.getClass().getMethod("putObject", Object.class, long.class, Object.class).invoke(u, base, at, made);
+        }
     }
 
     static ScreenRectangle rect(int x, int y, int w, int h) { return new ScreenRectangle(x, y, w, h); }
@@ -215,7 +233,7 @@ public class ScreensOracle {
             int[] depth = {0, 0};
             for (int k = 0; k < 8; k++) draw(g, r, words, depth, tooltip);
             g.extractDeferredElements(0, 0, 0.0F);
-            Oracle.line("drawn", GuiOracle.mix(state.h, g.containsPointInScissor(100, 100) ? 1L : 0L));
+            Oracle.line("drawn", GuiOracle.mix(GuiOracle.mix(state.h, (long) CURSORS.indexOf(PlayerOracle.get(g, "pendingCursor"))), g.containsPointInScissor(100, 100) ? 1L : 0L));
         }
     }
 

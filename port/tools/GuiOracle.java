@@ -203,7 +203,7 @@ public class GuiOracle {
             upload(data, (Integer) a[3], data.capacity() / ((Integer) a[3] * (Integer) a[4]), (Integer) a[1], (Integer) a[2], (Integer) a[8], (Integer) a[9]);
             return null;
         }));
-        DeviceInfo info = new DeviceInfo("", "", "", true, "", 1.0F, null, null, Set.of(), null, null);
+        DeviceInfo info = new DeviceInfo("", "", "", true, "", 1.0F, null, null, Set.of(), new HintsAndWorkarounds(false, false, false, false), null);
         put(RenderSystem.class, null, "DEVICE", stub(GpuDevice.class, Map.of(
             "getDeviceInfo", a -> info, "createCommandEncoder", a -> encoder, "createTexture", a -> stub(GpuTexture.class, Map.of()),
             "createTextureView", a -> stub(GpuTextureView.class, Map.of()), "createSampler", a -> stub(GpuSampler.class, Map.of()),
@@ -342,6 +342,7 @@ public class GuiOracle {
             options(false, false);
             fonts.updateOptions(client.options);
             if (seed == 0) ScreensOracle.dump(words);
+            if (seed < 2) PagesOracle.dump(seed, code);
             seed++;
         }
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[2])))) { out.print(Oracle.OUT); }
