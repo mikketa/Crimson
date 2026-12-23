@@ -515,6 +515,37 @@ public class CratesOracle extends BodiesOracle {
         }
     }
 
+    static void shoved() throws Exception {
+        for (int n = 0; n < 160; n++) {
+            BlockPos center = somewhere();
+            leave();
+            empty(center, 12, n * 1000);
+            climate();
+            floor(center.below(2), 5, Blocks.STONE.defaultBlockState());
+            cooked = any(COOKED);
+            perch(center, true);
+            Direction way = Direction.from3DDataValue(random.nextInt(6));
+            BlockPos at = center.relative(way);
+            BlockState state = dry(anyState(block(any(BOXES))));
+            boolean sticky = random.nextBoolean();
+            seed();
+            level.setBlock(at, state, 2);
+            fill(at);
+            if (random.nextBoolean()) level.setBlock(at, Blocks.SLIME_BLOCK.defaultBlockState(), 2);
+            level.setBlock(at.relative(way), dry(anyState(block(any(BOXES)))), 2);
+            fill(at.relative(way));
+            level.setBlock(center, (sticky ? Blocks.STICKY_PISTON : Blocks.PISTON).defaultBlockState().setValue(BlockStateProperties.FACING, way), 2);
+            light.runLightUpdates();
+            BlockPos button = center.relative(way.getOpposite());
+            for (int i = 0; i < 4; i++) {
+                seed();
+                level.setBlock(button, (i % 2 == 0 ? Blocks.REDSTONE_BLOCK : Blocks.AIR).defaultBlockState(), 3);
+                for (int t = 0; t < 4; t++) spin();
+                examine(center);
+            }
+        }
+    }
+
     static void pockets() throws Exception {
         EntityEquipment worn = (EntityEquipment) field(LivingEntity.class, "equipment").get(player);
         String[] places = "feet legs chest head offhand".split(" ");
@@ -561,6 +592,7 @@ public class CratesOracle extends BodiesOracle {
             crates();
             lids();
             pots();
+            shoved();
             pockets();
         } catch (Exception e) {
             throw new IllegalStateException(e);

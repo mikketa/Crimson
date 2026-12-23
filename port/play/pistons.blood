@@ -455,7 +455,7 @@ fn World.push_blocks(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.S
     for i in 0..broken.len() {
         let at = broken[broken.len() - 1 - i]
         let state = w.get(at)
-        w.drop(state, at, minecraft.items.NONE)
+        w.drop(state, at, minecraft.item_stack.nothing())
         let _ = w.set(at, minecraft.block.AIR, 18)
         smashed.push(state)
     }

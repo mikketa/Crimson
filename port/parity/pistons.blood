@@ -58,7 +58,7 @@ fn Stage.engines(mut t: Stage) {
         t.empty(center, 12, n * 1000)
         t.climate()
         t.floor(center.below(3), 4, minecraft.block.STONE)
-        t.g.creative = t.roll(3) == 0
+        t.g.inventory.creative = t.roll(3) == 0
         for _ in 0..40u64 {
             let p = t.within(center)
             let state = t.any_of(PARTS)

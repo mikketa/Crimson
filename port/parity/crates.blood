@@ -509,6 +509,41 @@ fn Stage.crates(mut t: Stage) {
     }
 }
 
+fn Stage.shoved(mut t: Stage) {
+    for n in 0..160i32 {
+        let center = t.somewhere()
+        t.set_out(center, n * 1000)
+        t.climate()
+        t.floor(center.below(2), 5, minecraft.block.STONE)
+        let cooked = t.any_name(COOKED)
+        t.perch(cooked, center, true)
+        let way = SIDES[t.roll(6).to_u64()]
+        let step = minecraft.survival.step(way)
+        let at = center.plus(step)
+        let name = t.any_name(BOXES)
+        let state = t.dry(t.any_state(t.g.world.block_of(t.block("minecraft:$name"))))
+        let sticky = t.r.next_boolean()
+        t.seed()
+        let _ = t.g.world.set(at, state, 2)
+        t.fill(cooked, at)
+        if t.r.next_boolean() { let _ = t.g.world.set(at, t.block("minecraft:slime_block"), 2) }
+        let other = t.any_name(BOXES)
+        let behind = t.dry(t.any_state(t.g.world.block_of(t.block("minecraft:$other"))))
+        let _ = t.g.world.set(at.plus(step), behind, 2)
+        t.fill(cooked, at.plus(step))
+        let piston = t.block(if sticky { "minecraft:sticky_piston" } else { "minecraft:piston" })
+        let _ = t.g.world.set(center, t.g.world.with(piston, "facing", minecraft.survival.side_name(way)), 2)
+        t.g.world.settle()
+        let button = center.plus(minecraft.survival.step(minecraft.survival.opposite(way)))
+        for i in 0..4u64 {
+            t.seed()
+            let _ = t.g.world.set(button, if i % 2 == 0 { t.block("minecraft:redstone_block") } else { minecraft.block.AIR })
+            for _ in 0..4u64 { t.spin() }
+            t.examine(center)
+        }
+    }
+}
+
 fn Stage.belongings(mut t: Stage) {
     for _ in 0..200u64 {
         let cooked = t.any_name(COOKED)
@@ -549,6 +584,7 @@ pub fn dump_crates(mut b: std.bytes.Bytes, root: str)
     t.crates()
     t.lids()
     t.pots()
+    t.shoved()
     t.belongings()
     b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
 }
