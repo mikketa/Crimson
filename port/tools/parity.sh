@@ -61,9 +61,10 @@ whole() {
 
 values() {
     compare values numbers ground structures
-    compare play play
     whole values 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether
 }
+
+play() { compare play play; }
 
 decorated() {
     compare decorated features more_features spawn
@@ -107,7 +108,7 @@ scenes() {
     MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"
 }
 
-lanes=(values decorated world scenes)
+lanes=(values play decorated world scenes)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &
