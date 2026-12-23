@@ -1,5 +1,5 @@
 // The game's side of parity/more_features.blood. The features of a "run" work on a region of bare terrain, made like the one of the
-// "features" step. A "real" chunk goes through that step, where features that aren't ported do nothing.
+// "features" step. A "real" chunk goes through that step as in the game.
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import java.lang.reflect.*;

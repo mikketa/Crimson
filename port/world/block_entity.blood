@@ -88,6 +88,22 @@ pub fn buried(p: minecraft.pos.Pos, given: minecraft.nbt.Compound) -> minecraft.
     c
 }
 
+pub fn nest(p: minecraft.pos.Pos, stays: Vec<i32>) -> minecraft.nbt.Compound {
+    let bees: Vec<minecraft.nbt.Tag> = []
+    for ticks in stays {
+        let bee = minecraft.nbt.Compound.new()
+        bee.put("id", minecraft.nbt.Tag.text("minecraft:bee"))
+        let own = minecraft.nbt.Compound.new()
+        own.put("entity_data", .Compound(move bee))
+        own.put("ticks_in_hive", .Int(ticks))
+        own.put("min_ticks_in_hive", .Int(600))
+        bees.push(.Compound(move own))
+    }
+    let c = filled("minecraft:beehive", p)
+    c.put("bees", .List(move bees))
+    c
+}
+
 pub fn spawner(p: minecraft.pos.Pos, mob: str) -> minecraft.nbt.Compound {
     let entity = minecraft.nbt.Compound.new()
     entity.put("id", minecraft.nbt.Tag.text(mob))

@@ -1,5 +1,4 @@
 // Port of net.minecraft.world.level.levelgen.feature.treedecorators.
-// A bee nest draws the numbers for its bees, but the bees themselves aren't kept: block entities aren't ported.
 namespace minecraft.recipes
 
 struct Grown { logs: Vec<minecraft.pos.Pos>, leaves: Vec<minecraft.pos.Pos>, roots: Vec<minecraft.pos.Pos> }
@@ -230,7 +229,9 @@ fn beehive(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSour
         let nest = l.terrain.generator.states.with(named_state(l, "bee_nest"), "facing", "south")
         put_ornament(mut l, mut g, p, nest)
         if l.get(p) != nest { return }
-        for _ in 0..2 + random.next_int_bounded(2) { let _ = random.next_int_bounded(599) }
+        let stays: Vec<i32> = []
+        for _ in 0..2 + random.next_int_bounded(2) { stays.push(random.next_int_bounded(599)) }
+        l.fill_entity(p, minecraft.block_entity.nest(p, stays))
         return
     }
 }

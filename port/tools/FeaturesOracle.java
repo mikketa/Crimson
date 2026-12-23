@@ -1,5 +1,5 @@
-// The game's side of parity/features.blood. A server without network or structures decorates real chunks.
-// Every placed feature of the Overworld is wrapped: ported ones run as usual, others do nothing but keep their place and their seed.
+// The game's side of parity/features.blood. A server without network decorates real chunks, with their structures.
+// Every placed feature of the Overworld is wrapped: those listed in MISSING would do nothing but keep their place and their seed. The list is empty.
 // When tracing, no feature runs, and the positions given by the placement modifiers are recorded instead.
 import com.google.gson.JsonParser;
 import com.mojang.serialization.*;
