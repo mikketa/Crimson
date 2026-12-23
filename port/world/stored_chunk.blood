@@ -1,0 +1,257 @@
+// A chunk read from a save: its blocks, biomes, heightmaps, ticks, fluids to update, block entities and entities.
+// Port of what SerializableChunkData.parse and write do. The tag that was read is kept: `tag` only replaces the fields known here, so that
+// what a mod or another tool added stays, in the chunk, in a section or in a tick. Light stays in that tag, for minecraft.light.
+// Where the game replaces an unknown block with air, reading fails here: such a chunk must stay as it is.
+// Biomes are indices in a list of names, which grows when a save has others.
+namespace minecraft.stored_chunk
+
+pub const MAPS: [str; 6] = ["WORLD_SURFACE_WG", "OCEAN_FLOOR_WG", "WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"]
+const STATUSES: [str; 10] = [
+    "empty", "structure_starts", "structure_references", "biomes", "terrain", "features", "initialize_light", "light", "spawn", "full",
+]
+pub const STARTS: u64 = 1
+pub const TERRAIN: u64 = 4
+pub const FEATURES: u64 = 5
+pub const READY: u64 = 6
+pub const LIGHT: u64 = 7
+pub const SPAWN: u64 = 8
+pub const FULL: u64 = 9
+
+pub struct Due { kind: str, at: minecraft.pos.Pos, delay: i32, priority: i32, more: minecraft.nbt.Compound }
+
+pub struct Stored {
+    read: minecraft.nbt.Compound
+    x: i32
+    z: i32
+    status: u64
+    lit: bool
+    sections: Vec<bool>
+    blocks: Vec<minecraft.block.State>
+    biomes: Vec<u32>
+    maps: Vec<Vec<i32>>
+    block_ticks: Vec<Due>
+    fluid_ticks: Vec<Due>
+    updates: Vec<Vec<u16>>
+    block_entities: Vec<minecraft.nbt.Compound>
+    entities: Vec<minecraft.nbt.Compound>
+}
+
+pub struct Shape { min_y: i32, height: i32 }
+
+fn bad(x: i32, z: i32, what: str) -> minecraft.world_folder.Refused { minecraft.world_folder.Refused { what: "chunk $x $z has $what" } }
+
+pub fn status_name(status: u64) -> str { "minecraft:${STATUSES[status]}" }
+
+pub fn status_of(c: minecraft.nbt.Compound) -> Option<u64> {
+    let name = minecraft.density_json.qualified(c.string("Status")?)
+    for i in 0..STATUSES.len() { if status_name(i) == name { return .Some(i) } }
+    .None
+}
+
+pub fn read_state(states: minecraft.block.States, t: minecraft.nbt.Tag) -> Option<minecraft.block.State> {
+    match t {
+        .String(name) => states.find(name),
+        .Compound(c) => {
+            let state = states.find(c.string("id")?)?
+            let given = c.inside("properties")?
+            for e in given.entries {
+                if e.value is .String(value) { state = states.try_with(state, e.name, value)? } else { return .None }
+            }
+            if c.entries.len() == 2 { .Some(state) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+fn longs(c: minecraft.nbt.Compound, name: str) -> Vec<u64> { if c.find(name) is .Some(t) && t is .LongArray(v) { v.clone() } else { [] } }
+
+fn int(c: minecraft.nbt.Compound, name: str) -> Option<i32> { if c.find(name)? is .Int(v) { .Some(v) } else { .None } }
+
+fn compounds(c: minecraft.nbt.Compound, name: str) -> Option<Vec<minecraft.nbt.Compound>> {
+    let out: Vec<minecraft.nbt.Compound> = []
+    if c.find(name) is .Some(t) && !(t is .List(_)) { return .None }
+    let sound = true
+    c.each(name) { t => if t is .Compound(own) { out.push(own.clone()) } else { sound = false } }
+    if sound { .Some(move out) } else { .None }
+}
+
+fn read_due(c: minecraft.nbt.Compound) -> Option<Due> {
+    let more = c.clone()
+    for name in ["i", "x", "y", "z", "t", "p"] { more.drop(name) }
+    .Some(Due {
+        kind: c.string("i")?, at: minecraft.pos.at(int(c, "x")?, int(c, "y")?, int(c, "z")?), delay: int(c, "t")?, priority: int(c, "p")?, more: move more
+    })
+}
+
+fn read_ticks(c: minecraft.nbt.Compound, name: str) -> Option<Vec<Due>> {
+    let out: Vec<Due> = []
+    for t in compounds(c, name)? { out.push(read_due(t)?) }
+    .Some(move out)
+}
+
+fn read_updates(c: minecraft.nbt.Compound) -> Option<Vec<Vec<u16>>> {
+    let out: Vec<Vec<u16>> = []
+    let sound = true
+    c.each("PostProcessing") { s =>
+        let own: Vec<u16> = []
+        if s is .List(items) { for v in items { if v is .Short(place) { own.push(place.to_u16()) } else { sound = false } } } else { sound = false }
+        out.push(move own)
+    }
+    if sound { .Some(move out) } else { .None }
+}
+
+fn Stored.read_section(mut s: Stored, shape: Shape, states: minecraft.block.States, mut names: Vec<str>, c: minecraft.nbt.Compound)
+    fails { minecraft.world_folder.Refused }
+{
+    let .Some(y) = c.whole("Y") else { fail bad(s.x, s.z, "a section without height") }
+    let index = y.to_i32() - (shape.min_y >> 4)
+    if index < 0 || index >= shape.height >> 4 {
+        if c.find("block_states") is .Some(_) { fail bad(s.x, s.z, "blocks outside of the world, in section $y") }
+        return
+    }
+    if c.inside("block_states") is .Some(found) {
+        let known = true
+        let palette: Vec<minecraft.block.State> = []
+        found.each("palette") { t =>
+            if read_state(states, t) is .Some(state) { palette.push(state) } else { known = false }
+        }
+        if !known { fail bad(s.x, s.z, "a block that this version doesn't know, in section $y") }
+        let .Some(cells) = minecraft.palette.unpack_blocks(palette.len(), longs(found, "data")) else {
+            fail bad(s.x, s.z, "damaged blocks in section $y")
+        }
+        for i in 0..4096u64 { s.blocks[(i & 255) * shape.height.to_u64() + index.to_u64() * 16 + (i >> 8)] = palette[cells[i].to_u64()] }
+        s.sections[index.to_u64()] = true
+    }
+    if c.inside("biomes") is .Some(found) {
+        let named = true
+        let palette: Vec<u32> = []
+        found.each("palette") { t =>
+            if t is .String(name) {
+                let at = names.len()
+                for i in 0..names.len() { if names[i] == name { at = i } }
+                if at == names.len() { names.push(name.clone()) }
+                palette.push(at.to_u32())
+            } else { named = false }
+        }
+        if !named { fail bad(s.x, s.z, "a biome without name, in section $y") }
+        let .Some(cells) = minecraft.palette.unpack_biomes(palette.len(), longs(found, "data")) else {
+            fail bad(s.x, s.z, "damaged biomes in section $y")
+        }
+        for i in 0..64u64 { s.biomes[index.to_u64() * 64 + i] = palette[cells[i].to_u64()] }
+    }
+}
+
+pub fn read(shape: Shape, states: minecraft.block.States, mut names: Vec<str>, move c: minecraft.nbt.Compound) -> Stored
+    fails { minecraft.world_folder.Refused }
+{
+    let x = (c.whole("xPos") ?? 0).to_i32()
+    let z = (c.whole("zPos") ?? 0).to_i32()
+    minecraft.world_folder.check_version(c, "chunk $x $z")?
+    let .Some(status) = status_of(c) else { fail bad(x, z, "no known status") }
+    let .Some(block_ticks) = read_ticks(c, "block_ticks") else { fail bad(x, z, "damaged block ticks") }
+    let .Some(fluid_ticks) = read_ticks(c, "fluid_ticks") else { fail bad(x, z, "damaged fluid ticks") }
+    let .Some(updates) = read_updates(c) else { fail bad(x, z, "a damaged PostProcessing") }
+    let .Some(block_entities) = compounds(c, "block_entities") else { fail bad(x, z, "damaged block entities") }
+    let .Some(entities) = compounds(c, "entities") else { fail bad(x, z, "damaged entities") }
+    let maps: Vec<Vec<i32>> = []
+    for name in MAPS {
+        let own: Vec<i32> = []
+        if c.inside("Heightmaps") is .Some(all) && all.find(name) is .Some(_) {
+            let bits = minecraft.palette.ceil_log2(shape.height.to_u64() + 1)
+            let .Some(values) = minecraft.palette.unpack_bits(longs(all, name), bits, 256) else { fail bad(x, z, "a damaged heightmap $name") }
+            for v in values { own.push(v.to_i32() + shape.min_y) }
+        }
+        maps.push(move own)
+    }
+    let count = shape.height.to_u64() / 16
+    let s = Stored {
+        read: minecraft.nbt.Compound.new(), x: x, z: z, status: status, lit: (c.whole("isLightOn") ?? 0) != 0, sections: Vec.filled(count, false)
+        blocks: Vec.filled(count * 4096, minecraft.block.AIR), biomes: Vec.filled(count * 64, 0), maps: move maps
+        block_ticks: move block_ticks, fluid_ticks: move fluid_ticks, updates: move updates
+        block_entities: move block_entities, entities: move entities
+    }
+    let .Some(sections) = compounds(c, "sections") else { fail bad(x, z, "damaged sections") }
+    for section in sections { s.read_section(shape, states, mut names, section)? }
+    s.read = move c
+    s
+}
+
+fn due_tag(d: Due) -> minecraft.nbt.Tag {
+    let c = minecraft.nbt.Compound.new()
+    c.put("i", minecraft.nbt.Tag.text(d.kind))
+    c.put("x", .Int(d.at.x))
+    c.put("y", .Int(d.at.y))
+    c.put("z", .Int(d.at.z))
+    c.put("t", .Int(d.delay))
+    c.put("p", .Int(d.priority))
+    for e in d.more.entries { c.put(e.name, e.value.clone()) }
+    .Compound(move c)
+}
+
+fn ticks_tag(all: Vec<Due>) -> minecraft.nbt.Tag {
+    let out: Vec<minecraft.nbt.Tag> = []
+    for d in all { out.push(due_tag(d)) }
+    .List(move out)
+}
+
+fn list_tag(all: Vec<minecraft.nbt.Compound>) -> minecraft.nbt.Tag {
+    let out: Vec<minecraft.nbt.Tag> = []
+    for c in all { out.push(.Compound(c.clone())) }
+    .List(move out)
+}
+
+pub fn merged(old: minecraft.nbt.Compound, new: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
+    let out = old.clone()
+    for e in new.entries { out.put(e.name, e.value.clone()) }
+    out
+}
+
+fn Stored.section_tag(s: Stored, shape: Shape, states: minecraft.block.States, names: Vec<str>, old: minecraft.nbt.Compound) -> minecraft.nbt.Compound {
+    let index = (old.whole("Y") ?? 0).to_i32() - (shape.min_y >> 4)
+    let out = old.clone()
+    if index < 0 || index >= shape.height >> 4 { return out }
+    if old.inside("block_states") is .Some(was) {
+        let cells: Vec<u32> = Vec.with_capacity(4096)
+        for i in 0..4096u64 { cells.push(s.blocks[(i & 255) * shape.height.to_u64() + index.to_u64() * 16 + (i >> 8)].id.to_u32()) }
+        let packed = minecraft.palette.pack_blocks(cells)
+        let palette: Vec<minecraft.nbt.Tag> = []
+        for id in packed.palette { palette.push(states.tag(states.at(id.to_u64()))) }
+        out.put("block_states", minecraft.save.container(packed, move palette, was))
+    }
+    if old.inside("biomes") is .Some(was) {
+        let packed = minecraft.palette.pack_biomes(s.biomes.slice(index.to_u64() * 64, index.to_u64() * 64 + 64))
+        let palette: Vec<minecraft.nbt.Tag> = []
+        for id in packed.palette { palette.push(minecraft.nbt.Tag.text(names[id.to_u64()])) }
+        out.put("biomes", minecraft.save.container(packed, move palette, was))
+    }
+    out
+}
+
+pub fn Stored.tag(s: Stored, shape: Shape, states: minecraft.block.States, names: Vec<str>) -> minecraft.nbt.Compound {
+    let out = s.read.clone()
+    let sections: Vec<minecraft.nbt.Tag> = []
+    s.read.each("sections") { t =>
+        if t is .Compound(old) { sections.push(.Compound(s.section_tag(shape, states, names, old))) }
+    }
+    let known: Vec<(str, minecraft.nbt.Tag)> = [
+        ("sections", .List(move sections)), ("block_ticks", ticks_tag(s.block_ticks)), ("fluid_ticks", ticks_tag(s.fluid_ticks)),
+        ("block_entities", list_tag(s.block_entities)), ("entities", list_tag(s.entities)),
+    ]
+    for k in move known { if s.read.find(k.0) is .Some(_) { out.put(k.0, move k.1) } }
+    if s.read.find("PostProcessing") is .Some(_) {
+        let updates: Vec<minecraft.nbt.Tag> = []
+        for own in s.updates {
+            let items: Vec<minecraft.nbt.Tag> = []
+            for v in own { items.push(.Short(v.to_i16())) }
+            updates.push(.List(move items))
+        }
+        out.put("PostProcessing", .List(move updates))
+    }
+    if s.read.inside("Heightmaps") is .Some(was) {
+        let maps = was.to_owned()
+        for i in 0..MAPS.len() { if !s.maps[i].is_empty() { maps.put(MAPS[i], minecraft.save.packed_heights(s.maps[i], shape.min_y, shape.height)) } }
+        out.put("Heightmaps", .Compound(move maps))
+    }
+    out.put("Status", minecraft.nbt.Tag.text(status_name(s.status)))
+    out
+}

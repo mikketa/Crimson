@@ -12,10 +12,12 @@ const DEFAULT_RADIUS: i64 = 8
 
 pub struct BiomeCells { names: Vec<str>, cells: Vec<u32> }
 
-pub fn container(p: minecraft.palette.Packed, move palette: Vec<minecraft.nbt.Tag>) -> minecraft.nbt.Tag {
-    let t = minecraft.nbt.Compound.new()
+pub fn container(
+    p: minecraft.palette.Packed, move palette: Vec<minecraft.nbt.Tag>, old: minecraft.nbt.Compound = minecraft.nbt.Compound.new(),
+) -> minecraft.nbt.Tag {
+    let t = old.clone()
     t.put("palette", .List(move palette))
-    if p.bits > 0 { t.put("data", .LongArray(p.data.clone())) }
+    if p.bits > 0 { t.put("data", .LongArray(p.data.clone())) } else { t.drop("data") }
     .Compound(move t)
 }
 
@@ -65,11 +67,13 @@ fn primed(c: minecraft.chunk.Chunk, opaque: Opaque) -> Vec<i32> {
     out
 }
 
-pub fn heightmap(c: minecraft.chunk.Chunk, heights: Vec<i32>) -> minecraft.nbt.Tag {
+pub fn packed_heights(heights: Vec<i32>, min_y: i32, height: i32) -> minecraft.nbt.Tag {
     let values: Vec<u32> = Vec.with_capacity(256)
-    for h in heights { values.push((h - c.min_y).to_u32()) }
-    .LongArray(minecraft.palette.pack_bits(values, minecraft.palette.ceil_log2(c.height.to_u64() + 1)))
+    for h in heights { values.push((h - min_y).to_u32()) }
+    .LongArray(minecraft.palette.pack_bits(values, minecraft.palette.ceil_log2(height.to_u64() + 1)))
 }
+
+pub fn heightmap(c: minecraft.chunk.Chunk, heights: Vec<i32>) -> minecraft.nbt.Tag { packed_heights(heights, c.min_y, c.height) }
 
 fn heightmaps(c: minecraft.chunk.Chunk) -> minecraft.nbt.Tag {
     let t = minecraft.nbt.Compound.new()
@@ -199,7 +203,7 @@ pub fn put_chunk(mut t: minecraft.terrain.Terrain, names: Vec<str>, mut r: minec
 {
     let c = t.generate(x, z)
     let cells = BiomeCells { names: names.clone(), cells: c.biomes.clone() }
-    r.put(x, z, minecraft.nbt.write(chunk_tag(c.chunk, t.generator.states, cells)), seconds)?
+    r.put(x, z, minecraft.nbt.write(chunk_tag(c.chunk, t.generator.states, cells)), seconds)
 }
 
 fn write_region(mut t: minecraft.terrain.Terrain, names: Vec<str>, folder: str, region_x: i32, region_z: i32, radius: i32, at: (i32, i32), seconds: u32)
@@ -221,7 +225,7 @@ fn put_in(mut open: Vec<minecraft.region.Region>, folder: str, x: i32, z: i32, t
     let at = open.len()
     for i in 0..open.len() { if open[i].x == x >> 5 && open[i].z == z >> 5 && open[i].folder == folder { at = i } }
     if at == open.len() { open.push(minecraft.region.Region.new(folder, x >> 5, z >> 5)) }
-    open[at].put(x, z, minecraft.nbt.write(.Compound(tag.clone())), seconds)?
+    open[at].put(x, z, minecraft.nbt.write(.Compound(tag.clone())), seconds)
 }
 
 fn write_whole(root: str, d: minecraft.dimension.Dimension, seed: i64, folder: str, radius: i32, at: (i32, i32), seconds: u32)

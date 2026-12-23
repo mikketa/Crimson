@@ -1,0 +1,13 @@
+// `crimson parity-hold FOLDER` keeps a world open until it is killed: tools/SaveOracle.java checks that nobody else can open it meanwhile.
+namespace minecraft.hold_parity
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, minecraft.world_folder.Refused }
+{
+    let lock = minecraft.world_folder.hold(args[0])?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Stdio.write_out(std.bytes.of_str("held\n"))?
+    let ignored = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut ignored)?
+}

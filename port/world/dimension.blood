@@ -16,16 +16,33 @@ pub fn named(name: str) -> str fails { minecraft.density_json.Unsupported } {
 }
 
 fn layout(c: std.json.Cursor) -> minecraft.biome.Layout fails { std.json.Bad, minecraft.density_json.Unsupported } {
-    let kind = minecraft.density_json.qualified(c.field("type")?.as_str()?)
+    let preset: Option<str> = if c.get_field("preset")? is .Some(found) { .Some(found.as_str()?) } else { .None }
+    named_layout(c.field("type")?.as_str()?, preset)?
+}
+
+fn named_layout(source: str, preset: Option<str>) -> minecraft.biome.Layout fails { minecraft.density_json.Unsupported } {
+    let kind = minecraft.density_json.qualified(source)
     if kind == "minecraft:the_end" { return .End }
     if kind != "minecraft:multi_noise" { fail minecraft.density_json.Unsupported { what: "biome source $kind" } }
-    let .Some(preset) = c.get_field("preset")? else { fail minecraft.density_json.Unsupported { what: "biome list" } }
-    let name = minecraft.density_json.qualified(preset.as_str()?)
+    let .Some(found) = preset else { fail minecraft.density_json.Unsupported { what: "biome list" } }
+    let name = minecraft.density_json.qualified(found)
     match name {
         "minecraft:overworld" => .Overworld,
         "minecraft:nether" => .Nether,
         _ => fail minecraft.density_json.Unsupported { what: "biome preset $name" },
     }
+}
+
+pub fn shape_of(root: str, kind: str) -> minecraft.stored_chunk.Shape
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let id = minecraft.density_json.qualified(kind)
+    let colon = id.find(":")?
+    let text = std.sys.Fs.read_text("$root/${id[0..colon]}/dimension_type/${id[colon + 1..id.len()]}.json")?
+    let bytes = std.bytes.of_str(text)
+    let shape = std.json.Cursor.new(bytes)
+    minecraft.stored_chunk.Shape { min_y: shape.field("min_y")?.as_i64()?.to_i32(), height: shape.field("height")?.as_i64()?.to_i32() }
 }
 
 pub fn Dimension.read(root: str, preset: str, id: str) -> Dimension
@@ -41,14 +58,24 @@ pub fn Dimension.read(root: str, preset: str, id: str) -> Dimension
     if kind != "minecraft:noise" { fail minecraft.density_json.Unsupported { what: "generator $kind" } }
     let biomes = layout(generator.field("biome_source")?)?
     let settings = minecraft.density_json.qualified(generator.field("settings")?.as_str()?)
-    let type_id = minecraft.density_json.qualified(c.field("type")?.as_str()?)
-    let colon = type_id.find(":")?
-    let type_text = std.sys.Fs.read_text("$root/${type_id[0..colon]}/dimension_type/${type_id[colon + 1..type_id.len()]}.json")?
-    let type_bytes = std.bytes.of_str(type_text)
-    let shape = std.json.Cursor.new(type_bytes)
+    let shape = shape_of(root, c.field("type")?.as_str()?)?
+    Dimension { id: id.clone(), settings: move settings, layout: biomes, min_y: shape.min_y, height: shape.height }
+}
+
+pub fn Dimension.saved(root: str, id: str, c: minecraft.nbt.Compound) -> Dimension
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let .Some(kind) = c.string("type") else { fail minecraft.density_json.Unsupported { what: "the own dimension type of $id" } }
+    let .Some(generator) = c.inside("generator") else { fail minecraft.density_json.Unsupported { what: "$id without generator" } }
+    let maker = minecraft.density_json.qualified(generator.string("type") ?? "none")
+    if maker != "minecraft:noise" { fail minecraft.density_json.Unsupported { what: "generator $maker" } }
+    let .Some(settings) = generator.string("settings") else { fail minecraft.density_json.Unsupported { what: "the own terrain settings of $id" } }
+    let .Some(source) = generator.inside("biome_source") else { fail minecraft.density_json.Unsupported { what: "$id without biomes" } }
+    let shape = shape_of(root, kind)?
     Dimension {
-        id: id.clone(), settings: move settings, layout: biomes
-        min_y: shape.field("min_y")?.as_i64()?.to_i32(), height: shape.field("height")?.as_i64()?.to_i32()
+        id: id.clone(), settings: minecraft.density_json.qualified(settings), layout: named_layout(source.string("type") ?? "none", source.string("preset"))?
+        min_y: shape.min_y, height: shape.height
     }
 }
 

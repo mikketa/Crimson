@@ -1,0 +1,100 @@
+// `crimson resave DATA FOLDER`: reads a whole saved world, then writes it again, with nothing lost and nothing changed.
+// Every chunk goes through minecraft.stored_chunk and back. Entities, level.dat, world_gen_settings.dat and players are read and written as they are.
+// Points of interest and every other file stay untouched. The versions are checked before anything is written, and the world is only replaced once everything was read and written under temporary names.
+namespace minecraft.resave
+
+struct Counts { chunks: u64, homes: u64, entities: u64, players: u64 }
+
+pub fn regions(folder: str) -> Vec<(i32, i32)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(i32, i32)> = []
+    if !std.sys.Fs.exists(folder)? { return out }
+    for e in std.sys.Fs.list(folder)? {
+        let parts: Vec<str> = []
+        for part in e.name.split(".") { parts.push(part.clone()) }
+        if parts.len() != 4 || parts[0] != "r" || parts[3] != "mca" { continue }
+        let x = (try std.num.parse_i64(parts[1])).ok() ?? continue
+        let z = (try std.num.parse_i64(parts[2])).ok() ?? continue
+        out.push((x.to_i32(), z.to_i32()))
+    }
+    out.sort()
+    out
+}
+
+fn versions(folder: str, dimensions: minecraft.nbt.Compound) needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused } {
+    for d in dimensions.entries {
+        for kind in ["entities", "region"] {
+            let home = minecraft.save.region_folder(folder, d.name, kind)
+            for at in regions(home)? {
+                let r = minecraft.region.Region.open(home, at.0, at.1)?
+                for c in r.chunks() {
+                    if r.read(c.0, c.1)? is .Some(tag) { minecraft.world_folder.check_version(tag, "chunk ${c.0} ${c.1} in ${d.name}/$kind")? }
+                }
+            }
+        }
+    }
+}
+
+fn all(folder: str, root: str, w: minecraft.world_folder.World, mut n: Counts)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.world_folder.Refused }
+{
+    let changes = minecraft.world_folder.Changes.new()
+    let states = minecraft.block.States.new()
+    let .Some(data) = w.settings.inside("data") else { fail minecraft.world_folder.Refused { what: "$folder has no world settings" } }
+    let .Some(dimensions) = data.inside("dimensions") else { fail minecraft.world_folder.Refused { what: "$folder has no dimensions" } }
+    versions(folder, dimensions)?
+    w.sweep()?
+    for d in dimensions.entries {
+        let home = minecraft.save.region_folder(folder, d.name, "entities")
+        for at in regions(home)? {
+            let r = minecraft.region.Region.open(home, at.0, at.1)?
+            for c in r.chunks() {
+                let .Some(tag) = r.read(c.0, c.1)? else { continue }
+                if tag.find("Entities") is .Some(t) && t is .List(items) { n.entities += items.len() }
+                r.put(c.0, c.1, minecraft.nbt.write(.Compound(move tag)), r.time(c.0, c.1))
+                n.homes += 1
+            }
+            changes.add_region(r)?
+        }
+    }
+    for d in dimensions.entries {
+        let kind: Option<str> = if d.value is .Compound(own) { own.string("type") } else { .None }
+        let .Some(name) = kind else { fail minecraft.world_folder.Refused { what: "${d.name} has its own dimension type, which isn't supported" } }
+        let shape = minecraft.dimension.shape_of(root, name)?
+        let home = minecraft.save.region_folder(folder, d.name)
+        for at in regions(home)? {
+            let r = minecraft.region.Region.open(home, at.0, at.1)?
+            for c in r.chunks() {
+                let names: Vec<str> = []
+                let .Some(tag) = r.read(c.0, c.1)? else { continue }
+                let stored = minecraft.stored_chunk.read(shape, states, mut names, move tag)?
+                if stored.x != c.0 || stored.z != c.1 {
+                    fail minecraft.world_folder.Refused { what: "chunk ${stored.x} ${stored.z} is saved in the place of ${c.0} ${c.1}" }
+                }
+                r.put(c.0, c.1, minecraft.nbt.write(.Compound(stored.tag(shape, states, names))), r.time(c.0, c.1))
+                n.chunks += 1
+            }
+            changes.add_region(r)?
+        }
+    }
+    for p in w.players {
+        changes.add_compressed(p.path, p.tag)?
+        n.players += 1
+    }
+    changes.add_compressed(std.path.join(folder, "data/minecraft/world_gen_settings.dat"), w.settings)?
+    changes.add_compressed(std.path.join(folder, "level.dat"), w.level)?
+    changes.commit()?
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.world_folder.Refused }
+{
+    let lock = minecraft.world_folder.hold(args[1])?
+    defer std.sys.Fs.close_quiet(move lock)
+    let w = minecraft.world_folder.World.read(args[1])?
+    let n = Counts { chunks: 0, homes: 0, entities: 0, players: 0 }
+    errdefer w.give_up()
+    all(args[1], args[0], w, mut n)?
+    std.sys.Stdio.write_out(std.bytes.of_str("resaved ${n.chunks} chunks, ${n.homes} chunks of entities with ${n.entities} entities, and ${n.players} players in ${args[1]}\n"))?
+}

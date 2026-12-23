@@ -1,0 +1,106 @@
+// Reads the LZ4 block streams of net.jpountz.lz4.LZ4BlockOutputStream, which a server uses when region-file-compression is "lz4".
+// Every block is checked with its XXH32 sum, as the game does.
+namespace minecraft.lz4
+
+const MAGIC: str = "LZ4Block"
+const HEADER: u64 = 21
+const RAW: u8 = 0x10
+const PACKED: u8 = 0x20
+const SEED: u32 = 0x9747B28C
+const PRIME_1: u32 = 2654435761
+const PRIME_2: u32 = 2246822519
+const PRIME_3: u32 = 3266489917
+const PRIME_4: u32 = 668265263
+const PRIME_5: u32 = 374761393
+
+fn word(b: [u8], at: u64) -> u32 { b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24 }
+
+@overflow(wrap)
+fn round(sum: u32, v: u32) -> u32 { (sum + v * PRIME_2).rotate_left(13) * PRIME_1 }
+
+@overflow(wrap)
+pub fn xxh32(b: [u8], seed: u32) -> u32 {
+    let at: u64 = 0
+    let h = seed + PRIME_5
+    if b.len() >= 16 {
+        let lanes: [u32; 4] = [seed + PRIME_1 + PRIME_2, seed + PRIME_2, seed, seed - PRIME_1]
+        while at + 16 <= b.len() {
+            for i in 0..4u64 { lanes[i] = round(lanes[i], word(b, at + i * 4)) }
+            at += 16
+        }
+        h = lanes[0].rotate_left(1) + lanes[1].rotate_left(7) + lanes[2].rotate_left(12) + lanes[3].rotate_left(18)
+    }
+    h += b.len().to_u32()
+    while at + 4 <= b.len() {
+        h = (h + word(b, at) * PRIME_3).rotate_left(17) * PRIME_4
+        at += 4
+    }
+    while at < b.len() {
+        h = (h + b[at].to_u32() * PRIME_5).rotate_left(11) * PRIME_1
+        at += 1
+    }
+    h = (h ^ (h >> 15)) * PRIME_2
+    h = (h ^ (h >> 13)) * PRIME_3
+    h ^ (h >> 16)
+}
+
+fn length(b: [u8], mut at: u64, short: u64) -> Option<u64> {
+    let n = short
+    if short < 15 { return .Some(n) }
+    loop {
+        if at >= b.len() { return .None }
+        let more = b[at].to_u64()
+        at += 1
+        n += more
+        if more < 255 { return .Some(n) }
+    }
+}
+
+fn unpack(b: [u8], size: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let at: u64 = 0
+    while at < b.len() {
+        let token = b[at].to_u64()
+        at += 1
+        let plain = length(b, mut at, token >> 4)?
+        if at + plain > b.len() || out.len() + plain > size { return .None }
+        for i in at..at + plain { out.push(b[i]) }
+        at += plain
+        if at == b.len() { break }
+        if at + 2 > b.len() { return .None }
+        let back = b[at].to_u64() | b[at + 1].to_u64() << 8
+        at += 2
+        let again = length(b, mut at, token & 15)? + 4
+        if back == 0 || back > out.len() || out.len() + again > size { return .None }
+        for _ in 0..again { out.push(out[out.len() - back]) }
+    }
+    if out.len() == size { .Some(move out) } else { .None }
+}
+
+pub fn read(b: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let magic = std.bytes.of_str(MAGIC)
+    loop {
+        if at + HEADER > b.len() || b[at..at + 8] != magic { return .None }
+        let method = b[at + 8] & 0xF0
+        let packed = word(b, at + 9).to_u64()
+        let size = word(b, at + 13).to_u64()
+        let sum = word(b, at + 17)
+        at += HEADER
+        if size == 0 { return if packed == 0 && sum == 0 { .Some(move out) } else { .None } }
+        if at + packed > b.len() || size > 1 << 25 { return .None }
+        let data = b[at..at + packed]
+        let block: Vec<u8> = []
+        if method == RAW && packed == size {
+            for v in data { block.push(v) }
+        } else if method == PACKED {
+            block = unpack(data, size)?
+        } else {
+            return .None
+        }
+        if xxh32(block, SEED) & 0xFFFFFFF != sum { return .None }
+        for v in block { out.push(v) }
+        at += packed
+    }
+}

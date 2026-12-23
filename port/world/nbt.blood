@@ -48,6 +48,35 @@ pub fn Tag.text(s: str) -> Tag { Tag.String(s.clone()) }
 
 pub fn Tag.bool(v: bool) -> Tag { Tag.Byte(if v { 1 } else { 0 }) }
 
+pub fn Tag.same(a: Tag, b: Tag) -> bool {
+    if a.id() != b.id() { return false }
+    match a {
+        .List(items) => {
+            let .List(others) = b else { return false }
+            if items.len() != others.len() { return false }
+            for i in 0..items.len() { if !items[i].same(others[i]) { return false } }
+            true
+        },
+        .Compound(own) => {
+            let .Compound(other) = b else { return false }
+            own.entries.len() == other.entries.len() && own.within(other)
+        },
+        _ => {
+            let left = write(a)
+            let right = write(b)
+            left.view_of() == right.view_of()
+        },
+    }
+}
+
+pub fn Compound.within(c: Compound, other: Compound) -> bool {
+    for e in c.entries {
+        let .Some(found) = other.find(e.name) else { return false }
+        if !e.value.same(found) { return false }
+    }
+    true
+}
+
 pub fn Compound.new() -> Compound { Compound { entries: [] } }
 
 pub fn Compound.put(mut c: Compound, name: str, move value: Tag) {
@@ -58,6 +87,42 @@ pub fn Compound.put(mut c: Compound, name: str, move value: Tag) {
         }
     }
     c.entries.push(Entry { name: name.clone(), value: move value })
+}
+
+pub fn Compound.find(c: Compound, name: str) -> Option<view Tag> from { c } {
+    for i in 0..c.entries.len() {
+        if c.entries[i].name == name { return .Some(c.entries[i].value) }
+    }
+    .None
+}
+
+pub fn Compound.drop(mut c: Compound, name: str) {
+    for i in 0..c.entries.len() {
+        if c.entries[i].name == name {
+            let _ = c.entries.try_remove(i)
+            return
+        }
+    }
+}
+
+pub fn Compound.whole(c: Compound, name: str) -> Option<i64> {
+    match c.find(name)? {
+        .Byte(v) => .Some(v.to_i64()),
+        .Short(v) => .Some(v.to_i64()),
+        .Int(v) => .Some(v.to_i64()),
+        .Long(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn Compound.string(c: Compound, name: str) -> Option<str> { if c.find(name)? is .String(s) { .Some(s.clone()) } else { .None } }
+
+pub fn Compound.each(c: Compound, name: str, work: |Tag| -> ()) {
+    if c.find(name) is .Some(t) && t is .List(items) { for item in items { work(item) } }
+}
+
+pub fn Compound.inside(c: Compound, name: str) -> Option<view Compound> from { c } {
+    if c.find(name)? is .Compound(found) { .Some(found) } else { .None }
 }
 
 fn push_utf(mut b: std.bytes.Bytes, s: str) {

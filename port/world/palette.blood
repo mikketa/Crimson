@@ -24,6 +24,28 @@ pub fn pack_bits(values: Vec<u32>, bits: u64) -> Vec<u64> {
     out
 }
 
+pub fn unpack_bits(data: Vec<u64>, bits: u64, count: u64) -> Option<Vec<u32>> {
+    let per_long = 64 / bits
+    if data.len() != (count + per_long - 1) / per_long { return .None }
+    let out: Vec<u32> = Vec.with_capacity(count)
+    let mask = (1u64 << bits) - 1
+    for i in 0..count { out.push(((data[i / per_long] >> (i % per_long * bits)) & mask).to_u32()) }
+    .Some(move out)
+}
+
+fn unpack(size: u64, data: Vec<u64>, count: u64, min_bits: u64) -> Option<Vec<u32>> {
+    let needed = ceil_log2(size)
+    if size == 0 { return .None }
+    if needed == 0 { return .Some(Vec.filled(count, 0)) }
+    let out = unpack_bits(data, if needed < min_bits { min_bits } else { needed }, count)?
+    for v in out { if v.to_u64() >= size { return .None } }
+    .Some(move out)
+}
+
+pub fn unpack_blocks(size: u64, data: Vec<u64>) -> Option<Vec<u32>> { unpack(size, data, 4096, 4) }
+
+pub fn unpack_biomes(size: u64, data: Vec<u64>) -> Option<Vec<u32>> { unpack(size, data, 64, 1) }
+
 fn pack(values: Vec<u32>, min_bits: u64) -> Packed {
     let palette: Vec<u32> = []
     let ids: Map<u32, u32> = Map.new()

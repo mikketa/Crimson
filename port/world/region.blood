@@ -1,50 +1,165 @@
-// Port of the files written by net.minecraft.world.level.chunk.storage.RegionFile, compressed with zlib like the game's default.
-// A chunk of 256 sectors or more goes to its own .mcc file.
+// Region files, read and written like net.minecraft.world.level.chunk.storage.RegionFile. A chunk of 256 sectors or more has its own .mcc file.
+// Every compression of the game is read. A chunk that isn't replaced keeps its bytes and its time; a new one is compressed with zlib, the default.
+// Nothing is written in place: `files` gives the whole new file, and the .mcc files that must exist before it. `left` lists those of no use after it.
+// Where the game ignores a damaged chunk, then replaces it, reading fails here.
 namespace minecraft.region
 
 const SECTOR: u64 = 4096
 const CHUNK_HEADER: u64 = 5
+const GZIP: u8 = 1
 const DEFLATE: u8 = 2
+const PLAIN: u8 = 3
+const LZ4: u8 = 4
 const EXTERNAL: u8 = 128
+const MOST: u64 = 1 << 30
 
-pub struct Region { folder: str, x: i32, z: i32, offsets: Vec<u32>, timestamps: Vec<u32>, sectors: std.bytes.Bytes }
+pub struct Record { kind: u8, stream: std.bytes.Bytes, seconds: u32, fresh: bool }
+
+pub struct Region { folder: str, x: i32, z: i32, records: Map<u64, Record>, order: Vec<u64>, left: Vec<str> }
+
+pub struct File { path: str, bytes: std.bytes.Bytes }
 
 pub fn Region.new(folder: str, x: i32, z: i32) -> Region {
-    let offsets: Vec<u32> = []
-    let timestamps: Vec<u32> = []
-    for _ in 0..1024u64 {
-        offsets.push(0)
-        timestamps.push(0)
+    Region { folder: folder.clone(), x: x, z: z, records: Map.new(), order: [], left: [] }
+}
+
+fn slot(chunk_x: i32, chunk_z: i32) -> u64 { ((chunk_x & 31) + (chunk_z & 31) * 32).to_u64() }
+
+fn Region.name(r: Region) -> str { std.path.join(r.folder, "r.${r.x}.${r.z}.mca") }
+
+fn Region.own_file(r: Region, i: u64) -> str {
+    std.path.join(r.folder, "c.${r.x * 32 + (i % 32).to_i32()}.${r.z * 32 + (i / 32).to_i32()}.mcc")
+}
+
+fn Region.refused(r: Region, i: u64, why: str) -> minecraft.world_folder.Refused {
+    minecraft.world_folder.Refused { what: "${r.name()}: chunk ${r.x * 32 + (i % 32).to_i32()} ${r.z * 32 + (i / 32).to_i32()} $why" }
+}
+
+fn number(b: [u8], at: u64) -> u32 { b[at].to_u32() << 24 | b[at + 1].to_u32() << 16 | b[at + 2].to_u32() << 8 | b[at + 3].to_u32() }
+
+pub fn Region.open(folder: str, x: i32, z: i32) -> Region needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused } {
+    let r = Region.new(folder, x, z)
+    if !std.sys.Fs.exists(r.name())? { return r }
+    let b = std.sys.Fs.read(r.name())?
+    if b.is_empty() { return r }
+    if b.len() < SECTOR * 2 { fail minecraft.world_folder.Refused { what: "${r.name()} is cut" } }
+    let used: Map<u64, u64> = Map.new()
+    let places: Vec<(u64, u64)> = []
+    for i in 0..1024u64 {
+        let offset = number(b, i * 4).to_u64()
+        if offset == 0 { continue }
+        let first = offset >> 8
+        let count = offset & 255
+        let start = first * SECTOR
+        if first < 2 || count == 0 || start + CHUNK_HEADER > b.len() { fail r.refused(i, "has an impossible place") }
+        for s in first..first + count {
+            if used.contains(s) { fail r.refused(i, "shares its place with another one") }
+            used.insert(s, i)
+        }
+        let size = number(b, start).to_u64()
+        if size == 0 || size + 4 > count * SECTOR || start + size + 4 > b.len() { fail r.refused(i, "is cut") }
+        let kind = b[start + 4]
+        let stream = std.bytes.Bytes.new()
+        if kind & EXTERNAL == 0 { stream.push_bytes(b[start + CHUNK_HEADER..start + size + 4]) } else if !std.sys.Fs.exists(r.own_file(i))? {
+            fail r.refused(i, "has lost its own file")
+        }
+        r.records.insert(i, Record { kind: kind, stream: move stream, seconds: number(b, SECTOR + i * 4), fresh: false })
+        places.push((first, i))
     }
-    Region {
-        folder: folder.clone(), x: x, z: z, offsets: move offsets, timestamps: move timestamps, sectors: std.bytes.Bytes.new()
+    places.sort_by { p, q => p.0.cmp(q.0) }
+    for p in places { r.order.push(p.1) }
+    r
+}
+
+pub fn Region.contains(r: Region, chunk_x: i32, chunk_z: i32) -> bool { r.records.contains(slot(chunk_x, chunk_z)) }
+
+pub fn Region.time(r: Region, chunk_x: i32, chunk_z: i32) -> u32 {
+    if r.records.get_view(slot(chunk_x, chunk_z)) is .Some(record) { record.seconds } else { 0 }
+}
+
+pub fn Region.chunks(r: Region) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for i in 0..1024u64 { if r.records.contains(i) { out.push((r.x * 32 + (i % 32).to_i32(), r.z * 32 + (i / 32).to_i32())) } }
+    out
+}
+
+fn unzipped(stream: [u8]) -> Vec<u8> fails { std.compress.gzip.Error } {
+    let d = std.compress.gzip.Decoder.new()
+    let out: Vec<u8> = []
+    let used: u64 = 0
+    while used < stream.len() {
+        let step = d.push_bounded(stream[used..stream.len()], MOST, mut out)?
+        if step.0 == 0 && step.1 == 0 { break }
+        used += step.0
+    }
+    let _ = d.finish(mut out)?
+    out
+}
+
+fn plain(kind: u8, stream: [u8]) -> Option<Vec<u8>> {
+    match kind & 127 {
+        GZIP => (try unzipped(stream)).ok(),
+        DEFLATE => (try std.compress.deflate.inflate_zlib(stream, std.compress.deflate.Options { max_out: MOST })).ok(),
+        PLAIN => {
+            let out: Vec<u8> = []
+            for v in stream { out.push(v) }
+            .Some(move out)
+        },
+        LZ4 => minecraft.lz4.read(stream),
+        _ => .None,
     }
 }
 
-pub fn Region.put(mut r: Region, chunk_x: i32, chunk_z: i32, nbt: [u8], seconds: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let stream = std.compress.deflate.deflate_zlib(nbt)
-    let first = 2 + r.sectors.len() / SECTOR
-    let count = (stream.len() + CHUNK_HEADER + SECTOR - 1) / SECTOR
-    if count >= 256 {
-        std.sys.Fs.write_atomic(std.path.join(r.folder, "c.$chunk_x.$chunk_z.mcc"), stream)?
-        r.sectors.push_u32_be(1)
-        r.sectors.push_byte(DEFLATE | EXTERNAL)
-        count = 1
-    } else {
-        r.sectors.push_u32_be(stream.len().to_u32() + 1)
-        r.sectors.push_byte(DEFLATE)
-        r.sectors.push_bytes(stream)
+pub fn Region.read(r: Region, chunk_x: i32, chunk_z: i32) -> Option<minecraft.nbt.Compound>
+    needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused }
+{
+    let i = slot(chunk_x, chunk_z)
+    let .Some(record) = r.records.get_view(i) else { return .None }
+    let bytes = if record.kind & EXTERNAL != 0 && !record.fresh { plain(record.kind, std.sys.Fs.read(r.own_file(i))?) } else {
+        plain(record.kind, record.stream)
     }
-    while r.sectors.len() % SECTOR != 0 { r.sectors.push_byte(0) }
-    let i = ((chunk_x & 31) + (chunk_z & 31) * 32).to_u64()
-    r.offsets[i] = ((first << 8) | count).to_u32()
-    r.timestamps[i] = seconds
+    let .Some(found) = bytes else { fail r.refused(i, "can't be decompressed") }
+    let .Some(tag) = minecraft.nbt.read(found) else { fail r.refused(i, "isn't made of readable tags") }
+    if tag is .Compound(c) { return .Some(c.clone()) }
+    .None
+}
+
+pub fn Region.put(mut r: Region, chunk_x: i32, chunk_z: i32, nbt: [u8], seconds: u32) {
+    let i = slot(chunk_x, chunk_z)
+    let stream = std.bytes.Bytes.new()
+    stream.push_bytes(std.compress.deflate.deflate_zlib(nbt))
+    let large = (stream.len() + CHUNK_HEADER + SECTOR - 1) / SECTOR >= 256
+    if !r.records.contains(i) { r.order.push(i) }
+    if !large && r.records.get_view(i) is .Some(old) && old.kind & EXTERNAL != 0 { r.left.push(r.own_file(i)) }
+    r.records.insert(i, Record { kind: if large { DEFLATE | EXTERNAL } else { DEFLATE }, stream: move stream, seconds: seconds, fresh: true })
+}
+
+pub fn Region.files(r: Region) -> Vec<File> {
+    let out: Vec<File> = []
+    let offsets: Vec<u32> = Vec.filled(1024, 0)
+    let times: Vec<u32> = Vec.filled(1024, 0)
+    let sectors = std.bytes.Bytes.new()
+    for i in r.order {
+        let .Some(record) = r.records.get_view(i) else { continue }
+        let first = 2 + sectors.len() / SECTOR
+        let apart = record.kind & EXTERNAL != 0
+        if apart && record.fresh { out.push(File { path: r.own_file(i), bytes: record.stream.clone() }) }
+        sectors.push_u32_be(if apart { 1 } else { record.stream.len().to_u32() + 1 })
+        sectors.push_byte(record.kind)
+        if !apart { sectors.push_bytes(record.stream) }
+        while sectors.len() % SECTOR != 0 { sectors.push_byte(0) }
+        offsets[i] = (first << 8 | 2 + sectors.len() / SECTOR - first).to_u32()
+        times[i] = record.seconds
+    }
+    let b = std.bytes.Bytes.with_capacity(2 * SECTOR + sectors.len())
+    for v in offsets { b.push_u32_be(v) }
+    for v in times { b.push_u32_be(v) }
+    b.push_bytes(sectors)
+    out.push(File { path: r.name(), bytes: move b })
+    out
 }
 
 pub fn Region.save(r: Region) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let b = std.bytes.Bytes.with_capacity(2 * SECTOR + r.sectors.len())
-    for v in r.offsets { b.push_u32_be(v) }
-    for v in r.timestamps { b.push_u32_be(v) }
-    b.push_bytes(r.sectors)
-    std.sys.Fs.write_atomic(std.path.join(r.folder, "r.${r.x}.${r.z}.mca"), b)?
+    for f in r.files() { std.sys.Fs.write_atomic(f.path, f.bytes)? }
+    for path in r.left { std.sys.Fs.remove(path)? }
 }
