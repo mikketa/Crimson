@@ -20,6 +20,7 @@ fn sources_of(s: minecraft.block.States) -> Vec<Source> {
             _ => match block.name {
                 "minecraft:redstone_block" => .Always,
                 "minecraft:detector_rail" => .Below,
+                "minecraft:trapped_chest" => .Chest,
                 _ => .Nothing,
             },
         }
@@ -33,7 +34,7 @@ fn World.source(w: World, state: minecraft.block.State) -> Source { w.sources[w.
 fn World.own_signal(w: World, state: minecraft.block.State) -> i32 {
     let s: view minecraft.block.States = w.level.terrain.generator.states
     match w.source(state) {
-        .Nothing | .Gap => 0,
+        .Nothing | .Chest | .Gap => 0,
         .Always => 15,
         .Torch | .WallTorch => if w.on(state, "lit") { 15 } else { 0 },
         .Wire | .Level | .Sculk => w.number(state, "power"),
@@ -44,6 +45,7 @@ fn World.own_signal(w: World, state: minecraft.block.State) -> i32 {
 fn World.weak_signal(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, side: minecraft.block.Side) -> i32 {
     match w.source(state) {
         .Nothing => 0,
+        .Chest => std.num.clamp(w.openers(p), 0, 15),
         .Torch => if side == .Up { 0 } else { w.own_signal(state) },
         .WallTorch => if side == w.facing(state) { 0 } else { w.own_signal(state) },
         .Diode => if side == w.facing(state) { w.own_signal(state) } else { 0 },
@@ -72,7 +74,7 @@ fn World.direct_signal(mut w: World, p: minecraft.pos.Pos, side: minecraft.block
     let given = match w.source(state) {
         .Nothing | .Always | .Level | .Gap => false,
         .Held => side == held_on(w, state),
-        .Below | .BelowRail | .Sculk => side == .Up,
+        .Below | .BelowRail | .Sculk | .Chest => side == .Up,
         .Torch | .WallTorch => side == .Down,
         .Behind => side == w.facing(state),
         .Wire | .Diode => true,
@@ -159,7 +161,13 @@ fn World.wire_power(w: World, p: minecraft.pos.Pos) -> i32 {
     if w.act(state) is .Wire { w.number(state, "power") } else { 0 }
 }
 
-fn World.conducts(w: World, p: minecraft.pos.Pos) -> bool { w.conductors[w.get(p).id.to_u64()] }
+fn World.conducts(w: World, p: minecraft.pos.Pos) -> bool {
+    let state = w.get(p)
+    if !w.conductors[state.id.to_u64()] { return false }
+    if w.sort(state) != .Box { return true }
+    let i = w.crates.places.lookup((p.x, p.y, p.z)) ?? return true
+    w.crates.all[i].lid == .Closed
+}
 
 fn World.power_wire(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     w.wiring = false

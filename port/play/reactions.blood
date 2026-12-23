@@ -60,7 +60,7 @@ pub enum Act {
 }
 
 @derive(Copy)
-pub enum Source { Nothing, Always, Held, Below, BelowRail, Torch, WallTorch, Wire, Diode, Behind, Level, Sculk, Gap }
+pub enum Source { Nothing, Always, Held, Below, BelowRail, Torch, WallTorch, Wire, Diode, Behind, Level, Sculk, Chest, Gap }
 
 @derive(Copy)
 struct Sets { fire: u64, washed: u64, rises: u64, sinks: u64, melts: u64, copper: u64 }
@@ -201,6 +201,7 @@ fn World.near_golem(w: World, p: minecraft.pos.Pos) -> bool {
 
 fn World.removed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, moved: bool) {
     let block = w.block_of(state)
+    if w.sort(state) != .Other && w.sort(state) != .Ender { w.tell_comparators(p, block) }
     match w.act(state) {
         .Lever | .Button { .. } => if !moved && w.on(state, "powered") { w.update_held(state, p) },
         .Plate => if !moved && w.own_signal(state) > 0 {
@@ -294,6 +295,10 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
 }
 
 fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    match w.sort(state) {
+        .Chest | .Trapped | .Barrel | .Ender => return w.recheck_openers(p),
+        _ => (),
+    }
     match w.act(state) {
         .Falls { .. } | .Dust => if w.is_free(w.get(p.below())) && p.y >= w.level.terrain.generator.world_min_y {
             w.fall(state, p, if w.short_name(state).ends_with("anvil") { 2.0 } else { 0.0 })

@@ -1,0 +1,221 @@
+// Who has a container open: port of ContainerOpenersCounter, of what opening and closing do to each container, and of when one refuses to open.
+// `Wanted` is the menu that a right click asked for: minecraft.play opens it. The world knows the one player who looks inside as `viewer`.
+// A shulker box opens over ten ticks and tells its neighbors. The lids of chests move only on the screen: `openers` says if they should be up.
+// Not ported: cats that sit on a chest, and what a lock wants: a locked container never opens.
+namespace minecraft.living
+
+const RECHECK: i32 = 5
+const EXTRA: f64 = 4.0
+
+@derive(Copy)
+pub enum Wanted { Table(minecraft.pos.Pos), Store(minecraft.pos.Pos), Ender(minecraft.pos.Pos) }
+
+pub struct Viewer { ids: Vec<u64>, box: minecraft.phys.Aabb, reach: f64 }
+
+fn World.ask_menu(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Outcome {
+    match w.sort(state) {
+        .Other => { w.wanted = .Some(.Table(p)) },
+        .Ender => if !w.is_covered(p) { w.wanted = .Some(.Ender(p)) },
+        .Box => if w.lid_is_free(state, p) { w.wanted = .Some(.Store(p)) },
+        .Hopper | .Plain => return w.gap(state),
+        _ => { w.wanted = .Some(.Store(p)) },
+    }
+    .Done
+}
+
+fn World.lid_is_free(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let i = w.crate(p) ?? return false
+    if w.crates.all[i].lid != .Closed { return true }
+    let d = minecraft.survival.step(w.facing(state))
+    let x = d.x.to_f64()
+    let y = d.y.to_f64()
+    let z = d.z.to_f64()
+    let most = minecraft.phys.Aabb {
+        x0: -0.5 + (x * 0.5).min(0.0), y0: (y * 0.5).min(0.0), z0: -0.5 + (z * 0.5).min(0.0)
+        x1: 0.5 + (x * 0.5).max(0.0), y1: 1.0 + (y * 0.5).max(0.0), z1: 0.5 + (z * 0.5).max(0.0)
+    }
+    let lid = minecraft.phys.Aabb {
+        x0: most.x0 + x.max(0.0), y0: most.y0 + y.max(0.0), z0: most.z0 + z.max(0.0)
+        x1: most.x1 + x.min(0.0), y1: most.y1 + y.min(0.0), z1: most.z1 + z.min(0.0)
+    }
+    let small = lid.offset(p.x.to_f64() + 0.5, p.y.to_f64(), p.z.to_f64() + 0.5).inflate(-1.0e-6, -1.0e-6, -1.0e-6)
+    for c in w.crates.all { if !c.gone && c.sort == .Box && c.raised > 0.0 && small.intersects(lid_box(c.at, w.facing(w.get(c.at)), c.raised)) { return false } }
+    minecraft.collision.is_free(w, w.shapes, minecraft.shapes.Viewer.nobody(), small)
+}
+
+fn lid_box(p: minecraft.pos.Pos, side: minecraft.block.Side, raised: f32) -> minecraft.phys.Aabb {
+    let d = minecraft.survival.step(side)
+    let far = 0.5 * raised.to_f64()
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    minecraft.phys.Aabb {
+        x0: x + (d.x.to_f64() * far).min(0.0), y0: y + (d.y.to_f64() * far).min(0.0), z0: z + (d.z.to_f64() * far).min(0.0)
+        x1: x + 1.0 + (d.x.to_f64() * far).max(0.0), y1: y + 1.0 + (d.y.to_f64() * far).max(0.0), z1: z + 1.0 + (d.z.to_f64() * far).max(0.0)
+    }
+}
+
+pub fn World.offered(mut w: World, p: minecraft.pos.Pos) -> Vec<u64> {
+    let parts = w.parts(w.get(p), p, false)
+    for i in parts {
+        if w.crates.all[i].rest.find("lock").is_some() {
+            w.note("minecraft:lock")
+            return []
+        }
+    }
+    for i in parts { w.unpack(i) }
+    parts
+}
+
+pub fn World.crate_of(w: World, id: u64) -> Option<u64> { w.crates.all.find_index { c => c.id == id && !c.gone } }
+
+pub fn World.last_seen(w: World, id: u64) -> Option<u64> { w.crates.all.find_index { c => c.id == id } }
+
+pub fn World.openers(w: World, p: minecraft.pos.Pos) -> i32 {
+    let i = w.crates.places.lookup((p.x, p.y, p.z)) ?? return 0
+    w.crates.all[i].openers
+}
+
+pub fn World.open_lid(mut w: World, i: u64, reach: f64) {
+    let at = w.crates.all[i].at
+    let before = w.crates.all[i].openers
+    match w.crates.all[i].sort {
+        .Box => {
+            w.crates.all[i].openers = std.num.max(before, 0) + 1
+            w.send_lid(at, w.crates.all[i].openers)
+            if w.crates.all[i].openers == 1 { let _ = w.level.random.next_float() }
+        },
+        .Chest | .Trapped | .Barrel | .Ender => {
+            w.crates.all[i].openers = before + 1
+            if before == 0 {
+                w.swing_lid(i, true)
+                w.ask(at, w.get(at), RECHECK)
+            }
+            w.count_openers(i, before)
+            w.crates.all[i].reach = w.crates.all[i].reach.max(reach)
+        },
+        _ => (),
+    }
+}
+
+pub fn World.close_lid(mut w: World, i: u64) {
+    let before = w.crates.all[i].openers
+    match w.crates.all[i].sort {
+        .Box => {
+            w.crates.all[i].openers = before - 1
+            w.send_lid(w.crates.all[i].at, before - 1)
+            if before <= 1 { let _ = w.level.random.next_float() }
+        },
+        .Chest | .Trapped | .Barrel | .Ender => {
+            w.crates.all[i].openers = before - 1
+            if before == 1 {
+                w.swing_lid(i, false)
+                w.crates.all[i].reach = 0.0
+            }
+            w.count_openers(i, before)
+        },
+        _ => (),
+    }
+}
+
+fn World.send_lid(mut w: World, p: minecraft.pos.Pos, count: i32) {
+    if !(w.crates.lids.any { each => each.0 == p && each.1 == count }) { w.crates.lids.push((p, count)) }
+}
+
+fn World.swing_lid(mut w: World, i: u64, open: bool) {
+    let at = w.crates.all[i].at
+    let state = w.get(at)
+    match w.crates.all[i].sort {
+        .Chest | .Trapped => if !w.is(state, "type", "left") { let _ = w.level.random.next_float() },
+        .Barrel => {
+            let _ = w.level.random.next_float()
+            let _ = w.set(at, w.switched(state, "open", open))
+        },
+        .Ender => { let _ = w.level.random.next_float() },
+        _ => (),
+    }
+}
+
+fn World.count_openers(mut w: World, i: u64, before: i32) {
+    if w.crates.all[i].sort != .Trapped || w.crates.all[i].openers == before { return }
+    let at = w.crates.all[i].at
+    let block = w.block_of(w.get(at))
+    w.update_around(at, block)
+    w.update_around(at.below(), block)
+}
+
+fn World.recheck_openers(mut w: World, p: minecraft.pos.Pos) {
+    let i = w.crate(p) ?? return
+    let far = w.crates.all[i].reach + EXTRA
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let around = minecraft.phys.Aabb { x0: x, y0: y, z0: z, x1: x + 1.0, y1: y + 1.0, z1: z + 1.0 }.inflate(far, far, far)
+    let before = w.crates.all[i].openers
+    let now: i32 = 0
+    w.crates.all[i].reach = 0.0
+    if w.viewer is .Some(v) && v.ids.contains(w.crates.all[i].id) && v.box.intersects(around) {
+        now = 1
+        w.crates.all[i].reach = v.reach
+    }
+    if before != now {
+        if now != 0 && before == 0 { w.swing_lid(i, true) } else if now == 0 { w.swing_lid(i, false) }
+        w.crates.all[i].openers = now
+    }
+    w.count_openers(i, before)
+    if now > 0 { w.ask(p, w.get(p), RECHECK) }
+}
+
+fn World.run_lids(mut w: World) {
+    let later: Vec<(minecraft.pos.Pos, i32)> = []
+    for (p, count) in std.mem.replace(mut w.crates.lids, []) {
+        if !w.ticking.contains((p.x >> 4, p.z >> 4)) {
+            later.push((p, count))
+            continue
+        }
+        let i = w.crates.places.lookup((p.x, p.y, p.z)) ?? continue
+        if w.crates.all[i].sort != .Box { continue }
+        w.crates.all[i].openers = count
+        if count == 0 { w.crates.all[i].lid = .Closing }
+        if count == 1 { w.crates.all[i].lid = .Opening }
+    }
+    w.crates.lids = move later
+}
+
+fn World.tick_lid(mut w: World, i: u64) {
+    let was = w.crates.all[i].raised
+    w.crates.all[i].was_raised = was
+    match w.crates.all[i].lid {
+        .Closed => { w.crates.all[i].raised = 0.0 },
+        .Opened => { w.crates.all[i].raised = 1.0 },
+        .Opening => {
+            w.crates.all[i].raised = was + 0.1
+            if was == 0.0 { w.tell_lid(i) }
+            if w.crates.all[i].raised >= 1.0 {
+                w.crates.all[i].lid = .Opened
+                w.crates.all[i].raised = 1.0
+                w.tell_lid(i)
+            }
+        },
+        .Closing => {
+            w.crates.all[i].raised = was - 0.1
+            if was == 1.0 { w.tell_lid(i) }
+            if w.crates.all[i].raised <= 0.0 {
+                w.crates.all[i].lid = .Closed
+                w.crates.all[i].raised = 0.0
+                w.tell_lid(i)
+            }
+        },
+    }
+}
+
+fn World.tell_lid(mut w: World, i: u64) {
+    let at = w.crates.all[i].at
+    let state = w.get(at)
+    for side in SHAPE_ORDER {
+        w.add_update(.Shape {
+            side: minecraft.survival.opposite(side), state: state, at: at.plus(minecraft.survival.step(side)), flags: 3, limit: LIMIT
+        })
+    }
+    w.update_around(at, w.block_of(state))
+}

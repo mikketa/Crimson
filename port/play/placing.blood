@@ -708,7 +708,8 @@ fn World.choose(mut w: World, block: minecraft.block.State, name: str, s: Spot) 
     if w.is_clear(state, s) { .Some(state) } else { .None }
 }
 
-pub fn World.place(mut w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze) -> bool {
+pub fn World.place(mut w: World, stack: minecraft.item_stack.ItemStack, hit: minecraft.phys.Hit, gaze: Gaze) -> bool {
+    let item = stack.kind()
     let .Some(block) = w.items.block(item) else { return false }
     let .Some(first) = w.spot_at(item, hit, gaze) else { return false }
     let s = first
@@ -723,9 +724,22 @@ pub fn World.place(mut w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze)
     }
     if !w.set(s.at, state, 11) { return false }
     let placed = w.get(s.at)
-    if w.same(placed, state) { w.finish(placed, s.at) }
+    if w.same(placed, state) {
+        placed = w.stated(placed, s.at, stack)
+        w.furnish_from(s.at, stack)
+        w.finish(placed, s.at)
+    }
     w.events.push(.Placed { at: s.at, state: placed })
     true
+}
+
+fn World.stated(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack) -> minecraft.block.State {
+    let now = state
+    if stack.get(w.rules.kinds, "block_state") is .Some(t) && t is .Compound(wanted) {
+        for e in wanted.entries { if e.value is .String(value) { now = w.level.terrain.generator.states.try_with(now, e.name, value) ?? now } }
+    }
+    if now != state { let _ = w.set(p, now, 2) }
+    now
 }
 
 fn World.finish(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {

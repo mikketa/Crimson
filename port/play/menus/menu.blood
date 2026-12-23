@@ -557,11 +557,17 @@ pub fn Menu.click(
     mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, mut random: minecraft.random.RandomSource
     slot: i32, button: i32, input: Input
 ) {
-    if slot != OUTSIDE && slot >= m.places.len().to_i32() { return }
-    m.noisy = false
-    m.act(mut w, mut c, r, slot, button, input)
+    m.press(mut w, mut c, r, slot, button, input)
     w.experience += c.pay(r, mut random)
     if m.noisy { let _ = random.next_float() }
+}
+
+pub fn Menu.press(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, slot: i32, button: i32, input: Input
+) {
+    m.noisy = false
+    if slot != OUTSIDE && slot >= m.places.len().to_i32() { return }
+    m.act(mut w, mut c, r, slot, button, input)
 }
 
 pub fn Menu.choose(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, slot: u64, entry: i32) {

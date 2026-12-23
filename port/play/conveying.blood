@@ -1,0 +1,145 @@
+// Containers at work: port of the ticks of furnaces and hoppers, and of how a hopper finds what it takes from and gives to.
+// Not ported: composters, brewing stands, crafters, jukeboxes, shelves and pots beside a hopper, whose names go to `gaps`, and minecarts.
+namespace minecraft.living
+
+pub fn World.tick_crates(mut w: World) {
+    w.forget_crates()
+    let last: (i32, i32) = (std.i32.MAX, 0)
+    let near = false
+    for i in 0..w.crates.all.len() {
+        let sort = w.crates.all[i].sort
+        if w.crates.all[i].gone || (sort != .Oven && sort != .Hopper && sort != .Box) { continue }
+        let at = w.crates.all[i].at
+        if last.0 != at.x >> 4 || last.1 != at.z >> 4 {
+            last = (at.x >> 4, at.z >> 4)
+            near = w.ticking.contains(last)
+        }
+        if !near { continue }
+        match sort {
+            .Oven => w.tick_oven(i, at),
+            .Hopper => w.tick_hopper(i, at),
+            _ => w.tick_lid(i),
+        }
+    }
+}
+
+fn Crate.is_lit(c: Crate) -> bool { if c.holder.store.oven is .Some(oven) { oven.lit > 0 } else { false } }
+
+fn World.tick_oven(mut w: World, i: u64, at: minecraft.pos.Pos) {
+    let was_lit = w.crates.all[i].is_lit()
+    let dropped: Vec<minecraft.item_stack.ItemStack> = []
+    let changed = w.crates.all[i].holder.store.tick(w.rules, mut dropped)
+    for s in dropped { w.strew(at, s) }
+    let lit = w.crates.all[i].is_lit()
+    if lit != was_lit { let _ = w.set(at, w.switched(w.get(at), "lit", lit)) }
+    if changed { w.stir(i) }
+}
+
+fn World.tick_hopper(mut w: World, i: u64, at: minecraft.pos.Pos) {
+    let state = w.get(at)
+    if w.crates.all[i].holder.is_ready(w.time, w.on(state, "enabled")) { w.run_hopper(i, at, state) { w => w.suck(i, at) } }
+}
+
+fn World.run_hopper(mut w: World, i: u64, at: minecraft.pos.Pos, state: minecraft.block.State, take: |mut World| -> bool) {
+    w.unpack(i)
+    let changed = !w.crates.all[i].holder.store.is_empty() && w.eject(i, at, w.facing(state))
+    if !w.crates.all[i].holder.is_full(w.rules.kinds) && take(mut w) { changed = true }
+    if !changed { return }
+    w.crates.all[i].holder.moved()
+    w.stir(i)
+}
+
+fn World.holds_otherwise(w: World, state: minecraft.block.State) -> bool {
+    let name = w.short_name(state)
+    name == "composter" || name == "jukebox" || (w.sort(state) == .Other && w.boxes[w.block_of(state)] > 0 && !name.ends_with("campfire"))
+}
+
+fn World.eject(mut w: World, i: u64, at: minecraft.pos.Pos, facing: minecraft.block.Side) -> bool {
+    let p = at.plus(minecraft.survival.step(facing))
+    let state = w.get(p)
+    let parts = w.parts(state, p, true)
+    if parts.is_empty() {
+        if w.holds_otherwise(state) { w.missing(state) }
+        return false
+    }
+    w.unpack(parts[0])
+    if parts.len() > 1 && !w.settles(i, parts[0]) { w.unpack(parts[1]) }
+    let own = w.assemble([i])
+    let into = w.assemble(parts)
+    let done = own.push(mut into, w.rules, if facing == .Down { minecraft.hopper.Face.Up } else { minecraft.hopper.Face.Side })
+    w.scatter_back([i], move own)
+    w.scatter_back(parts, move into)
+    if done { for part in parts { w.stir(part) } }
+    done
+}
+
+fn World.settles(w: World, i: u64, first: u64) -> bool {
+    if w.crates.all[first].holder.store.is_empty() { return false }
+    let into = w.crates.all[first].holder.clone()
+    for slot in 0..w.crates.all[i].holder.store.slots.len() {
+        let stack = w.crates.all[i].holder.store.slots[slot].clone()
+        if stack.is_empty() { continue }
+        let own = minecraft.hopper.Holder.new_hopper()
+        own.store.slots[0] = move stack
+        return own.push(mut into, w.rules, .Up)
+    }
+    false
+}
+
+fn World.draw(mut w: World, i: u64, parts: Vec<u64>) -> bool {
+    let own = w.assemble([i])
+    let from = w.assemble(parts)
+    let done = own.pull(mut from, w.rules)
+    w.scatter_back([i], move own)
+    w.scatter_back(parts, move from)
+    if done { for part in parts { w.stir(part) } }
+    done
+}
+
+fn World.suck(mut w: World, i: u64, at: minecraft.pos.Pos) -> bool {
+    let above = at.above()
+    let state = w.get(above)
+    let parts = w.parts(state, above, true)
+    if !parts.is_empty() {
+        w.unpack(parts[0])
+        if w.draw(i, parts) { return true }
+        if parts.len() == 1 || w.crates.all[parts[1]].loot is .None { return false }
+        w.unpack(parts[1])
+        return w.draw(i, parts)
+    }
+    if w.holds_otherwise(state) {
+        w.missing(state)
+        return false
+    }
+    if w.shapes.is_full(state) && w.family(state) != "beehive" { return false }
+    let x = at.x.to_f64()
+    let y = at.y.to_f64()
+    let z = at.z.to_f64()
+    for j in w.bodies_in(minecraft.phys.Aabb { x0: x, y0: y + 0.6875, z0: z, x1: x + 1.0, y1: y + 2.0, z1: z + 1.0 }) {
+        let .Item(item) = w.bodies.all[j].kind.clone() else { continue }
+        let own = item.clone()
+        let whole = w.crates.all[i].holder.take_in(w.rules, mut own.stack)
+        w.bodies.all[j].kind = .Item(move own)
+        if whole {
+            w.vanish(j)
+            return true
+        }
+    }
+    false
+}
+
+fn World.catch_item(mut w: World, mut e: Entity, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let .Item(item) = e.kind.clone() else { return }
+    let mouth = minecraft.phys.Aabb { x0: 0.0, y0: 0.6875, z0: 0.0, x1: 1.0, y1: 2.0, z1: 1.0 }
+    if item.stack.is_empty() || !e.box().offset(-p.x.to_f64(), -p.y.to_f64(), -p.z.to_f64()).intersects(mouth) { return }
+    let i = w.crate(p) ?? return
+    if w.crates.all[i].holder.wait > 0 || !w.on(state, "enabled") { return }
+    let own = item.clone()
+    let whole = false
+    w.run_hopper(i, p, state) { w =>
+        whole = w.crates.all[i].holder.take_in(w.rules, mut own.stack)
+        whole
+    }
+    e.kind = .Item(move own)
+    if whole { e.gone = true }
+}

@@ -42,11 +42,11 @@ fn boxes_of(s: minecraft.block.States) -> Vec<i32> {
     sizes
 }
 
-fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.block.State) {
+fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.sort(old) != .Other { return w.spill(p) }
     let size = w.boxes[w.block_of(old)]
     let name = w.level.terrain.generator.states.name(old)
-    if name.ends_with("copper_chest") && w.level.terrain.generator.states.name(state).ends_with("copper_chest") { return }
-    if size > 0 || w.on(old, "has_book") || w.on(old, "has_record") || name.ends_with("shulker_box") { w.note("contents of $name") }
+    if size > 0 || w.on(old, "has_book") || w.on(old, "has_record") { w.note("contents of $name") }
     for _ in 0..size * 3 { let _ = w.level.random.next_double() }
 }
 
@@ -66,8 +66,17 @@ pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.P
         if w.mover(p) is .Some(i) { w.drop(w.pistons.movers[i].moved, p, tool, breaker) }
         return
     }
+    let left = w.left_in(state, p)
+    w.drop_with(state, p, tool, breaker, move left)
+}
+
+fn World.drop_with(
+    mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.item_stack.ItemStack, breaker: bool, move left: minecraft.loot.Left,
+) {
     let block = w.block_of(state)
-    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.kind(), breaker: breaker }
+    let broken = minecraft.loot.Broken {
+        state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.kind(), breaker: breaker, left: move left
+    }
     for stack in w.loot.roll(w.items, w.rules.kinds, block, broken) { w.pop(p, stack) }
     let name = w.level.terrain.generator.states.name(state)
     if name.starts_with("minecraft:infested_") { w.missing(state) }
@@ -85,8 +94,13 @@ fn World.reward(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
 
 fn World.give_experience(mut w: World, p: minecraft.pos.Pos, amount: i32) {
     if amount <= 0 { return }
-    w.events.push(.Experience { at: p, amount: amount })
-    let at = minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 }
+    w.shower(middle(p), amount)
+}
+
+fn World.shower(mut w: World, at: minecraft.phys.Vec3, amount: i32) {
+    if amount <= 0 { return }
+    let p = at.block()
+    w.events.push(.Experience { at: minecraft.pos.at(p.x, p.y, p.z), amount: amount })
     let left = amount
     while left > 0 {
         for orb in ORBS {

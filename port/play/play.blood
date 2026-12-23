@@ -8,7 +8,7 @@
 // The world lives alone once it has the chunks of the player's surroundings in `world.ticking`: plants, fire, ice and snow. With
 // `world.bodies.awake`, items, falling blocks, orbs and primed TNT are entities; without it they are only events, and what falls is gone.
 // Whatever isn't ported writes the name of its block or item in `world.gaps` when it matters, and leaves the world as it was.
-// Not ported at all: creatures, the weather cycle, and menus, which are in minecraft.menu.
+// A right click on a container opens its menu: see opening.blood. Not ported at all: creatures and the weather cycle.
 namespace minecraft.play
 
 const USE_PAUSE: i32 = 4
@@ -33,12 +33,19 @@ pub struct Play {
     points: Points = Points {}
     orb_pause: i32 = 0
     random: minecraft.random.RandomSource
+    own: minecraft.menu.Menu
+    open: Option<Open> = .None
+    ender: minecraft.store.Store
+    ender_at: Option<u64> = .None
 }
 
 pub fn Play.new(move world: minecraft.living.World, creative: bool) -> Play {
     let inventory = minecraft.store.Owner.new()
     inventory.creative = creative
-    Play { world: move world, inventory: move inventory, mining: minecraft.mining.Mining.new(), operator: false, random: minecraft.random.RandomSource.legacy(0) }
+    Play {
+        world: move world, inventory: move inventory, mining: minecraft.mining.Mining.new(), operator: false, random: minecraft.random.RandomSource.legacy(0)
+        own: minecraft.menu.Menu.own(), ender: minecraft.store.Store.new(27)
+    }
 }
 
 fn Play.reach(g: Play) -> f64 { if g.inventory.creative { 5.0 } else { 4.5 } }
@@ -133,6 +140,7 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
     if !(gaze.sneaking && carries) {
         let click = minecraft.living.Click { hit: hit, held: stack.kind(), gaze: gaze, creative: g.inventory.creative, main: main }
         let used = g.world.use_block(p, click, mut g.inventory)
+        if g.world.wanted is .Some(wanted) { g.open_menu(player, wanted) }
         if used.consumes() { return used }
     }
     if stack.is_empty() { return .Passed }
@@ -143,7 +151,7 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
         if used == .Done { g.world.spend(mut g.inventory, slot) }
         return used
     }
-    if !g.world.place(stack.kind(), hit, gaze) { return .Failed }
+    if !g.world.place(stack, hit, gaze) { return .Failed }
     g.spend(slot)
     .Done
 }
@@ -174,7 +182,7 @@ pub fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) 
     if stack.is_empty() || (name != "lily_pad" && name != "frogspawn") { return false }
     let hit = g.sight(player, .Sources)
     let above = minecraft.phys.Hit { pos: hit.pos.offset(0, 1, 0), ..hit }
-    if !g.world.place(stack.kind(), above, g.gaze(player)) { return false }
+    if !g.world.place(stack, above, g.gaze(player)) { return false }
     g.spend(slot)
     true
 }
@@ -214,6 +222,7 @@ pub fn Points.gain(mut p: Points, amount: i32) {
 }
 
 fn Play.show_player(mut g: Play, player: minecraft.player.Player) {
+    if g.world.viewer is .Some(v) { g.world.viewer = .Some(minecraft.living.Viewer { ids: v.ids.clone(), box: player.box(), reach: g.reach() }) }
     g.world.bodies.near = .Some(minecraft.living.Someone {
         at: player.at, box: player.box(), eyes: player.pose.eyes(), yaw: player.yaw, pitch: player.pitch
         hands: [item_in(g.inventory.held()), item_in(g.inventory.get(minecraft.inventory.OFFHAND))], sneaks: player.keys.sneak
@@ -277,7 +286,10 @@ pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, 
     g.aim = .None
     if g.use_pause > 0 { g.use_pause -= 1 }
     if g.miss_pause > 0 { g.miss_pause -= 1 }
-    g.world.tick()
+    g.world.tick_blocks()
+    g.check_menu(player)
+    g.world.tick_things()
+    g.check_menu(player)
     if g.world.bodies.awake { g.collect(player) }
     let miner = g.miner(player)
     g.mining.serve_tick(mut g.world, miner)

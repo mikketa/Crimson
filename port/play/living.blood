@@ -57,6 +57,9 @@ pub struct World {
     shapes: minecraft.shapes.Shapes
     items: minecraft.items.Items
     rules: minecraft.store.Rules
+    crates: Crates
+    viewer: Option<Viewer> = .None
+    wanted: Option<Wanted> = .None
     loot: minecraft.loot.Loot
     experience: Map<u64, (i32, i32)>
     boxes: Vec<i32>
@@ -108,6 +111,7 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let loot = minecraft.loot.Loot.new(root, s, mut items, seed)?
     let kinds = minecraft.kinds.Kinds.new(root, mut items)?
     let recipes = minecraft.crafting.Recipes.new(root, kinds)?
+    let crates = Crates.new(root, l.terrain, kinds, seed)?
     let experience = experience_of(s)
     let conductors: Vec<bool> = []
     for id in 0..s.len() { conductors.push(minecraft.neighbors.conducts(l, s.at(id))) }
@@ -128,7 +132,8 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let herds = Herds.new(root, l.terrain.generator.states, mut items, seed)?
     l.random = minecraft.random.RandomSource.legacy(seed)
     World {
-        level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, rules: minecraft.store.Rules { kinds: move kinds, recipes: move recipes }, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
+        level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, rules: minecraft.store.Rules { kinds: move kinds, recipes: move recipes }
+        crates: move crates, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
         asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
         forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new(), herds: move herds
@@ -150,6 +155,7 @@ pub fn World.add(mut w: World, move chunk: minecraft.chunk.Chunk, move biomes: V
     let counts = w.census(chunk)
     w.unlit.push((chunk.x, chunk.z))
     w.level.near = [minecraft.level.UNLOADED; 9]
+    let _ = w.crates.atlas.loaded.insert((chunk.x, chunk.z), true)
     let slot = w.level.keep(move chunk, move biomes)
     while w.busy.len() <= slot { w.busy.push([]) }
     w.busy[slot] = move counts
@@ -301,6 +307,8 @@ fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, f
     if w.level.near[4] == minecraft.level.UNLOADED { return .None }
     let old = w.level.get(p)
     if old == state || (state.is_air() && w.level.empty_section(w.level.near[4], p.y)) { return .None }
+    let fresh = !w.same(old, state)
+    if fresh { let _ = w.crate(p) }
     let _ = w.level.set(p, state, false)
     w.light.set_block(p.x, p.y, p.z, state)
     if w.changed.is_empty() { w.before.clear() }
@@ -308,11 +316,16 @@ fn World.put(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State, f
     w.before.push(old)
     w.count(p, old, state)
     let moved = flags & MOVED != 0
-    if w.is_moving(old) && !w.same(old, state) { w.lose_mover(p) }
-    if !w.same(old, state) && flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state) }
-    if (!w.same(old, state) || w.act(state) is .Rail { .. }) && (flags & NEIGHBORS != 0 || moved) { w.removed(old, p, moved) }
+    if w.is_moving(old) && fresh { w.lose_mover(p) }
+    if fresh && !w.keeps_crate(old, state) {
+        if flags & NO_SIDE_EFFECTS == 0 { w.empty_box(old, state, p) }
+        w.lose_crate(p)
+        w.forget_entity(p, state)
+    }
+    if (fresh || w.act(state) is .Rail { .. }) && (flags & NEIGHBORS != 0 || moved) { w.removed(old, p, moved) }
     if !w.same(w.get(p), state) { return .None }
     if flags & SKIP_PLACED == 0 { w.placed(state, p, old, moved) }
+    if w.sort(state) != .Other && w.same(w.get(p), state) { let _ = w.crate(p) }
     .Some(old)
 }
 
@@ -322,7 +335,10 @@ pub fn World.set(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.Stat
     if w.get(p) != state { return true }
     if flags & CLIENTS != 0 { w.herds.seen.forget(p) }
     if w.bodies.awake && flags & CLIENTS != 0 { w.reroute(p, old, state) }
-    if flags & NEIGHBORS != 0 { w.update_around(p, w.block_of(old)) }
+    if flags & NEIGHBORS != 0 {
+        w.update_around(p, w.block_of(old))
+        if w.sort(state) != .Other && w.sort(state) != .Ender { w.tell_comparators(p, w.block_of(state)) }
+    }
     if flags & KNOWN_SHAPE == 0 && limit > 0 {
         let rest = flags & 0xFFFF_FFDE
         w.reshape_corners(old, p, rest, limit - 1)
@@ -444,6 +460,11 @@ fn World.liquid(w: World, fluid: minecraft.block.Fluid) -> minecraft.block.State
 }
 
 pub fn World.tick(mut w: World) {
+    w.tick_blocks()
+    w.tick_things()
+}
+
+pub fn World.tick_blocks(mut w: World) {
     if w.weather.advances { w.weather.clock += 1 }
     w.weather.darken()
     w.time += 1
@@ -461,7 +482,12 @@ pub fn World.tick(mut w: World) {
     for (x, z) in w.ticking.clone() { w.tick_chunk(x, z) }
     w.run_deals()
     w.pistons.handling = false
+    w.run_lids()
+}
+
+pub fn World.tick_things(mut w: World) {
     if w.bodies.awake { w.tick_bodies() }
+    w.tick_crates()
     w.tick_movers()
     w.settle()
 }

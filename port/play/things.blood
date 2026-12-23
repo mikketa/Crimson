@@ -9,9 +9,9 @@ const LIFE: i32 = 6000
 const PILE: i32 = 64
 const TURN: f32 = 0.017453292
 
-fn World.throw_item(mut w: World, stack: minecraft.item_stack.ItemStack, at: minecraft.phys.Vec3, velocity: Option<minecraft.phys.Vec3> = .None) {
+fn World.throw_item(mut w: World, stack: minecraft.item_stack.ItemStack, at: minecraft.phys.Vec3, velocity: Option<minecraft.phys.Vec3> = .None, pause: i32 = 10) {
     if !w.bodies.awake || stack.is_empty() { return }
-    let e = w.body(.Item(Item { stack: stack.clone() }), at)
+    let e = w.body(.Item(Item { stack: stack.clone(), pause: pause }), at)
     let _ = e.random.next_float()
     e.yaw = e.random.next_float() * 360.0
     e.velocity = velocity ?? {
@@ -348,4 +348,10 @@ fn World.tick_charge(mut w: World, mut e: Entity, start: Charge) {
     e.gone = true
     w.keep(e)
     w.explode(minecraft.phys.Vec3 { y: e.at.y + 0.98f32.to_f64() * 0.0625, ..e.at }, start.power, start.by_player)
+}
+
+fn World.empty_item(mut w: World, at: minecraft.phys.Vec3, stack: minecraft.item_stack.ItemStack) {
+    let k: view minecraft.kinds.Kinds = w.rules.kinds
+    let held = if stack.bundle(k) is .Some(b) { b.items.clone() } else if w.items.block(stack.item).is_some() { stack.contents(k) } else { return }
+    for s in held { if !s.is_empty() { w.throw_item(s, at, .None, 0) } }
 }

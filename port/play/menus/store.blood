@@ -100,22 +100,25 @@ pub fn Store.settle(mut c: Store) {
     c.oven = .Some(move oven)
 }
 
-pub fn Store.pay(mut c: Store, r: Rules, mut random: minecraft.random.RandomSource) -> i32 {
-    let oven = c.oven.clone() ?? return 0
-    let sum: i32 = 0
+pub fn Store.collect(mut c: Store, r: Rules) -> Vec<f32> {
+    let found: Vec<f32> = []
+    let oven = c.oven.clone() ?? return found
     for each in oven.owed {
-        for list in r.recipes.cooked {
-            for recipe in list {
-                if recipe.name != each.0 { continue }
-                let worth = each.1.to_f32() * recipe.experience
-                let whole = worth.floor()
-                sum += whole.to_i32()
-                if worth - whole != 0.0f32 && random.next_float() < worth - whole { sum += 1 }
-            }
-        }
+        for list in r.recipes.cooked { for recipe in list { if recipe.name == each.0 { found.push(each.1.to_f32() * recipe.experience) } } }
     }
     oven.owed = []
     c.oven = .Some(move oven)
+    found
+}
+
+pub fn rounded(worth: f32, mut random: minecraft.random.RandomSource) -> i32 {
+    let whole = worth.floor()
+    if worth - whole != 0.0f32 && random.next_float() < worth - whole { whole.to_i32() + 1 } else { whole.to_i32() }
+}
+
+pub fn Store.pay(mut c: Store, r: Rules, mut random: minecraft.random.RandomSource) -> i32 {
+    let sum: i32 = 0
+    for worth in c.collect(r) { sum += rounded(worth, mut random) }
     sum
 }
 

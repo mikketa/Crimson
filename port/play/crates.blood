@@ -1,0 +1,441 @@
+// The blocks that hold items, alive: chests, barrels, shulker boxes, ender chests, furnaces, hoppers, dispensers and droppers, each with its Store.
+// Port of their block entities: read from NBT and written back, filled from a loot table the first time that something looks inside, emptied into the
+// world when the block goes away, and ticked in the order in which they came, after the entities.
+// Give what a chunk was saved with to `receive`, right after `add`, and take the chunk back with `leave`: its slot holds everything as NBT again.
+// `stirred` lists the chunks where contents changed. `fullness` is what a comparator reads, and `tell_comparators` wakes those around.
+// Not ported: the other blocks that hold items, minecarts and boats with a chest, and the shape of an open shulker box,
+// which stays a full block that carries what hangs on it and pushes nobody.
+namespace minecraft.living
+
+@derive(Copy, Eq)
+pub enum Sort { Other, Chest, Trapped, Barrel, Ender, Box, Oven, Hopper, Plain }
+
+@derive(Copy, Eq)
+pub enum Lid { Closed, Opening, Opened, Closing }
+
+pub struct Crate {
+    id: u64
+    at: minecraft.pos.Pos
+    sort: Sort
+    holder: minecraft.hopper.Holder
+    rest: minecraft.nbt.Compound
+    loot: Option<(str, i64)> = .None
+    openers: i32 = 0
+    reach: f64 = 0.0
+    lid: Lid = Lid.Closed
+    raised: f32 = 0.0
+    was_raised: f32 = 0.0
+    gone: bool = false
+}
+
+pub struct Crates {
+    all: Vec<Crate>
+    places: Map<(i32, i32, i32), u64>
+    sorts: Vec<Sort>
+    chests: minecraft.chest_loot.Chests
+    atlas: minecraft.treasure_map.Atlas
+    last: u64 = 0
+    lids: Vec<(minecraft.pos.Pos, i32)> = []
+    stirred: Vec<(i32, i32)> = []
+    lost: bool = false
+}
+
+pub fn Crates.new(root: str, terrain: minecraft.terrain.Terrain, k: minecraft.kinds.Kinds, seed: i64) -> Crates
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let sorts: Vec<Sort> = []
+    for block in terrain.generator.states.blocks { sorts.push(sort_of(block.name[10..block.name.len()].clone())) }
+    Crates {
+        all: [], places: Map.new(), sorts: move sorts, chests: minecraft.chest_loot.Chests.new(root, k, terrain.biomes, seed)?
+        atlas: minecraft.treasure_map.Atlas.new(root, terrain.dimension, terrain.biomes)?
+    }
+}
+
+fn sort_of(name: str) -> Sort {
+    match name {
+        "trapped_chest" => .Trapped,
+        "barrel" => .Barrel,
+        "ender_chest" => .Ender,
+        "furnace" | "smoker" | "blast_furnace" => .Oven,
+        "hopper" => .Hopper,
+        "dispenser" | "dropper" => .Plain,
+        _ => if name.ends_with("shulker_box") { .Box } else if name == "chest" || name.ends_with("copper_chest") { .Chest } else { .Other },
+    }
+}
+
+fn empty_holder(sort: Sort, name: str) -> minecraft.hopper.Holder {
+    let store = match sort {
+        .Hopper => return minecraft.hopper.Holder.new_hopper(),
+        .Box => return minecraft.hopper.Holder.shulker_box(minecraft.store.Store.new(27)),
+        .Oven => minecraft.store.Store.furnace(match name {
+                "smoker" => minecraft.crafting.SMOKING,
+                "blast_furnace" => minecraft.crafting.BLASTING,
+                _ => minecraft.crafting.SMELTING,
+        }),
+        .Plain => minecraft.store.Store.new(9),
+        .Other | .Ender => minecraft.store.Store.new(0),
+        _ => minecraft.store.Store.new(27),
+    }
+    minecraft.hopper.Holder.of(move store)
+}
+
+fn Crate.takes_loot(c: Crate) -> bool { c.sort != .Oven && c.sort != .Ender }
+
+fn Crate.read(mut c: Crate, k: minecraft.kinds.Kinds, from: minecraft.nbt.Compound) {
+    for name in ["CustomName", "lock", "components"] {
+        c.rest.drop(name)
+        if c.sort == .Ender && name != "components" { continue }
+        if from.find(name) is .Some(value) { c.rest.put(name, value.to_owned()) }
+    }
+    c.loot = if c.takes_loot() { minecraft.chest_loot.pending(from) } else { .None }
+    c.holder.store.read(k, from)
+    if c.loot is .Some(_) { c.holder.store.slots = Vec.filled(c.holder.store.slots.len(), minecraft.item_stack.nothing()) }
+    if c.sort == .Hopper { c.holder.wait = (from.whole("TransferCooldown") ?? -1).to_i32() }
+}
+
+fn Crate.write(c: Crate, k: minecraft.kinds.Kinds, id: str) -> minecraft.nbt.Compound {
+    let into = minecraft.block_entity.filled(id, c.at)
+    for e in c.rest.entries { into.put(e.name, e.value.clone()) }
+    if c.sort == .Ender { return into }
+    if c.loot is .Some(loot) {
+        into.put("LootTable", minecraft.nbt.Tag.text("minecraft:${loot.0}"))
+        if loot.1 != 0 { into.put("LootTableSeed", minecraft.nbt.Tag.Long(loot.1)) }
+    } else {
+        c.holder.store.write(k, mut into)
+        if c.sort == .Box && c.holder.store.is_empty() { into.drop("Items") }
+    }
+    if c.sort == .Hopper { into.put("TransferCooldown", minecraft.nbt.Tag.Int(c.holder.wait)) }
+    into
+}
+
+fn World.sort(w: World, state: minecraft.block.State) -> Sort { w.crates.sorts[w.block_of(state)] }
+
+fn World.keeps_crate(w: World, old: minecraft.block.State, state: minecraft.block.State) -> bool {
+    w.same(old, state) || (w.short_name(old).ends_with("copper_chest") && w.short_name(state).ends_with("copper_chest"))
+}
+
+pub fn World.crate(mut w: World, p: minecraft.pos.Pos) -> Option<u64> {
+    if w.crates.places.lookup((p.x, p.y, p.z)) is .Some(i) { return .Some(i) }
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot == minecraft.level.UNLOADED || !w.level.inside(p.y) { return .None }
+    let state = w.get(p)
+    let sort = w.sort(state)
+    if sort == .Other { return .None }
+    let made = Crate { id: w.crates.last, at: p, sort: sort, holder: empty_holder(sort, w.short_name(state)), rest: minecraft.nbt.Compound.new() }
+    w.crates.last += 1
+    if w.level.slots[slot].block_entities.lookup(minecraft.level.place_in(p)) is .Some(from) {
+        if (minecraft.block_entity.kind_of(w.level.terrain.generator.states.name(state)) ?? "") == minecraft.block_entity.id_of(from) { made.read(w.rules.kinds, from) }
+    }
+    let i = w.crates.all.len()
+    w.crates.all.push(move made)
+    let _ = w.crates.places.insert((p.x, p.y, p.z), i)
+    .Some(i)
+}
+
+pub fn World.receive(mut w: World, entities: Vec<minecraft.nbt.Compound>) {
+    for c in entities {
+        let p = minecraft.pos.at((c.whole("x") ?? 0).to_i32(), (c.whole("y") ?? 0).to_i32(), (c.whole("z") ?? 0).to_i32())
+        let slot = w.level.slot(p.x >> 4, p.z >> 4)
+        if slot == minecraft.level.UNLOADED { continue }
+        w.level.slots[slot].block_entities.insert(minecraft.level.place_in(p), c.clone())
+        let _ = w.crate(p)
+    }
+}
+
+pub fn World.crate_tag(w: World, i: u64) -> minecraft.nbt.Compound {
+    let c: view Crate = w.crates.all[i]
+    c.write(w.rules.kinds, minecraft.block_entity.kind_of(w.level.terrain.generator.states.name(w.get(c.at))) ?? "minecraft:chest")
+}
+
+pub fn World.pack_crates(mut w: World, x: i32, z: i32) {
+    let slot = w.level.slot(x, z)
+    if slot == minecraft.level.UNLOADED { return }
+    for i in 0..w.crates.all.len() {
+        let at = w.crates.all[i].at
+        if w.crates.all[i].gone || at.x >> 4 != x || at.z >> 4 != z { continue }
+        w.level.slots[slot].block_entities.insert(minecraft.level.place_in(at), w.crate_tag(i))
+    }
+}
+
+pub fn World.leave(mut w: World, x: i32, z: i32) -> Option<minecraft.level.Slot> {
+    w.pack_crates(x, z)
+    for i in 0..w.crates.all.len() {
+        let at = w.crates.all[i].at
+        if at.x >> 4 == x && at.z >> 4 == z { w.lose_crate(at) }
+    }
+    let _ = w.crates.atlas.loaded.remove((x, z))
+    w.level.take(x, z)
+}
+
+fn World.lose_crate(mut w: World, p: minecraft.pos.Pos) {
+    if w.crates.places.remove((p.x, p.y, p.z)) is .Some(i) {
+        w.crates.all[i].gone = true
+        w.crates.lost = true
+    }
+}
+
+fn World.forget_entity(mut w: World, p: minecraft.pos.Pos, state: minecraft.block.State) {
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot == minecraft.level.UNLOADED || !w.level.entity_blocks.contains(state) { return }
+    w.level.slots[slot].block_entities.insert(minecraft.level.place_in(p), minecraft.block_entity.placeholder(p))
+}
+
+fn World.forget_crates(mut w: World) {
+    if !w.crates.lost { return }
+    w.crates.lost = false
+    w.crates.all.retain { c => !c.gone }
+    w.crates.places = Map.new()
+    for i in 0..w.crates.all.len() {
+        let at = w.crates.all[i].at
+        let _ = w.crates.places.insert((at.x, at.y, at.z), i)
+    }
+}
+
+fn World.unpack(mut w: World, i: u64) {
+    let loot = w.crates.all[i].loot.clone() ?? return
+    w.crates.all[i].loot = .None
+    let slots = std.mem.replace(mut w.crates.all[i].holder.store.slots, [])
+    let site = minecraft.chest_loot.Site {
+        ground: minecraft.structure.Ground { generator: w.level.terrain.generator, biomes: w.level.terrain.biomes }, at: w.crates.all[i].at
+    }
+    let _ = w.crates.chests.fill(w.rules.kinds, mut w.crates.atlas, mut w.level.terrain.structures, site, loot.0, loot.1, mut slots)
+    w.crates.all[i].holder.store.slots = move slots
+    w.stir(i)
+}
+
+fn World.stir(mut w: World, i: u64) {
+    let at = w.crates.all[i].at
+    let chunk = (at.x >> 4, at.z >> 4)
+    if !w.crates.stirred.contains(chunk) { w.crates.stirred.push(chunk) }
+    if !w.get(at).is_air() { w.tell_comparators(at, w.block_of(w.get(at))) }
+}
+
+pub fn World.tell_comparators(mut w: World, p: minecraft.pos.Pos, block: u64) {
+    for side in minecraft.survival.HORIZONTAL {
+        let step = minecraft.survival.step(side)
+        let near = p.plus(step)
+        if w.level.slot(near.x >> 4, near.z >> 4) == minecraft.level.UNLOADED { continue }
+        let state = w.get(near)
+        if w.level.terrain.generator.states.name(state) == "minecraft:comparator" {
+            w.neighbor_changed(state, near, block, false)
+        } else if w.conducts(near) {
+            let far = near.plus(step)
+            let behind = w.get(far)
+            if w.level.terrain.generator.states.name(behind) == "minecraft:comparator" { w.neighbor_changed(behind, far, block, false) }
+        }
+    }
+}
+
+pub fn World.fullness(mut w: World, p: minecraft.pos.Pos) -> i32 {
+    let state = w.get(p)
+    let parts = w.parts(state, p, false)
+    let sum: f32 = 0.0
+    let size: i32 = 0
+    let most: i32 = 99
+    for i in parts {
+        w.unpack(i)
+        for s in w.crates.all[i].holder.store.slots {
+            size += 1
+            if !s.is_empty() { sum += s.count.to_f32() / std.num.min(most, s.limit(w.rules.kinds)).to_f32() }
+        }
+    }
+    if size == 0 { return 0 }
+    sum = sum / size.to_f32()
+    (sum * 14.0).floor().to_i32() + (if sum > 0.0 { 1 } else { 0 })
+}
+
+fn World.is_covered(w: World, p: minecraft.pos.Pos) -> bool { w.conducts(p.above()) }
+
+fn World.other_half(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> Option<(minecraft.pos.Pos, bool)> {
+    let (side, first) = minecraft.store.other_half(w.level.terrain.generator.states.get(state, "type") ?? "single", w.facing(state))?
+    let at = p.plus(minecraft.survival.step(side))
+    let there = w.get(at)
+    if !w.same(there, state) || w.facing(there) != w.facing(state) { return .None }
+    let half = w.level.terrain.generator.states.get(there, "type") ?? "single"
+    if half == "single" || w.is(state, "type", half) { return .None }
+    .Some((at, first))
+}
+
+fn World.parts(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, even_blocked: bool) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let sort = w.sort(state)
+    if sort == .Other || sort == .Ender { return found }
+    let own = w.crate(p) ?? return found
+    if sort != .Chest && sort != .Trapped {
+        found.push(own)
+        return found
+    }
+    if !even_blocked && w.is_covered(p) { return found }
+    let other = w.other_half(state, p)
+    if other is .Some(half) {
+        if !even_blocked && w.is_covered(half.0) { return found }
+        if w.crate(half.0) is .Some(i) {
+            found.push(if half.1 { own } else { i })
+            found.push(if half.1 { i } else { own })
+            return found
+        }
+    }
+    found.push(own)
+    found
+}
+
+fn World.assemble(mut w: World, parts: Vec<u64>) -> minecraft.hopper.Holder {
+    if parts.len() == 1 { return std.mem.replace(mut w.crates.all[parts[0]].holder, minecraft.hopper.Holder.of(minecraft.store.Store.new(0))) }
+    minecraft.hopper.Holder.of(minecraft.store.Store.join(w.crates.all[parts[0]].holder.store.clone(), w.crates.all[parts[1]].holder.store.clone()))
+}
+
+fn World.scatter_back(mut w: World, parts: Vec<u64>, move h: minecraft.hopper.Holder) {
+    if parts.len() == 1 {
+        w.crates.all[parts[0]].holder = move h
+        return
+    }
+    w.crates.all[parts[0]].holder.store = h.store.part(0)
+    w.crates.all[parts[1]].holder.store = h.store.part(27)
+}
+
+fn World.strew(mut w: World, p: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack) {
+    let x = p.x.to_f64() + w.level.random.next_double() * 0.75 + 0.125
+    let y = p.y.to_f64() + w.level.random.next_double() * 0.75
+    let at = minecraft.phys.Vec3 { x: x, y: y, z: p.z.to_f64() + w.level.random.next_double() * 0.75 + 0.125 }
+    let left = stack.clone()
+    while !left.is_empty() {
+        let part = left.split(w.level.random.next_int_bounded(21) + 10)
+        let dx = w.level.random.triangle(0.0, 0.11485000171139836)
+        let dy = w.level.random.triangle(0.2, 0.11485000171139836)
+        let push = minecraft.phys.Vec3 { x: dx, y: dy, z: w.level.random.triangle(0.0, 0.11485000171139836) }
+        w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: part.clone() }))
+        w.throw_item(part, at, .None, 0)
+        let last = w.bodies.all.len()
+        if w.bodies.awake && last > 0 { w.bodies.all[last - 1].velocity = push }
+    }
+}
+
+fn World.spill(mut w: World, p: minecraft.pos.Pos) {
+    let i = w.crate(p) ?? return
+    let sort = w.crates.all[i].sort
+    if sort == .Box || sort == .Ender { return }
+    w.unpack(i)
+    for slot in 0..w.crates.all[i].holder.store.slots.len() {
+        w.strew(p, std.mem.replace(mut w.crates.all[i].holder.store.slots[slot], minecraft.item_stack.nothing()))
+    }
+    if sort != .Oven { return }
+    w.crates.all[i].holder.store.settle()
+    w.pay_out(w.crates.all[i].holder.store.collect(w.rules), middle(p))
+}
+
+fn middle(p: minecraft.pos.Pos) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 } }
+
+fn World.pay_out(mut w: World, worths: Vec<f32>, at: minecraft.phys.Vec3) {
+    for worth in worths { w.shower(at, minecraft.store.rounded(worth, mut w.level.random)) }
+}
+
+fn World.left_in(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.loot.Left {
+    let name = w.short_name(state)
+    if name == "decorated_pot" { return w.left_of_pot(p) }
+    let kept = if w.family(state) == "beehive" { "honey_level" } else if name.ends_with("golem_statue") { "copper_golem_pose" } else { "" }
+    if !kept.is_empty() {
+        let left = minecraft.loot.Left {}
+        left.components.push(("block_state", w.state_tag(state, kept)))
+        return left
+    }
+    let i = w.crate(p) ?? return minecraft.loot.Left {}
+    let c: view Crate = w.crates.all[i]
+    let left = minecraft.loot.Left {}
+    if c.sort == .Ender { return left }
+    if c.rest.find("CustomName") is .Some(name) { left.components.push(("custom_name", name.to_owned())) }
+    if c.rest.find("lock") is .Some(lock) { left.components.push(("lock", lock.to_owned())) }
+    left.components.push(("container", minecraft.item_stack.slots_tag(w.rules.kinds, c.holder.store.slots)))
+    if c.loot is .Some(loot) {
+        let own = minecraft.nbt.Compound.new()
+        own.put("loot_table", minecraft.nbt.Tag.text("minecraft:${loot.0}"))
+        if loot.1 != 0 { own.put("seed", minecraft.nbt.Tag.Long(loot.1)) }
+        left.components.push(("container_loot", minecraft.nbt.Tag.Compound(move own)))
+    }
+    left
+}
+
+fn World.state_tag(w: World, state: minecraft.block.State, property: str) -> minecraft.nbt.Tag {
+    let own = minecraft.nbt.Compound.new()
+    if w.level.terrain.generator.states.get(state, property) is .Some(value) { own.put(property, minecraft.nbt.Tag.text(value)) }
+    minecraft.nbt.Tag.Compound(move own)
+}
+
+fn World.left_of_pot(w: World, p: minecraft.pos.Pos) -> minecraft.loot.Left {
+    let left = minecraft.loot.Left {}
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot == minecraft.level.UNLOADED { return left }
+    let own = w.level.slots[slot].block_entities.lookup(minecraft.level.place_in(p)) ?? return left
+    let sides = own.inside("sherds")
+    if sides is .Some(found) {
+        for name in ["left", "back", "front", "right"] {
+            if found.find(name) is .Some(t) && minecraft.item_stack.read_part(w.rules.kinds, t) is .Some(s) { left.sherds.push(s) }
+        }
+        left.components.push(("pot_decorations", minecraft.nbt.Tag.Compound(found.to_owned())))
+    } else {
+        left.components.push(("pot_decorations", minecraft.nbt.Tag.Compound(minecraft.nbt.Compound.new())))
+    }
+    left
+}
+
+fn merge(mut into: minecraft.nbt.Compound, from: minecraft.nbt.Compound) {
+    for e in from.entries {
+        if e.value is .Compound(inner) && into.inside(e.name) is .Some(there) {
+            let both = there.to_owned()
+            merge(mut both, inner)
+            into.put(e.name, minecraft.nbt.Tag.Compound(move both))
+        } else { into.put(e.name, e.value.clone()) }
+    }
+}
+
+fn kept_components(patch: minecraft.nbt.Compound, own: str) -> minecraft.nbt.Compound {
+    let found = minecraft.nbt.Compound.new()
+    for e in patch.entries {
+        if e.name.starts_with("!") || (" minecraft:block_entity_data minecraft:block_state $own ").contains(" ${e.name} ") { continue }
+        found.put(e.name, e.value.clone())
+    }
+    found
+}
+
+fn World.furnish_from(mut w: World, p: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack) {
+    if w.short_name(w.get(p)) == "decorated_pot" { return w.dress_pot(p, stack) }
+    let i = w.crate(p) ?? return
+    let k: view minecraft.kinds.Kinds = w.rules.kinds
+    if stack.get(k, "block_entity_data") is .Some(t) && t is .Compound(given) {
+        let whole = w.crate_tag(i)
+        if given.string("id") == whole.string("id") {
+            merge(mut whole, given)
+            let old = w.crates.all[i].rest.find("components").map { move t => t.to_owned() }
+            w.crates.all[i].read(k, whole)
+            w.crates.all[i].rest.drop("components")
+            if old is .Some(kept) { w.crates.all[i].rest.put("components", kept.clone()) }
+        }
+    }
+    let own = ""
+    if w.crates.all[i].sort != .Ender {
+        own = if w.crates.all[i].takes_loot() { "minecraft:custom_name minecraft:lock minecraft:container minecraft:container_loot" } else { "minecraft:custom_name minecraft:lock minecraft:container" }
+        w.crates.all[i].rest.drop("CustomName")
+        w.crates.all[i].rest.drop("lock")
+        if stack.get(k, "custom_name") is .Some(name) { w.crates.all[i].rest.put("CustomName", name) }
+        if stack.get(k, "lock") is .Some(lock) { w.crates.all[i].rest.put("lock", lock) }
+        let inside = stack.contents(k)
+        for slot in 0..w.crates.all[i].holder.store.slots.len() {
+            w.crates.all[i].holder.store.slots[slot] = if slot < inside.len() { inside[slot].clone() } else { minecraft.item_stack.nothing() }
+        }
+        if w.crates.all[i].takes_loot() && stack.get(k, "container_loot") is .Some(t) && t is .Compound(loot) {
+            let name = loot.string("loot_table") ?? ""
+            w.crates.all[i].loot = .Some((name.replace("minecraft:", ""), loot.whole("seed") ?? 0))
+        }
+    }
+    w.crates.all[i].rest.put("components", minecraft.nbt.Tag.Compound(kept_components(stack.patch, own)))
+    w.stir(i)
+}
+
+fn World.dress_pot(mut w: World, p: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack) {
+    let slot = w.level.slot(p.x >> 4, p.z >> 4)
+    if slot == minecraft.level.UNLOADED { return }
+    let made = minecraft.block_entity.filled("minecraft:decorated_pot", p)
+    if stack.get(w.rules.kinds, "pot_decorations") is .Some(t) && t is .Compound(sides) && !sides.entries.is_empty() { made.put("sherds", t.clone()) }
+    made.put("components", minecraft.nbt.Tag.Compound(kept_components(stack.patch, "minecraft:pot_decorations minecraft:container")))
+    w.level.slots[slot].block_entities.insert(minecraft.level.place_in(p), move made)
+}

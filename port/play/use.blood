@@ -140,8 +140,8 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
             hand.wear(w.rules.kinds, hand.selected)
             return .Done
         },
-        "furnace" | "anvil" | "barrel" | "brewing_stand" | "chest" | "crafter" | "dispenser" | "ender_chest" | "grindstone" | "hopper"
-            | "loom" | "shulker_box" | "stonecutter" | "dragon_egg" | "daylight_detector" | "comparator" | "decorated_pot" | "bed" | "straw_bed" =>
+        "furnace" | "barrel" | "chest" | "dispenser" | "ender_chest" | "hopper" | "shulker_box" => return w.ask_menu(state, p),
+        "anvil" | "brewing_stand" | "crafter" | "grindstone" | "loom" | "stonecutter" | "dragon_egg" | "daylight_detector" | "comparator" | "decorated_pot" | "bed" | "straw_bed" =>
             return w.gap(state),
         "copper_golem_statue" => return if held.ends_with("_axe") {
             w.missing(state)
@@ -174,7 +174,8 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         _ => (),
     }
     match name {
-        "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" => w.gap(state),
+        "crafting_table" => w.ask_menu(state, p),
+        "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" => w.gap(state),
         "moving_piston" => if w.mover(p) is .None {
             let _ = w.remove(p)
             .Consumed

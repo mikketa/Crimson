@@ -205,6 +205,13 @@ fn tidy_parts(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraf
     .Some(minecraft.nbt.Tag.List(move found))
 }
 
+fn tidy_sides(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    let .Compound(c) = t else { return .None }
+    let found = minecraft.nbt.Compound.new()
+    for side in ["back", "left", "right", "front"] { if c.find(side) is .Some(item) { found.put(side, part(k, read_part(k, item)?)) } }
+    .Some(minecraft.nbt.Tag.Compound(move found))
+}
+
 fn tidy_slots(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
     let .List(items) = t else { return .None }
     let found: Vec<ItemStack> = []
@@ -216,6 +223,20 @@ fn tidy_slots(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraf
         found[slot.to_u64()] = read_part(k, c.find("item")?)?
     }
     .Some(slots_tag(k, found))
+}
+
+pub fn ItemStack.contents(s: ItemStack, k: minecraft.kinds.Kinds) -> Vec<ItemStack> {
+    let found: Vec<ItemStack> = []
+    if s.get(k, "container") is .Some(t) && t is .List(items) {
+        for item in items {
+            let .Compound(c) = item else { continue }
+            let slot = number(c.find("slot") ?? continue) ?? continue
+            while found.len() <= slot.to_u64() { found.push(nothing()) }
+            let raw = read_part(k, c.find("item") ?? continue) ?? continue
+            found[slot.to_u64()] = ItemStack.made(k, raw.item, raw.count, raw.patch, minecraft.nbt.Compound.new())
+        }
+    }
+    found
 }
 
 pub fn slots_tag(k: minecraft.kinds.Kinds, items: Vec<ItemStack>) -> minecraft.nbt.Tag {
@@ -267,6 +288,7 @@ fn tidy(k: minecraft.kinds.Kinds, name: str, t: minecraft.nbt.Tag) -> Option<min
         "enchantments" | "stored_enchantments" => tidy_levels(t),
         "bundle_contents" | "charged_projectiles" => tidy_parts(k, t),
         "container" => tidy_slots(k, t),
+        "pot_decorations" => tidy_sides(k, t),
         "firework_explosion" => tidy_star(t),
         "custom_name" | "item_name" => .Some(tidy_text(t)),
         _ => .Some(t.clone()),

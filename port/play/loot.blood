@@ -30,6 +30,7 @@ enum Change {
     Extra { times: i32, chance: f32 }
     Bonus
     Clamp { least: i32, most: i32 }
+    Copy { names: u64 }
 }
 
 @derive(Copy)
@@ -49,8 +50,10 @@ pub struct Broken {
     below: minecraft.block.State
     tool: u32
     breaker: bool
-    sherds: Vec<u32> = []
+    left: Left = Left {}
 }
+
+pub struct Left { components: Vec<(str, minecraft.nbt.Tag)> = [], sherds: Vec<minecraft.item_stack.ItemStack> = [] }
 
 pub struct Loot {
     root: str
@@ -61,6 +64,7 @@ pub struct Loot {
     lists: Vec<Vec<u64>>
     matching: Vec<Matching>
     others: Map<str, u64>
+    copied: Vec<Vec<str>> = []
 }
 
 fn Loot.read(l: Loot, path: str) -> str
@@ -281,7 +285,21 @@ fn Loot.modifier(mut l: Loot, s: minecraft.block.States, mut items: minecraft.it
 {
     let kind = c.field("type")?.as_str()?
     let change: Change = match kind {
-        "minecraft:explosion_decay" | "minecraft:copy_components" | "minecraft:copy_state" => return,
+        "minecraft:explosion_decay" => return,
+        "minecraft:copy_state" => {
+            l.copied.push(["block_state"])
+            .Copy { names: l.copied.len() - 1 }
+        },
+        "minecraft:copy_components" => {
+            let names: Vec<str> = []
+            let given = c.field("include")?
+            while given.next_elem()? is .Some(name) {
+                let full = name.as_str()?
+                names.push(full[10..full.len()].clone())
+            }
+            l.copied.push(move names)
+            .Copy { names: l.copied.len() - 1 }
+        },
         "minecraft:set_count" => {
             let count = c.field("count")?
             let add = c.bool_or("add", false)?
@@ -368,6 +386,7 @@ fn Loot.counted(l: Loot, mut random: minecraft.random.RandomSource, modifiers: V
             .Extra { times, chance } => { count += coins(mut random, times, chance) },
             .Bonus => { count += random.next_int_bounded(1) },
             .Clamp { least, most } => { count = std.num.min(std.num.max(count, least), most) },
+            .Copy { .. } => (),
         }
     }
     count
@@ -383,6 +402,13 @@ fn Loot.expand(l: Loot, mut random: minecraft.random.RandomSource, e: Entry, b: 
         if l.expand(mut random, option, b, mut out) { return true }
     }
     false
+}
+
+fn Loot.hand_on(l: Loot, k: minecraft.kinds.Kinds, modifiers: Vec<Modifier>, b: Broken, mut s: minecraft.item_stack.ItemStack) {
+    for m in modifiers {
+        let .Copy { names } = m.change else { continue }
+        for (name, value) in b.left.components { if l.copied[names].contains(name) { s.set(k, name, value.clone()) } }
+    }
 }
 
 pub fn Loot.roll(mut l: Loot, items: minecraft.items.Items, k: minecraft.kinds.Kinds, block: u64, b: Broken) -> Vec<minecraft.item_stack.ItemStack> {
@@ -401,19 +427,21 @@ pub fn Loot.roll_table(mut l: Loot, items: minecraft.items.Items, k: minecraft.k
         for e in pool.entries { let _ = l.expand(mut random, e, b, mut found) }
         if found.is_empty() { continue }
         let pick = if found.len() == 1 { 0 } else { random.next_int_bounded(found.len().to_i32()).to_u64() }
-        let left: Vec<u32> = []
-        if found[pick].0 == SHERDS { left = b.sherds.clone() } else { left.push(found[pick].0) }
-        for item in left {
-            let count = l.counted(mut random, found[pick].1, 1, b)
-            count = l.counted(mut random, pool.modifiers, count, b)
-            count = l.counted(mut random, l.tables[index].modifiers, count, b)
-            let limit = k.of(item).limit
-            if count <= 0 { stacks.push(minecraft.item_stack.nothing()) }
-            while count > 0 {
-                let part = std.num.min(count, limit)
-                stacks.push(minecraft.item_stack.plain(item, part))
-                count -= part
-            }
+        if found[pick].0 == SHERDS {
+            for s in b.left.sherds { stacks.push(s.clone()) }
+            continue
+        }
+        let item = found[pick].0
+        let count = l.counted(mut random, found[pick].1, 1, b)
+        count = l.counted(mut random, pool.modifiers, count, b)
+        count = l.counted(mut random, l.tables[index].modifiers, count, b)
+        let limit = k.of(item).limit
+        if count <= 0 { stacks.push(minecraft.item_stack.nothing()) }
+        while count > 0 {
+            let part = minecraft.item_stack.plain(item, std.num.min(count, limit))
+            l.hand_on(k, found[pick].1, b, mut part)
+            count -= part.count
+            stacks.push(move part)
         }
     }
     l.tables[index].random = random

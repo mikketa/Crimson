@@ -78,7 +78,7 @@ pub struct Bodies {
 }
 
 @derive(Copy)
-enum Touch { None, Web, Snow, Honey, Bubbles, Fire { harm: f32 }, Campfire { harm: f32 }, Bush, Rose, Cactus, Basin { snowy: bool }, Lava, Plate, Leaf, Spawn, Gap }
+enum Touch { None, Web, Snow, Honey, Bubbles, Fire { harm: f32 }, Campfire { harm: f32 }, Bush, Rose, Cactus, Basin { snowy: bool }, Lava, Plate, Leaf, Spawn, Hopper, Gap }
 
 @derive(Copy)
 enum Deed { Freeze, Thaw, Ignite, Burn(f32), Kindle, Scald, PutOut, Drain { at: minecraft.pos.Pos, state: minecraft.block.State }, Melt(minecraft.pos.Pos) }
@@ -114,7 +114,8 @@ fn touches_of(s: minecraft.block.States) -> Vec<Touch> {
             "lava_cauldron" => .Lava,
             "big_dripleaf" => .Leaf,
             "frogspawn" => .Spawn,
-            "tripwire" | "hopper" | "nether_portal" | "end_portal" | "end_gateway" => .Gap,
+            "hopper" => .Hopper,
+            "tripwire" | "nether_portal" | "end_portal" | "end_gateway" => .Gap,
             _ => if family == "pressure_plate" || family == "weighted_pressure_plate" { .Plate } else { .None },
         })
     }
@@ -738,6 +739,7 @@ fn World.touch(mut w: World, mut e: Entity, mut deeds: Deeds, touch: Touch, stat
             let _ = w.set(p, tilted, 2)
             w.ask(p, tilted, 10)
         },
+        .Hopper => w.catch_item(mut e, state, p),
         .Spawn => if e.kind is .Heavy(_) { let _ = w.destroy(p, false) },
         .Gap => w.missing(state),
     }
@@ -863,6 +865,7 @@ pub fn World.hurt(mut w: World, mut e: Entity, harm: Harm, amount: f32) -> bool 
             let left = item.clone()
             left.health = (left.health.to_f32() - amount).to_i32()
             e.gone = left.health <= 0
+            if e.gone { w.empty_item(e.at, left.stack) }
             e.kind = .Item(move left)
             true
         },

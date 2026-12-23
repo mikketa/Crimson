@@ -62,8 +62,14 @@ pub fn World.break_block(
         },
         "beehive" => if creative && w.number(state, "honey_level") > 0 {
             let corner = minecraft.phys.Vec3 { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64() }
-            w.events.push(.Dropped(minecraft.items.Drop { at: corner, stack: w.items.stack(w.short_name(state)) }))
-            w.throw_item(w.items.stack(w.short_name(state)), corner)
+            let hive = w.items.stack(w.short_name(state))
+            hive.set(w.rules.kinds, "block_state", w.state_tag(state, "honey_level"))
+            w.events.push(.Dropped(minecraft.items.Drop { at: corner, stack: hive.clone() }))
+            w.throw_item(hive, corner)
+        },
+        "shulker_box" => if w.crate(p) is .Some(i) {
+            w.unpack(i)
+            if creative && !w.crates.all[i].holder.store.is_empty() { w.give_box(state, p) }
         },
         "tripwire" => if shears { let _ = w.set(p, w.switched(state, "disarmed", true), 260) },
         "piston_head" => if creative && w.fitting_base(state, p) is .Some(base) { let _ = w.destroy(base, false) },
@@ -72,6 +78,7 @@ pub fn World.break_block(
         _ => (),
     }
     if !state.is_air() { w.events.push(.Broken { at: p, state: state, by_hand: true }) }
+    let contents = w.left_in(state, p)
     let changed = w.remove(p)
     if changed && family == "moving_piston" {
         let base = p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(state))))
@@ -81,7 +88,7 @@ pub fn World.break_block(
     let resisted = if shears { !w.level.traits.has(w.sets.fire, state) } else { w.items.hardness.hardness[w.block_of(state)] != 0.0 }
     let left = if resisted { held.worn(w.rules.kinds, w.items.toll(held)) } else { held.clone() }
     if !changed || !right { return left }
-    if family != "double_plant" && family != "tall_grass" && family != "small_dripleaf" && family != "pitcher_crop" { w.drop(state, p, held, true) }
+    if family != "double_plant" && family != "tall_grass" && family != "small_dripleaf" && family != "pitcher_crop" { w.drop_with(state, p, held, true, move contents) }
     let name = w.short_name(state)
     if name == "ice" || name == "frosted_ice" {
         let below = w.get(p.below())
@@ -93,4 +100,11 @@ pub fn World.break_block(
         if eggs <= 1 { let _ = w.destroy(p, false) } else { let _ = w.set(p, w.with(state, "eggs", "${eggs - 1}"), 2) }
     }
     left
+}
+
+fn World.give_box(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let box = w.items.stack(w.short_name(state))
+    for (name, value) in w.left_in(state, p).components { box.set(w.rules.kinds, name, value.clone()) }
+    w.events.push(.Dropped(minecraft.items.Drop { at: middle(p), stack: box.clone() }))
+    w.throw_item(box, middle(p))
 }

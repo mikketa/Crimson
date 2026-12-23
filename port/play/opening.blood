@@ -1,0 +1,161 @@
+// The menus of a player: which one is open, clicks in it, and when it closes, port of the menu half of ServerPlayer.
+// `menu` is the open menu, or the player's own, which is always there. `slot` tells what lies in a slot, `click`, `choose` and `close` are what the screen
+// asks for between two ticks, and `oven` drives the flame and the arrow of a furnace. A menu closes by itself when its block goes away or is too far.
+// What is thrown out of a menu lands in the world, with its `Thrown` event, and the experience of a furnace too. The ender chest is the player's: `ender`.
+namespace minecraft.play
+
+const EXTRA: f64 = 4.0
+
+pub struct Open {
+    menu: minecraft.menu.Menu
+    store: minecraft.store.Store
+    ids: Vec<u64>
+    at: minecraft.pos.Pos
+    ender: bool = false
+    table: Option<minecraft.block.State> = .None
+}
+
+pub fn Play.menu(g: Play) -> view minecraft.menu.Menu { if g.open is .Some(o) { o.menu } else { g.own } }
+
+pub fn Play.slot(g: Play, i: u64) -> minecraft.item_stack.ItemStack {
+    if g.open is .Some(o) { return o.menu.at(g.inventory, g.stored(o), i) }
+    g.own.at(g.inventory, g.ender, i)
+}
+
+pub fn Play.oven(g: Play) -> Option<minecraft.store.Oven> { if g.open is .Some(o) { g.stored(o).oven } else { .None } }
+
+fn Play.stored(g: Play, o: Open) -> minecraft.store.Store {
+    if o.ender { return g.ender.clone() }
+    if o.ids.is_empty() { return minecraft.store.Store.new(0) }
+    let first = g.world.last_seen(o.ids[0]) ?? return o.store.clone()
+    if o.ids.len() == 1 { return g.world.crates.all[first].holder.store.clone() }
+    let second = g.world.last_seen(o.ids[1]) ?? return o.store.clone()
+    minecraft.store.Store.join(g.world.crates.all[first].holder.store.clone(), g.world.crates.all[second].holder.store.clone())
+}
+
+fn Play.keep_store(mut g: Play, o: Open) {
+    if o.ender {
+        g.ender = o.store.clone()
+        return
+    }
+    let changed: Vec<u64> = []
+    for n in 0..o.ids.len() {
+        let i = g.world.crate_of(o.ids[n]) ?? continue
+        let part = if o.ids.len() == 1 { o.store.clone() } else { o.store.part(n * 27) }
+        let same = true
+        for slot in 0..part.slots.len() { same = same && part.slots[slot].is_same(g.world.crates.all[i].holder.store.slots[slot]) }
+        g.world.crates.all[i].holder.store = move part
+        if !same { changed.push(i) }
+    }
+    for i in changed { g.world.stir(i) }
+}
+
+fn Play.hand_over(mut g: Play) {
+    for (stack, _) in std.mem.replace(mut g.inventory.dropped, []) { g.world.throw_back(stack) }
+}
+
+pub fn Play.can_click(g: Play, player: minecraft.player.Player) -> bool { if g.open is .Some(o) { g.is_valid(player, o) } else { true } }
+
+pub fn Play.click(mut g: Play, player: minecraft.player.Player, slot: i32, button: i32, input: minecraft.menu.Input) {
+    if !g.can_click(player) { return }
+    g.show_player(player)
+    if std.mem.replace(mut g.open, .None) is .Some(found) {
+        let o = move found
+        o.store = g.stored(o)
+        o.menu.press(mut g.inventory, mut o.store, g.world.rules, slot, button, input)
+        let worths = o.store.collect(g.world.rules)
+        g.keep_store(o)
+        g.world.pay_out(worths, player.at)
+        let noisy = o.menu.noisy
+        g.open = .Some(move o)
+        g.hand_over()
+        if noisy { let _ = g.world.level.random.next_float() }
+        return
+    }
+    g.own.press(mut g.inventory, mut g.ender, g.world.rules, slot, button, input)
+    g.hand_over()
+    if g.own.noisy { let _ = g.world.level.random.next_float() }
+}
+
+pub fn Play.choose(mut g: Play, slot: u64, entry: i32) {
+    if std.mem.replace(mut g.open, .None) is .Some(found) {
+        let o = move found
+        o.store = g.stored(o)
+        o.menu.choose(mut g.inventory, mut o.store, g.world.rules, slot, entry)
+        g.keep_store(o)
+        g.open = .Some(move o)
+        return
+    }
+    g.own.choose(mut g.inventory, mut g.ender, g.world.rules, slot, entry)
+}
+
+pub fn Play.close(mut g: Play, player: minecraft.player.Player) {
+    g.show_player(player)
+    let .Some(found) = std.mem.replace(mut g.open, .None) else {
+        g.own.close(mut g.inventory, g.world.rules)
+        g.hand_over()
+        return
+    }
+    let o = move found
+    o.menu.close(mut g.inventory, g.world.rules)
+    g.hand_over()
+    if o.ender {
+        if g.ender_at is .Some(id) && g.world.crate_of(id) is .Some(i) { g.world.close_lid(i) }
+        g.ender_at = .None
+    } else {
+        for id in o.ids { if g.world.crate_of(id) is .Some(i) { g.world.close_lid(i) } }
+    }
+    g.world.viewer = .None
+}
+
+fn Play.open_menu(mut g: Play, player: minecraft.player.Player, wanted: minecraft.living.Wanted) {
+    g.world.wanted = .None
+    let nobody: Vec<u64> = []
+    match wanted {
+        .Table(p) => {
+            if g.open.is_some() { g.close(player) }
+            g.open = .Some(Open { menu: minecraft.menu.Menu.crafting(), store: minecraft.store.Store.new(0), ids: move nobody, at: p, table: .Some(g.world.get(p)) })
+        },
+        .Ender(p) => {
+            let i = g.world.crate(p) ?? return
+            let id = g.world.crates.all[i].id
+            g.ender_at = .Some(id)
+            if g.open.is_some() { g.close(player) }
+            g.open = .Some(Open { menu: minecraft.menu.Menu.chest(27), store: g.ender.clone(), ids: move nobody, at: p, ender: true })
+            if g.ender_at is .Some(_) {
+                if g.open is .Some(o) { g.open = .Some(Open { menu: o.menu.clone(), store: o.store.clone(), ids: [id], at: p, ender: true }) }
+                g.world.open_lid(i, g.reach())
+            }
+        },
+        .Store(p) => {
+            if g.world.parts(g.world.get(p), p, false).is_empty() { return }
+            if g.open.is_some() { g.close(player) }
+            let parts = g.world.offered(p)
+            if parts.is_empty() { return }
+            let ids: Vec<u64> = []
+            for i in parts { ids.push(g.world.crates.all[i].id) }
+            let menu = match g.world.crates.all[parts[0]].sort {
+                .Oven => minecraft.menu.Menu.furnace(),
+                .Box => minecraft.menu.Menu.shulker_box(),
+                _ => minecraft.menu.Menu.chest(parts.len() * 27),
+            }
+            g.open = .Some(Open { menu: move menu, store: minecraft.store.Store.new(0), ids: move ids, at: p })
+            for i in parts { g.world.open_lid(i, g.reach()) }
+        },
+    }
+    if g.open is .Some(o) && !o.ids.is_empty() { g.world.viewer = .Some(minecraft.living.Viewer { ids: o.ids.clone(), box: player.box(), reach: g.reach() }) }
+}
+
+fn Play.is_valid(g: Play, player: minecraft.player.Player, o: Open) -> bool {
+    let miner = g.miner(player)
+    if o.table is .Some(state) { return g.world.same(g.world.get(o.at), state) && minecraft.mining.within_reach(miner, o.at, EXTRA) }
+    for id in o.ids {
+        let i = g.world.crate_of(id) ?? return false
+        if !minecraft.mining.within_reach(miner, g.world.crates.all[i].at, EXTRA) { return false }
+    }
+    true
+}
+
+fn Play.check_menu(mut g: Play, player: minecraft.player.Player) {
+    if !g.can_click(player) { g.close(player) }
+}
