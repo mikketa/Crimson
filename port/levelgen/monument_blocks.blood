@@ -1,0 +1,228 @@
+// Port of the outside of net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces.
+// paint() reads lines of boxes, x0,y0,z0,x1,y1,z1 or x,y,z for one block, each line with its block first:
+//   gray, light, dark, lamp and gold fill; water floods up to the sea and leaves air above; cover only replaces water
+//   near <x0,z0,x1,z1> skips the lines up to the next near when the chunk is away from it
+namespace minecraft.monument_blocks
+
+const WING: str = """
+    gray 0,0,0,24,0,20
+    water 0,1,0,24,10,20
+    light 0,1,0,0,1,20 7,5,7,7,5,20 17,5,7,17,5,20 24,1,0,24,1,20 1,1,0,23,1,0 8,5,7,16,5,7 1,2,1,1,2,20 8,6,8,8,6,20 16,6,8,16,6,20 23,2,1,23,2,20
+    light 2,2,1,22,2,1 9,6,8,15,6,8 2,3,2,2,3,20 9,7,9,9,7,20 15,7,9,15,7,20 22,3,2,22,3,20 3,3,2,21,3,2 10,7,9,14,7,9 3,4,3,3,4,20 10,8,10,10,8,20
+    light 14,8,10,14,8,20 21,4,3,21,4,20 4,4,3,20,4,3 11,8,10,13,8,10
+    gray 4,4,4,6,4,20 7,4,4,17,4,6 18,4,4,20,4,20 11,8,11,13,8,20
+    gray 11,1,12,13,7,12 12,1,11,12,7,13
+    light 12,9,12 12,9,15 12,9,18
+"""
+
+const LEFT_DOTS: str = "light 5,5,20 5,5,17 5,5,14 5,5,11 5,5,8 5,5,5 19,5,19 19,5,16 19,5,13 19,5,10 19,5,7 17,5,5 14,5,5 11,5,5 8,5,5 19,5,5"
+const RIGHT_DOTS: str = "light 19,5,20 19,5,17 19,5,14 19,5,11 19,5,8 19,5,5 5,5,19 5,5,16 5,5,13 5,5,10 5,5,7 7,5,5 10,5,5 13,5,5 16,5,5 5,5,5"
+
+const ARCH: str = """
+    light 24,2,5,24,4,5 22,4,5,23,4,5 25,5,5 26,6,5
+    lamp 26,5,5
+    light 33,2,5,33,4,5 34,4,5,35,4,5 32,5,5 31,6,5
+    lamp 31,5,5
+    gray 27,6,5,30,6,5
+"""
+
+const WALLS: str = """
+    near 15,20,42,21
+    gray 15,0,21,42,0,21
+    water 26,1,21,31,3,21
+    gray 21,12,21,36,12,21 17,11,21,40,11,21 16,10,21,41,10,21 15,7,21,42,9,21 16,6,21,41,6,21 17,5,21,40,5,21 21,4,21,36,4,21 22,3,21,26,3,21
+    gray 31,3,21,35,3,21 23,2,21,25,2,21 32,2,21,34,2,21
+    light 28,4,20,29,4,21 27,3,21 30,3,21 26,2,21 31,2,21 25,1,21 32,1,21
+    dark 28,6,21 29,6,21 27,7,21 30,7,21 26,8,21 31,8,21 25,9,21 32,9,21 24,10,21 33,10,21 23,11,21 34,11,21 22,12,21 35,12,21 28,9,21 29,9,21 27,10,21
+    dark 30,10,21 26,11,21 31,11,21 25,12,21 32,12,21 28,12,21 29,12,21 22,8,21 22,9,21 35,8,21 35,9,21 20,8,21 20,9,21 37,8,21 37,9,21 18,8,21 18,9,21
+    dark 39,8,21 39,9,21
+    water 15,13,21,42,15,21 15,1,21,15,6,21 16,1,21,16,5,21 17,1,21,20,4,21 21,1,21,21,3,21 22,1,21,22,2,21 23,1,21,24,1,21 42,1,21,42,6,21
+    water 41,1,21,41,5,21 37,1,21,40,4,21 36,1,21,36,3,21 33,1,21,34,1,21 35,1,21,35,2,21
+    near 21,21,36,36
+    gray 21,0,22,36,0,36
+    water 21,1,22,36,23,36
+    light 21,13,21,36,13,21 21,13,36,36,13,36 21,13,22,21,13,35 36,13,22,36,13,35 22,14,22,35,14,22 22,14,35,35,14,35 22,14,23,22,14,34 35,14,23,35,14,34
+    light 23,15,23,34,15,23 23,15,34,34,15,34 23,15,24,23,15,33 34,15,24,34,15,33 24,16,24,33,16,24 24,16,33,33,16,33 24,16,25,24,16,32 33,16,25,33,16,32
+    gray 25,16,25,32,16,32
+    light 25,17,25,25,19,25 32,17,25,32,19,25 25,17,32,25,19,32 32,17,32,32,19,32 26,20,26 27,21,27
+    lamp 27,20,27
+    light 26,20,31 27,21,30
+    lamp 27,20,30
+    light 31,20,31 30,21,30
+    lamp 30,20,30
+    light 31,20,26 30,21,27
+    lamp 30,20,27
+    gray 28,21,27,29,21,27 27,21,28,27,21,29 28,21,30,29,21,30 30,21,28,30,21,29
+    near 0,21,6,58
+    gray 0,0,21,6,0,57
+    water 0,1,21,6,7,57
+    gray 4,4,21,6,4,53
+    light 0,1,21,0,1,57 1,2,21,1,2,56 2,3,21,2,3,55 3,4,21,3,4,54 5,5,23 5,5,26 5,5,29 5,5,32 5,5,35 5,5,38 5,5,41 5,5,44 5,5,47 5,5,50 5,5,52
+    gray 4,1,52,6,3,52 5,1,51,5,3,53
+    near 51,21,58,58
+    gray 51,0,21,57,0,57
+    water 51,1,21,57,7,57
+    gray 51,4,21,53,4,53
+    light 57,1,21,57,1,57 56,2,21,56,2,56 55,3,21,55,3,55 54,4,21,54,4,54 52,5,23 52,5,26 52,5,29 52,5,32 52,5,35 52,5,38 52,5,41 52,5,44 52,5,47 52,5,50
+    light 52,5,52
+    gray 51,1,52,53,3,52 52,1,51,52,3,53
+    near 0,51,57,57
+    gray 7,0,51,50,0,57
+    water 7,1,51,50,10,57
+    light 1,1,57,56,1,57 2,2,56,55,2,56 3,3,55,54,3,55 4,4,54,53,4,54
+    near 7,21,13,50
+    gray 7,0,21,13,0,50
+    water 7,1,21,13,10,50
+    gray 11,8,21,13,8,53
+    light 7,5,21,7,5,54 8,6,21,8,6,54 9,7,21,9,7,54 10,8,21,10,8,54 12,9,21 12,9,24 12,9,27 12,9,30 12,9,33 12,9,36 12,9,39 12,9,42 12,9,45
+    near 44,21,50,54
+    gray 44,0,21,50,0,50
+    water 44,1,21,50,10,50
+    gray 44,8,21,46,8,53
+    light 50,5,21,50,5,54 49,6,21,49,6,54 48,7,21,48,7,54 47,8,21,47,8,54 45,9,21 45,9,24 45,9,27 45,9,30 45,9,33 45,9,36 45,9,39 45,9,42 45,9,45
+    near 8,44,49,54
+    gray 14,0,44,43,0,50
+    water 14,1,44,43,10,50
+    light 12,9,45 12,9,52 12,9,47 12,9,50 12,10,45 12,10,46 12,10,51 12,10,52 12,11,47 12,11,50 12,12,48 12,12,49 15,9,45 15,9,52 18,9,45 18,9,52 18,9,47
+    light 18,9,50 18,10,45 18,10,46 18,10,51 18,10,52 18,11,47 18,11,50 18,12,48 18,12,49 21,9,45 21,9,52 24,9,45 24,9,52 24,9,47 24,9,50 24,10,45
+    light 24,10,46 24,10,51 24,10,52 24,11,47 24,11,50 24,12,48 24,12,49 27,9,45 27,9,52 30,9,45 30,9,52 33,9,45 33,9,52 33,9,47 33,9,50 33,10,45 33,10,46
+    light 33,10,51 33,10,52 33,11,47 33,11,50 33,12,48 33,12,49 36,9,45 36,9,52 39,9,45 39,9,52 39,9,47 39,9,50 39,10,45 39,10,46 39,10,51 39,10,52
+    light 39,11,47 39,11,50 39,12,48 39,12,49 42,9,45 42,9,52 45,9,45 45,9,52 45,9,47 45,9,50 45,10,45 45,10,46 45,10,51 45,10,52 45,11,47 45,11,50
+    light 45,12,48 45,12,49
+    gray 8,5,54,49,5,54 9,6,54,48,6,54 10,7,54,47,7,54
+    light 11,8,54,46,8,54
+    gray 14,8,44,43,8,53
+    near 14,21,20,43
+    gray 14,0,21,20,0,43
+    water 14,1,22,20,14,43
+    gray 18,12,22,20,12,39
+    light 18,12,21,20,12,21 14,9,21,14,9,43 15,10,21,15,10,42 16,11,21,16,11,41 17,12,21,17,12,40 19,13,23 19,13,26 19,13,29 19,13,32 19,13,35 19,13,38
+    near 37,21,43,43
+    gray 37,0,21,43,0,43
+    water 37,1,22,43,14,43
+    gray 37,12,22,39,12,39
+    light 37,12,21,39,12,21 43,9,21,43,9,43 42,10,21,42,10,42 41,11,21,41,11,41 40,12,21,40,12,40 38,13,23 38,13,26 38,13,29 38,13,32 38,13,35 38,13,38
+    near 15,37,42,43
+    gray 21,0,37,36,0,43
+    water 21,1,37,36,14,43
+    gray 21,12,37,36,12,39
+    light 15,9,43,42,9,43 16,10,42,41,10,42 17,11,41,40,11,41 18,12,40,39,12,40 21,13,38 24,13,38 27,13,38 30,13,38 33,13,38 36,13,38
+"""
+
+const SEA: str = """
+    water -1,0,-1,-1,23,58 58,0,-1,58,23,58 0,0,-1,57,23,-1 0,0,58,57,23,58 -2,2,-2,-2,23,59 59,2,-2,59,23,59 -1,2,-2,58,23,-2 -1,2,59,58,23,59
+    water -3,4,-3,-3,23,60 60,4,-3,60,23,60 -2,4,-3,59,23,-3 -2,4,60,59,23,60 -4,6,-4,-4,23,61 61,6,-4,61,23,61 -3,6,-4,60,23,-4 -3,6,61,60,23,61
+    water -5,8,-5,-5,23,62 62,8,-5,62,23,62 -4,8,-5,61,23,-5 -4,8,62,61,23,62
+"""
+
+fn block_name(word: str) -> str {
+    match word {
+        "gray" => "prismarine",
+        "light" => "prismarine_bricks",
+        "dark" => "dark_prismarine",
+        "lamp" => "sea_lantern",
+        _ => "gold_block",
+    }
+}
+
+fn numbers(word: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for part in word.split(",") { out.push(minecraft.structure_piece.number(part)) }
+    out
+}
+
+fn near(f: minecraft.structure_piece.Frame, x0: i32, z0: i32, x1: i32, z1: i32) -> bool {
+    let a = minecraft.structure_template.local(f.at(x0, 0, z0))
+    let b = minecraft.structure_template.local(f.at(x1, 0, z1))
+    let own = minecraft.structure_template.Box.of_corners(a, b)
+    f.area.meets_area(own.min_x, own.min_z, own.max_x, own.max_z)
+}
+
+fn flood(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, c: [i32; 6]) {
+    let ices = [
+        minecraft.structure_piece.state(l, "ice"), minecraft.structure_piece.state(l, "packed_ice"), minecraft.structure_piece.state(l, "blue_ice"),
+        minecraft.block.WATER,
+    ]
+    for y in c[1]..=c[4] {
+        let placed = if f.box.min_y + y >= l.world.sea_level { minecraft.block.AIR } else { minecraft.block.WATER }
+        for x in c[0]..=c[3] {
+            for z in c[2]..=c[5] {
+                let found = f.get(l, x, y, z)
+                let kept = false
+                for ice in ices { kept = kept || l.terrain.generator.states.same_block(found, ice) }
+                if !kept { f.set(mut l, x, y, z, placed) }
+            }
+        }
+    }
+}
+
+fn cover(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, c: [i32; 6]) {
+    let placed = minecraft.structure_piece.state(l, "prismarine")
+    for y in c[1]..=c[4] {
+        for x in c[0]..=c[3] {
+            for z in c[2]..=c[5] {
+                if f.get(l, x, y, z) == minecraft.block.WATER { f.set(mut l, x, y, z, placed) }
+            }
+        }
+    }
+}
+
+pub fn paint(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, at: [i32; 3], text: str) {
+    let away = false
+    for line in text.lines() {
+        let words = line.trim().split(" ")
+        if words[0] == "near" {
+            let n = numbers(words[1])
+            away = !near(f, n[0] + at[0], n[1] + at[2], n[2] + at[0], n[3] + at[2])
+        }
+        if away || words[0] == "near" || words[0] == "" { continue }
+        let placed = minecraft.structure_piece.state(l, block_name(words[0]))
+        for i in 1..words.len() {
+            let n = numbers(words[i])
+            let far: u64 = if n.len() == 6 { 3 } else { 0 }
+            let c = [n[0] + at[0], n[1] + at[1], n[2] + at[2], n[far] + at[0], n[far + 1] + at[1], n[far + 2] + at[2]]
+            if !near(f, c[0], c[2], c[3], c[5]) { continue }
+            match words[0] {
+                "water" => flood(f, mut l, c),
+                "cover" => cover(f, mut l, c),
+                _ => f.fill(mut l, c, placed, placed),
+            }
+        }
+    }
+}
+
+fn wing(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, x: i32, dots: str) {
+    if !near(f, x, 0, x + 23, 20) { return }
+    paint(f, mut l, [x, 0, 0], WING)
+    paint(f, mut l, [x, 0, 0], dots)
+}
+
+fn feet(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let placed = minecraft.structure_piece.state(l, "prismarine_bricks")
+    for column in 0..7i32 {
+        for row in 0..7i32 {
+            let inner = column != 0 && column != 6 && row != 0 && row != 6
+            if inner || (column == 3 && row == 0) { continue }
+            for x in column * 9..column * 9 + 4 {
+                for z in row * 9..row * 9 + 4 {
+                    f.set(mut l, x, 0, z, placed)
+                    f.down(mut l, x, -1, z, placed)
+                }
+            }
+        }
+    }
+}
+
+pub fn outside(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let top = std.num.max(l.world.sea_level, 64) - f.box.min_y
+    flood(f, mut l, [0, 0, 0, 58, top, 58])
+    wing(f, mut l, 0, LEFT_DOTS)
+    wing(f, mut l, 33, RIGHT_DOTS)
+    if near(f, 22, 5, 35, 17) {
+        paint(f, mut l, [0, 0, 0], "water 25,0,0,32,8,20")
+        for i in 0..4i32 { paint(f, mut l, [0, 0, i * 4], ARCH) }
+    }
+    paint(f, mut l, [0, 0, 0], WALLS)
+    feet(f, mut l)
+    paint(f, mut l, [0, 0, 0], SEA)
+}

@@ -1,15 +1,187 @@
-// Port of net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces.
+// Port of net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces: the graph of rooms, and the rooms that share its cells.
+// A room keeps its place in a grid of 5 x 3 x 5; the three slots after the grid stand for the roof and the wings.
+// Sides are numbered like Direction, so that side ^ 1 is the opposite one.
 namespace minecraft.monument
 
-pub struct Building { box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction }
+pub const DOWN: u64 = 0
+pub const UP: u64 = 1
+pub const NORTH: u64 = 2
+pub const SOUTH: u64 = 3
+pub const WEST: u64 = 4
+pub const EAST: u64 = 5
+const ROOF: u64 = 75
+const LEFT_WING: u64 = 76
+const RIGHT_WING: u64 = 77
+const SOURCE: u64 = 2
+const CORE_CELLS: [u64; 8] = [0, 1, 5, 6, 25, 26, 30, 31]
+
+@derive(Copy)
+pub struct Room { links: [Option<u64>; 6], open: [bool; 6], claimed: bool, source: bool, scan: i32 }
+
+@derive(Copy, Eq)
+pub enum PartKind { Entry, Core, DoubleX, DoubleXy, DoubleY, DoubleYz, DoubleZ, Simple, Top, Wing, Penthouse }
+
+@derive(Copy)
+pub struct Part { kind: PartKind, room: u64, box: minecraft.structure_template.Box, design: i32 }
+
+pub struct Building { box: minecraft.structure_template.Box, facing: minecraft.block.Side, rooms: Vec<Room>, parts: Vec<Part> }
+
+fn slot(x: u64, y: u64, z: u64) -> u64 { y * 25 + z * 5 + x }
+
+fn exists(x: u64, y: u64, z: u64) -> bool { if y == 2 { x >= 1 && x < 4 && z < 2 } else { y < 2 && x < 5 && z < 4 } }
+
+fn connect(mut rooms: Vec<Room>, from: u64, side: u64, to: u64) {
+    rooms[from].links[side] = .Some(to)
+    rooms[to].links[side ^ 1] = .Some(from)
+}
+
+fn finds_source(mut rooms: Vec<Room>, room: u64, scan: i32) -> bool {
+    if rooms[room].source { return true }
+    rooms[room].scan = scan
+    for side in 0..6u64 {
+        let .Some(next) = rooms[room].links[side] else { continue }
+        if rooms[room].open[side] && rooms[next].scan != scan && finds_source(mut rooms, next, scan) { return true }
+    }
+    false
+}
+
+fn close_ways(mut rooms: Vec<Room>, mut r: minecraft.random.RandomSource, order: Vec<u64>) {
+    let scan: i32 = 1
+    for room in order {
+        let closed: i32 = 0
+        for _ in 0..5 {
+            if closed == 2 { break }
+            let side = r.next_int_bounded(6).to_u64()
+            if !rooms[room].open[side] { continue }
+            let .Some(next) = rooms[room].links[side] else { continue }
+            rooms[room].open[side] = false
+            rooms[next].open[side ^ 1] = false
+            let reached = finds_source(mut rooms, room, scan)
+            scan += 1
+            if reached {
+                reached = finds_source(mut rooms, next, scan)
+                scan += 1
+            }
+            if reached { closed += 1 } else {
+                rooms[room].open[side] = true
+                rooms[next].open[side ^ 1] = true
+            }
+        }
+    }
+}
+
+fn graph(mut rooms: Vec<Room>, mut r: minecraft.random.RandomSource, mut order: Vec<u64>) -> u64 {
+    for _ in 0..=RIGHT_WING { rooms.push(Room { links: [.None; 6], open: [false; 6], claimed: false, source: false, scan: 0 }) }
+    for y in 0..3u64 {
+        for z in 0..5u64 {
+            for x in 0..5u64 {
+                if !exists(x, y, z) { continue }
+                let own = slot(x, y, z)
+                order.push(own)
+                if exists(x + 1, y, z) { connect(mut rooms, own, EAST, slot(x + 1, y, z)) }
+                if exists(x, y + 1, z) { connect(mut rooms, own, UP, slot(x, y + 1, z)) }
+                if exists(x, y, z + 1) { connect(mut rooms, own, NORTH, slot(x, y, z + 1)) }
+            }
+        }
+    }
+    connect(mut rooms, slot(2, 2, 0), UP, ROOF)
+    connect(mut rooms, slot(0, 1, 0), SOUTH, LEFT_WING)
+    connect(mut rooms, slot(4, 1, 0), SOUTH, RIGHT_WING)
+    rooms[SOURCE].source = true
+    let core = slot(r.next_int_bounded(4).to_u64(), 0, 2)
+    for cell in CORE_CELLS { rooms[core + cell].claimed = true }
+    for i in 0..=ROOF {
+        for side in 0..6u64 { rooms[i].open[side] = rooms[i].links[side].is_some() }
+    }
+    for i in ROOF..=RIGHT_WING { rooms[i].claimed = true }
+    minecraft.jigsaw.shuffle(mut order, mut r)
+    close_ways(mut rooms, mut r, order)
+    rooms[SOURCE].claimed = true
+    core
+}
+
+fn free(rooms: Vec<Room>, room: u64, side: u64) -> Option<u64> {
+    if !rooms[room].open[side] { return .None }
+    let .Some(next) = rooms[room].links[side] else { return .None }
+    if rooms[next].claimed { .None } else { .Some(next) }
+}
+
+fn fit(mut rooms: Vec<Room>, room: u64) -> PartKind {
+    rooms[room].claimed = true
+    for pair in [(EAST, PartKind.DoubleXy), (NORTH, PartKind.DoubleYz)] {
+        let .Some(beside) = free(rooms, room, pair.0) else { continue }
+        let .Some(above) = free(rooms, room, UP) else { continue }
+        let .Some(corner) = free(rooms, beside, UP) else { continue }
+        for taken in [beside, above, corner] { rooms[taken].claimed = true }
+        return pair.1
+    }
+    for pair in [(NORTH, PartKind.DoubleZ), (EAST, PartKind.DoubleX), (UP, PartKind.DoubleY)] {
+        let .Some(next) = free(rooms, room, pair.0) else { continue }
+        rooms[next].claimed = true
+        return pair.1
+    }
+    for side in 1..6u64 { if rooms[room].open[side] { return .Simple } }
+    .Top
+}
+
+fn size(kind: PartKind) -> [i32; 3] {
+    match kind {
+        .Core => [2, 2, 2],
+        .DoubleX => [2, 1, 1],
+        .DoubleXy => [2, 2, 1],
+        .DoubleY => [1, 2, 1],
+        .DoubleYz => [1, 2, 2],
+        .DoubleZ => [1, 1, 2],
+        _ => [1, 1, 1],
+    }
+}
+
+fn frame(box: minecraft.structure_template.Box, facing: minecraft.block.Side, area: minecraft.structure_template.Box) -> minecraft.structure_piece.Frame {
+    minecraft.structure_piece.Frame { box: box, area: area, facing: .Some(facing) }
+}
+
+fn Building.span(b: Building, c: [i32; 6]) -> minecraft.structure_template.Box {
+    let f = frame(b.box, b.facing, b.box)
+    let near = minecraft.structure_template.local(f.at(c[0], c[1], c[2]))
+    let far = minecraft.structure_template.local(f.at(c[3], c[4], c[5]))
+    minecraft.structure_template.Box.of_corners(near, far)
+}
+
+fn Building.add(mut b: Building, kind: PartKind, room: u64, design: i32 = 0) {
+    let s = size(kind)
+    let x = 9 + (room % 5).to_i32() * 8
+    let y = (room / 25).to_i32() * 4
+    let z = 22 + (room / 5 % 5).to_i32() * 8
+    let box = b.span([x, y, z, x + s[0] * 8 - 1, y + s[1] * 4 - 1, z + s[2] * 8 - 1])
+    b.parts.push(Part { kind: kind, room: room, box: box, design: design })
+}
 
 pub fn generate(mut r: minecraft.random.RandomSource, x: i32, z: i32) -> Building {
     let box = minecraft.structure_template.Box { min_x: x, min_y: 39, min_z: z, max_x: x + 57, max_y: 61, max_z: z + 57 }
-    Building { box: box, facing: .North }
+    let b = Building { box: box, facing: minecraft.survival.HORIZONTAL[r.next_int_bounded(4).to_u64()], rooms: [], parts: [] }
+    let order: Vec<u64> = []
+    let core = graph(mut b.rooms, mut r, mut order)
+    b.add(.Entry, SOURCE)
+    b.add(.Core, core)
+    for room in order {
+        if b.rooms[room].claimed { continue }
+        let kind = fit(mut b.rooms, room)
+        b.add(kind, room, if kind == .Simple { r.next_int_bounded(3) } else { 0 })
+    }
+    let design = r.next_int() & 1
+    b.parts.push(Part { kind: .Wing, room: LEFT_WING, box: b.span([1, 1, 1, 23, 8, 21]), design: design })
+    b.parts.push(Part { kind: .Wing, room: RIGHT_WING, box: b.span([34, 1, 1, 56, 8, 21]), design: design ^ 1 })
+    b.parts.push(Part { kind: .Penthouse, room: ROOF, box: b.span([22, 13, 22, 35, 17, 35]), design: 0 })
+    b
 }
 
 pub fn Building.place(
     mut b: Building, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
-) {}
+) {
+    minecraft.monument_blocks.outside(frame(b.box, b.facing, area), mut l)
+    for part in b.parts {
+        if part.box.meets(area) { minecraft.monument_rooms.place(frame(part.box, b.facing, area), mut l, mut random, b.rooms, part) }
+    }
+}
 
-pub fn Building.save(p: Building) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }
+pub fn Building.save(b: Building) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("omb", b.box, .Some(b.facing), 0) }
