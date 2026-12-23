@@ -1,5 +1,6 @@
 // The game's side of parity/bodies.blood: items on the ground, falling blocks, experience orbs and primed TNT, ticked by ServerLevel.tickNonPassenger.
 // The game seeds the dice of an entity with the clock. Here they are seeded with its number when it enters the world, and the draws of its constructor are done again.
+// The shape of flowing fluid that rays hit depends on what lay above the first one the game ever looked at. Here nothing did.
 // The player is on the list of players, so that orbs follow them, but not among the entities. Blasts push a stand-in of the same size instead.
 import java.lang.reflect.*;
 import java.util.*;
@@ -19,7 +20,9 @@ import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.entity.*;
 import net.minecraft.world.level.levelgen.*;
+import net.minecraft.world.level.material.*;
 import net.minecraft.world.phys.*;
+import net.minecraft.world.phys.shapes.*;
 
 public class BodiesOracle extends AliveOracle {
     static final String[] BRUSHED = "air air air air air air stone stone water water lava slime_block honey_block ice blue_ice soul_sand cobweb powder_snow fire soul_fire cactus water_cauldron powder_snow_cauldron lava_cauldron oak_pressure_plate stone_pressure_plate light_weighted_pressure_plate heavy_weighted_pressure_plate red_bed oak_slab oak_stairs oak_fence cobblestone_wall oak_fence_gate farmland dirt_path snow big_dripleaf redstone_ore ladder scaffolding hay_block pointed_dripstone short_grass chest iron_chain lily_pad bubble_column shelf_mushroom sweet_berry_bush campfire magma_block torch sand".split(" ");
@@ -76,6 +79,11 @@ public class BodiesOracle extends AliveOracle {
         for (Method m : manager.getClass().getDeclaredMethods()) {
             if (!m.getName().equals("updateChunkStatus") || m.getParameterTypes()[1] != FullChunkStatus.class) continue;
             for (int x = -2; x <= 1; x++) for (int z = -2; z <= 1; z++) m.invoke(manager, new ChunkPos(x, z), FullChunkStatus.ENTITY_TICKING);
+        }
+        for (net.minecraft.world.level.material.Fluid fluid : net.minecraft.core.registries.BuiltInRegistries.FLUID) {
+            if (!(fluid instanceof FlowingFluid flowing)) continue;
+            Map<FluidState, VoxelShape> shapes = (Map<FluidState, VoxelShape>) field(FlowingFluid.class, "shapes").get(flowing);
+            for (FluidState state : fluid.getStateDefinition().getPossibleStates()) shapes.put(state, Shapes.box(0.0, 0.0, 0.0, 1.0, state.getOwnHeight(), 1.0));
         }
         ticking = (EntityTickList) field(ServerLevel.class, "entityTickList").get(level);
         players = (List<ServerPlayer>) field(ServerLevel.class, "players").get(level);
