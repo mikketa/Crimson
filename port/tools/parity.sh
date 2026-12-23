@@ -5,7 +5,9 @@
 #   MC_JAVA  a Java 25+ JDK
 # Whole worlds are written SEED:RADIUS@X,Z[:DIMENSION]. Small ones hold a case that others miss: 4 mobs above and below y 0 in one chunk, 12 a border section
 # without light in the End, 13 a tie between two biomes of the Nether. tools/sweep.sh compares many more.
-# After the builds, four independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
+# After the builds, independent lanes run side by side. Each prints its results once all are done, and one failure fails everything.
+# What Oracle prints depends only on the jar, the libraries, the JDK, the oracles and their inputs, so it is kept in a cache named after their hash.
+#   PARITY_FRESH=1  computes it again
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ref="$HOME/.local/share/tacz-reference/bench"
@@ -13,6 +15,9 @@ MC_JAR="${MC_JAR:-$ref/minecraft/versions/26.3/26.3.jar}"
 MC_LIBS="${MC_LIBS:-$ref/minecraft/libraries}"
 MC_JAVA="${MC_JAVA:-$ref/jdk}"
 blood="${BLOOD:-$HOME/.blood/bin/blood}"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/crimson-parity"
+long_options="-XX:+UseParallelGC"
+export JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS:--XX:TieredStopAtLevel=1 -XX:+UseSerialGC}"
 seed=42
 radius=6
 out="$(mktemp -d)"
@@ -24,15 +29,25 @@ build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
 (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table/blocks data/minecraft/predicate data/minecraft/tags/item)
 wait "$build"
-mkdir -p "$out/saves" "$out/sizes"
+mkdir -p "$out/saves" "$out/sizes" "$out/far" "$cache"
+key="$({ find "$MC_LIBS" -name '*.jar' -printf '%f %s\n' | LC_ALL=C sort; "$MC_JAVA/bin/java" -version 2>&1; echo "$JDK_JAVA_OPTIONS"; sha256sum < "$MC_JAR"; sha256sum tools/*.java parity/*.txt; } | sha256sum | cut -c1-32)"
+find "$cache" -type f -mtime +30 -delete
 
 compare() {
     local lane="$1"
     shift
-    "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity "$@" > "$out/$lane.java" 2> "$out/$lane.log" &
-    local java=$!
+    local kept="$cache/$key.$lane" java=""
+    if [ -z "${PARITY_FRESH:-}" ] && [ -s "$kept" ]; then
+        cp "$kept" "$out/$lane.java"
+    else
+        "$MC_JAVA/bin/java" -cp "$out:$cp" Oracle parity "$@" > "$out/$lane.java" 2> "$out/$lane.log" &
+        java=$!
+    fi
     "$out/crimson" parity "$out/data" parity "$@" > "$out/$lane.blood"
-    wait "$java" || { tail -30 "$out/$lane.log"; exit 1; }
+    if [ -n "$java" ]; then
+        wait "$java" || { tail -30 "$out/$lane.log"; exit 1; }
+        cp "$out/$lane.java" "$kept.$$" && mv "$kept.$$" "$kept"
+    fi
     local total
     total=$(wc -l < "$out/$lane.java")
     [ "$total" -gt 0 ] || { echo "the Java reference is empty"; exit 1; }
@@ -59,26 +74,32 @@ whole() {
     grep -oE 'whole: .*' "$out/whole_$lane.log"
 }
 
-values() {
-    compare values numbers ground structures
-    whole values 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether
-}
+numbers() { compare numbers numbers; }
 
-play() {
-    compare play play
-    MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"
-}
+ground() { compare ground ground; }
 
-decorated() {
-    compare decorated features more_features spawn
-    MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"
-    whole decorated 25:4@0,0
-}
+structures() { compare structures structures; }
+
+corners() { whole corners 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether; }
+
+play() { compare play play; }
+
+saves() { MC_JAVA="$MC_JAVA" ./tools/save.sh "$out" "$cp"; }
+
+features() { compare features features more_features spawn; }
+
+view() { MC_JAVA="$MC_JAVA" ./tools/view.sh "$out" "$cp" "$MC_JAR"; }
+
+decorated() { whole decorated 25:4@0,0; }
+
+settled() { whole settled 23:4@0,0; }
 
 world() {
-    "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius" --bare
+    "$out/crimson" world "$out/data" "$seed" "$out/saves/crimson" "$radius" --bare &
+    local save=$!
     "$out/crimson" parity-world "$out/data" "$seed" "$radius" "$out/sizes" > "$out/world_blood.txt"
-    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
+    wait "$save"
+    (cd "$out" && JDK_JAVA_OPTIONS="$long_options" "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle saves/crimson "$radius" sizes world_java.txt > world.log 2>&1) \
         || { grep -v WARNING "$out/world.log" | tail -30; exit 1; }
     if cmp -s "$out/world_java.txt" "$out/world_blood.txt"; then
         echo "saved world: $(wc -l < "$out/world_java.txt") values read by the game, all bit-identical"
@@ -88,30 +109,28 @@ world() {
         { diff "$out/world_java.txt" "$out/world_blood.txt" || true; } | head -12
         exit 1
     fi
-    whole world 23:4@0,0
 }
 
 far() {
-    local far=() world far_seed preset
-    for world in 0:normal -4172144997902289642:amplified 987654321:large_biomes; do
-        far_seed="${world%:*}"
-        preset="minecraft:${world#*:}"
-        "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" --bare > /dev/null
-        "$out/crimson" parity-far "$out/data" "$far_seed" "$out/far/$far_seed" 12 "$preset"
-        far+=("saves/$far_seed" "$preset" "far/$far_seed")
-    done
-    (cd "$out" && "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle far "${far[@]}" > far.log 2>&1) \
-        || { grep -v WARNING "$out/far.log" | tail -30; exit 1; }
-    grep -oE 'generated: .*' "$out/far.log"
+    local lane="$1" far_seed="$2" preset="minecraft:$3"
+    "$out/crimson" world "$out/data" "$far_seed" "$out/saves/$far_seed" 0 --preset "$preset" --bare > /dev/null
+    "$out/crimson" parity-far "$out/data" "$far_seed" "$out/far/$far_seed" 12 "$preset"
+    (cd "$out" && JDK_JAVA_OPTIONS="$long_options" "$MC_JAVA/bin/java" -cp "$out:$cp" WorldOracle far "saves/$far_seed" "$preset" "far/$far_seed" > "$lane.log" 2>&1) \
+        || { grep -v WARNING "$out/$lane.log" | tail -30; exit 1; }
+    grep -oE 'generated: .*' "$out/$lane.log"
 }
 
-scenes() {
-    far
-    MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"
-    MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"
-}
+far_normal() { far far_normal 0 normal; }
 
-lanes=(values play decorated world scenes)
+far_amplified() { far far_amplified -4172144997902289642 amplified; }
+
+far_large() { far far_large 987654321 large_biomes; }
+
+light() { MC_JAVA="$MC_JAVA" ./tools/light.sh "$out" "$cp"; }
+
+mesh() { MC_JAVA="$MC_JAVA" ./tools/mesh.sh "$out" "$cp" "$MC_JAR"; }
+
+lanes=(numbers ground structures corners play saves features view decorated world settled far_normal far_amplified far_large light mesh)
 jobs=()
 for lane in "${lanes[@]}"; do
     (SECONDS=0; "$lane"; echo "$lane: done in $SECONDS s") > "$out/$lane.lane" 2>&1 &
