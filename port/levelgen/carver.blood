@@ -318,30 +318,10 @@ pub struct Carvers {
     seed: i64
     list: Vec<Carver>
     by_biome: Vec<Vec<u64>>
-    uncarvable: Vec<minecraft.block.State>
+    uncarvable: minecraft.block_tags.BlockSet
     grass_block: minecraft.block.State
     mycelium: minecraft.block.State
     dirt: minecraft.block.State
-}
-
-fn block_tag(root: str, name: str, mut states: minecraft.block.States, mut out: Vec<minecraft.block.State>)
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
-{
-    let id = minecraft.density_json.qualified(name)
-    let colon = id.find(":")?
-    let space = id[0..colon]
-    let path = id[colon + 1..id.len()]
-    let text = std.sys.Fs.read_text("$root/$space/tags/block/$path.json")?
-    let bytes = std.bytes.of_str(text)
-    let values = std.json.Cursor.new(bytes).field("values")?
-    while values.next_elem()? is .Some(v) {
-        let entry = if v.kind()? == std.json.Kind.Object { v.field("id")?.as_str()? } else { v.as_str()? }
-        if entry.starts_with("#") {
-            block_tag(root, entry[1..entry.len()], mut states, mut out)?
-        } else {
-            out.push(states.intern(minecraft.density_json.qualified(entry)))
-        }
-    }
 }
 
 struct Known { list: Vec<Carver>, names: Map<str, u64> }
@@ -384,8 +364,8 @@ pub fn Carvers.load(
         }
         by_biome.push(move own)
     }
-    let uncarvable: Vec<minecraft.block.State> = []
-    block_tag(l.root, "minecraft:uncarvable", mut states, mut uncarvable)?
+    let tags = minecraft.block_tags.Tags.new(l.root)
+    let uncarvable = tags.get(states, "minecraft:uncarvable")?
     let Known { list, .. } = move known
     Carvers {
         seed: seed, list: move list, by_biome: move by_biome, uncarvable: move uncarvable

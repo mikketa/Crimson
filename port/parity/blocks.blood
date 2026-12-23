@@ -1,0 +1,182 @@
+// Every block state and every block tag, in the same order as tools/BlocksOracle.java.
+// What is long is hashed for each block; the answers about light, fluids and shapes are printed packed for each state.
+namespace minecraft.blocks_parity
+
+const INVALID: u64 = 99999
+const COMMON: [str; 8] = ["cave_air", "void_air", "oak_leaves", "cobweb", "powder_snow", "water", "oak_sign", "short_grass"]
+const TEXTS: [str; 25] = [
+    "\"minecraft:nothing\"", "\"\"", "\":stone\"", "\"Stone\"", "\"other:stone\"", "3", "[]", "{}", "{\"id\":3}", "{\"properties\":{}}",
+    "{\"Name\":\"minecraft:stone\"}", "{\"id\":\"nothing\"}", "{\"id\":\"stone\",\"properties\":{\"axis\":\"x\"}}",
+    "{\"id\":\"oak_log\",\"properties\":{\"axis\":\"X\"}}", "{\"id\":\"wheat\",\"properties\":{\"age\":\"007\"}}",
+    "{\"id\":\"wheat\",\"properties\":{\"age\":\"+7\"}}", "{\"id\":\"wheat\",\"properties\":{\"age\":\"-0\"}}",
+    "{\"id\":\"wheat\",\"properties\":{\"age\":\"-1\"}}", "{\"id\":\"wheat\",\"properties\":{\"age\":\"8\"}}",
+    "{\"id\":\"wheat\",\"properties\":{\"age\":\"4294967301\"}}", "{\"id\":\"wheat\",\"properties\":{\"age\":\"+\"}}",
+    "{\"id\":\"wheat\",\"properties\":{\"age\":\"7 \"}}", "{\"id\":\"wheat\",\"properties\":{\"age\":\"\"}}",
+    "{\"id\":\"oak_sign\",\"properties\":{\"rotation\":\"-0\"}}",
+    "{\"id\":\"oak_sign\",\"properties\":{\"rotation\":3,\"waterlogged\":\"true\"}}",
+]
+
+fn text_hash(s: str) -> u64 { minecraft.random.java_hash(s).to_i64().to_u64() }
+
+pub fn name_hashes(states: minecraft.block.States) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(states.len())
+    for id in 0..states.len() { out.push(text_hash(states.name(states.at(id)))) }
+    out
+}
+
+fn parsed(states: minecraft.block.States, text: str) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let state = try { states.read(std.json.Cursor.new(bytes))? } catch {
+        std.json.Bad { .. } => return INVALID,
+        std.NotFound {} => return INVALID,
+    }
+    state.id.to_u64()
+}
+
+fn answers(s: minecraft.block.States, b: minecraft.block.State) -> u64 {
+    let f = s.fluid(b)
+    let kind: u64 = match f.kind {
+        .Empty => 0,
+        .Water => 1,
+        .FlowingWater => 2,
+        .Lava => 3,
+        .FlowingLava => 4,
+    }
+    let bits: u64 = 0
+    for yes in [
+        b.is_air(), s.passes_skylight(b), s.solid_render(b), s.occludes(b), s.shapes_light(b), s.full_collision(b), s.legacy_solid(b)
+        s.replaceable(b), s.ticks_randomly(b), b.is_fluid(), b.is_solid(), !b.is_air(), b.blocks_motion()
+        b.blocks_motion() || b.is_fluid(), b.blocks_motion_no_leaves() || b.is_fluid(), f.falling
+    ] { bits = bits * 2 + (if yes { 1 } else { 0 }) }
+    ((bits * 8 + kind) * 16 + f.amount.to_u64()) * 256 + (s.light(b) * 16 + s.dampening(b)).to_u64()
+}
+
+fn sides(s: minecraft.block.States, b: minecraft.block.State) -> u64 {
+    let bits: u64 = 0
+    let all: [minecraft.block.Side; 6] = [.Down, .Up, .North, .South, .West, .East]
+    let supports: [minecraft.block.Support; 3] = [.Full, .Center, .Rigid]
+    for side in all {
+        for support in supports { bits = bits * 2 + (if s.sturdy(b, side, support) { 1 } else { 0 }) }
+    }
+    bits
+}
+
+fn dump_block(mut b: std.bytes.Bytes, s: minecraft.block.States, index: u64) {
+    let block: view minecraft.block.Block = s.blocks[index]
+    minecraft.parity.line(mut b, "block", text_hash(block.name))
+    let default = s.intern(block.name)
+    minecraft.parity.line(mut b, "block_default", default.id.to_u64())
+    let properties = s.properties(default)
+    let names: u64 = 0
+    let saved: u64 = 0
+    let read: u64 = 0
+    let changed: u64 = 0
+    let id = block.first
+    while id < s.len() && s.block(s.at(id)) == index {
+        let state = s.at(id)
+        minecraft.parity.line(mut b, "state", answers(s, state))
+        minecraft.parity.line(mut b, "state_sides", sides(s, state))
+        let all: str = ""
+        for p in properties {
+            let value = s.get(state, p.name) ?? "none"
+            names = minecraft.parity.mix(minecraft.parity.mix(names, text_hash(p.name)), text_hash(value))
+            if !all.is_empty() { all.push(",") }
+            all.push("\"${p.name}\":\"$value\"")
+            read = minecraft.parity.mix(read, parsed(s, "{\"id\":\"${block.name}\",\"properties\":{\"${p.name}\":\"$value\",\"other\":\"1\"}}"))
+            for v in p.values { changed = minecraft.parity.mix(changed, s.with(state, p.name, v).id.to_u64()) }
+        }
+        read = minecraft.parity.mix(read, parsed(s, "{\"id\":\"${block.name}\",\"properties\":{$all}}"))
+        saved = minecraft.parity.mix(saved, minecraft.world_parity.tag_hash(s.tag(state)))
+        id += 1
+    }
+    minecraft.parity.line(mut b, "block_states", id - block.first)
+    minecraft.parity.line(mut b, "block_properties", names)
+    minecraft.parity.line(mut b, "block_saved", saved)
+    minecraft.parity.line(mut b, "block_changed", changed)
+    let short = block.name[10..block.name.len()]
+    for text in ["\"${block.name}\"", "\"$short\"", "{\"id\":\"$short\"}", "{\"id\":\"$short\",\"properties\":3}"] {
+        read = minecraft.parity.mix(read, parsed(s, text))
+    }
+    for p in properties {
+        for bad in ["\"nope\"", "1", "true", "null"] {
+            read = minecraft.parity.mix(read, parsed(s, "{\"id\":\"$short\",\"properties\":{\"${p.name}\":$bad}}"))
+        }
+    }
+    minecraft.parity.line(mut b, "block_read", read)
+}
+
+fn tag_names(folder: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(folder)? {
+        if e.name.ends_with(".json") {
+            out.push("$prefix${e.name[0..e.name.len() - 5]}")
+        } else {
+            tag_names("$folder/${e.name}", "$prefix${e.name}/", mut out)?
+        }
+    }
+}
+
+fn dump_scattered(mut b: std.bytes.Bytes, s: minecraft.block.States) {
+    let c = minecraft.chunk.Chunk.new(0, 0, -64, 384)
+    let common: Vec<minecraft.block.State> = []
+    for name in COMMON { common.push(s.intern(name)) }
+    let r = minecraft.random.RandomSource.xoroshiro(7)
+    for _ in 0..60000u64 {
+        let x = r.next_int_bounded(16)
+        let y = r.next_int_bounded(384) - 64
+        let z = r.next_int_bounded(16)
+        let state = match r.next_int_bounded(4) {
+            0 => minecraft.block.AIR,
+            1 => common[r.next_int_bounded(8).to_u64()],
+            _ => s.at(r.next_int_bounded(s.len().to_i32()).to_u64()),
+        }
+        c.set(x, y, z, state)
+    }
+    minecraft.world_parity.dump_chunk(mut b, c, s)
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let s = minecraft.block.States.new()
+    minecraft.parity.line(mut b, "blocks", s.blocks.len())
+    minecraft.parity.line(mut b, "states", s.len())
+    for i in 0..s.blocks.len() { dump_block(mut b, s, i) }
+    for text in TEXTS { minecraft.parity.line(mut b, "state_read", parsed(s, text)) }
+    dump_scattered(mut b, s)
+    let tags = minecraft.block_tags.Tags.new(root)
+    let names: Vec<str> = []
+    tag_names("$root/minecraft/tags/block", "", mut names)?
+    names.sort()
+    for name in names {
+        let set = tags.get(s, name)?
+        minecraft.parity.line(mut b, "tag", text_hash(name))
+        minecraft.parity.line(mut b, "tag_size", set.blocks.len())
+        let hash: u64 = 0
+        for block in set.blocks { hash = minecraft.parity.mix(hash, text_hash(s.blocks[block].name)) }
+        minecraft.parity.line(mut b, "tag_blocks", hash)
+        hash = 0
+        for id in 0..s.len() {
+            if set.contains(s.at(id)) { hash = minecraft.parity.mix(hash, id) }
+        }
+        minecraft.parity.line(mut b, "tag_states", hash)
+    }
+}
+
+test "constants match the registry" {
+    let s = minecraft.block.States.new()
+    assert s.intern("minecraft:air") == minecraft.block.AIR
+    assert s.intern("minecraft:stone") == minecraft.block.STONE
+    assert s.intern("minecraft:water") == minecraft.block.WATER
+    assert s.intern("minecraft:lava") == minecraft.block.LAVA
+    assert s.intern("minecraft:powder_snow") == minecraft.block.POWDER_SNOW
+}
+
+test "properties are changed by name and refused when they don't exist" {
+    let s = minecraft.block.States.new()
+    let slab = s.with(s.intern("oak_slab"), "waterlogged", "true")
+    assert slab.is_fluid() && s.name(slab) == "minecraft:oak_slab"
+    assert s.get(slab, "type") == .Some("bottom")
+    assert s.try_with(slab, "type", "middle") is .None
+    assert s.try_with(slab, "axis", "x") is .None
+    assert s.find("minecraft:nothing") is .None
+}

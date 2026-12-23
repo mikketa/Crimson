@@ -42,12 +42,12 @@ pub fn Chunk.surface(c: Chunk, x: i32, z: i32) -> i32 { c.world_surface[(x + z *
 
 fn Chunk.updated_height(c: Chunk, current: i32, x: i32, y: i32, z: i32, solid_only: bool) -> i32 {
     let state = c.get(x, y, z)
-    if state.blocks_motion() || (!solid_only && state != minecraft.block.AIR) { return if y >= current { y + 1 } else { current } }
+    if state.blocks_motion() || (!solid_only && !state.is_air()) { return if y >= current { y + 1 } else { current } }
     if y != current - 1 { return current }
     let below = y - 1
     while below >= c.min_y {
         let next = c.get(x, below, z)
-        if next.blocks_motion() || (!solid_only && next != minecraft.block.AIR) { return below + 1 }
+        if next.blocks_motion() || (!solid_only && !next.is_air()) { return below + 1 }
         below -= 1
     }
     c.min_y

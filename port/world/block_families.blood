@@ -1,0 +1,684 @@
+// Block families: the properties of their states and what each state does, like the block classes of the game.
+// A family starts with its name, the family that it extends after `<`, then its properties as name:values=default.
+// Values are listed, or named: b for booleans, h for horizontal directions, d for all directions, o for orientations.
+// Indented lines add words to the states that match the conditions before `?`. The words describe:
+//   shapes: outline (fills the block), collision (same), occludes, shaped (its shape stops light),
+//     full, center and rigid (sides that support other blocks, by first letter)
+//   light: clear, sky and shade (skylight goes through always, without water, never), dark, light=N, level
+//   fluids: water, lava, flows, falling
+//   others: air, replaceable, ticks (randomly), solid, and passable or leaves for solid blocks that heightmaps treat apart
+namespace minecraft.block_families
+
+const TEXT: str = """
+    air
+      air replaceable
+    cube
+      outline collision occludes solid full=dunswe
+    frame
+      outline collision solid full=dunswe
+    empty
+    replaceable
+      replaceable
+    solid
+      solid
+    pillar <cube axis:x|y|z=y
+    snowy <cube snowy:b=false
+    sapling stage:0|1
+      ticks
+    mangrove_propagule <sapling age:0..4 hanging:b=false waterlogged
+    liquid level:0..15
+      outline replaceable flows
+    brushable <cube dusted:0..3
+    mangrove_roots <frame waterlogged
+    leaves distance:1..7=7 persistent:b=false waterlogged
+      outline collision solid leaves
+      distance=7 persistent=false ? ticks
+    glass <frame
+      clear
+    grate <glass waterlogged
+      falling
+    dispenser <cube facing:d triggered:b=false
+    note_block <cube instrument:harp|basedrum|snare|hat|bass|flute|bell|guitar|chime|xylophone|iron_xylophone|cow_bell|didgeridoo|bit|banjo|pling|trumpet|trumpet_exposed|trumpet_oxidized|trumpet_weathered|zombie|skeleton|creeper|dragon|wither_skeleton|piglin|custom_head note:0..24 powered:b=false
+    bed facing:h occupied:b=false part:head|foot=foot
+      solid
+    straw_bed <bed
+      full=d
+    straight_rail powered:b=false shape:north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south waterlogged
+    rail shape:north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south|south_east|south_west|north_west|north_east waterlogged
+    piston extended:b=false facing:d
+      occludes solid
+      extended=false ? outline collision full=dunswe
+      extended=true ? shaped
+      facing=north ? full=s center=duwe
+      facing=east ? full=w center=duns
+      facing=south ? full=n center=duwe
+      facing=west ? full=e center=duns
+      facing=up ? full=d center=nswe
+      facing=down ? full=u
+    piston_head facing:d short:b=false type:normal|sticky
+      occludes shaped solid
+      facing=north ? full=n
+      facing=east ? full=e
+      facing=south ? full=s
+      facing=west ? full=w
+      facing=up ? full=u center=d
+      facing=down ? full=d center=u
+    moving_piston <solid facing:d type:normal|sticky
+    seagrass <replaceable
+      water
+    tall_seagrass <seagrass half:upper|lower=lower
+    stairs facing:h half:top|bottom=bottom shape:straight|inner_left|inner_right|outer_left|outer_right waterlogged
+      occludes shaped solid
+      half=top ? full=u
+      half=bottom ? full=d
+      facing=north shape=straight|inner_left|inner_right ? full=n
+      facing=south shape=straight|inner_left|inner_right ? full=s
+      facing=west shape=straight|inner_left|inner_right ? full=w
+      facing=east shape=straight|inner_left|inner_right ? full=e
+      facing=north shape=inner_left ? full=w
+      facing=north shape=inner_right ? full=e
+      facing=south shape=inner_left ? full=e
+      facing=south shape=inner_right ? full=w
+      facing=west shape=inner_left ? full=s
+      facing=west shape=inner_right ? full=n
+      facing=east shape=inner_left ? full=n
+      facing=east shape=inner_right ? full=s
+    slab type:top|bottom|double=bottom waterlogged
+      occludes solid
+      type=top ? shaped full=u
+      type=bottom ? shaped full=d
+      type=double ? outline collision full=dunswe
+    tnt <cube unstable:b=false
+    chiseled_bookshelf <cube facing:h slot_0_occupied:b=false slot_1_occupied:b=false slot_2_occupied:b=false slot_3_occupied:b=false slot_4_occupied:b=false slot_5_occupied:b=false
+    wall_attached facing:h
+    back_supported <wall_attached
+      facing=north ? full=s
+      facing=south ? full=n
+      facing=west ? full=e
+      facing=east ? full=w
+    shelf <back_supported powered:b=false side_chain:unconnected|right|center|left waterlogged
+      occludes shaped solid
+    fire <replaceable age:0..15 east:b=false north:b=false south:b=false up:b=false west:b=false
+    creaking_heart <cube axis:x|y|z=y creaking_heart_state:uprooted|dormant|awake natural:b=false
+    chest facing:h type:single|left|right waterlogged
+      occludes solid center=d
+      facing=north type=left ? center=e
+      facing=north type=right ? center=w
+      facing=south type=left ? center=w
+      facing=south type=right ? center=e
+      facing=west type=left ? center=n
+      facing=west type=right ? center=s
+      facing=east type=left ? center=s
+      facing=east type=right ? center=n
+    redstone_wire east:up|side|none=none north:up|side|none=none power:0..15 south:up|side|none=none west:up|side|none=none
+    crop age:0..7
+      age=0..6 ? ticks
+    stem age:0..7
+      ticks
+    small_crop age:0..3
+      age=0..2 ? ticks
+    low_block
+      occludes shaped solid full=d center=nswe
+    farmland <low_block moisture:0..7
+      ticks
+    horizontal_cube <cube facing:h
+    furnace <horizontal_cube lit:b=false
+      lit=true ? light=13
+    sign rotation:0..15=8 waterlogged
+      solid passable
+    wall_sign facing:h waterlogged
+      solid passable
+    hanging_sign attached:b=false rotation:0..15=8 waterlogged
+      solid center=d
+      rotation=1..3|5..7|9..11|13..15 ? center=u
+    wall_hanging_sign facing:h waterlogged
+      solid center=du
+    door facing:h half:upper|lower=lower hinge:left|right open:b=false powered:b=false
+      solid
+      facing=north open=false ? full=s
+      facing=south open=false ? full=n
+      facing=west open=false ? full=e
+      facing=east open=false ? full=w
+      facing=north hinge=left open=true ? full=w
+      facing=north hinge=right open=true ? full=e
+      facing=south hinge=left open=true ? full=e
+      facing=south hinge=right open=true ? full=w
+      facing=west hinge=left open=true ? full=s
+      facing=west hinge=right open=true ? full=n
+      facing=east hinge=left open=true ? full=n
+      facing=east hinge=right open=true ? full=s
+    cobweb
+      outline solid passable
+    dragon_egg <solid
+      light=1 center=du
+    end_gateway
+      outline light=15
+    ladder <back_supported waterlogged
+    button face:floor|wall|ceiling=wall facing:h powered:b=false
+    pressure_plate <solid powered:b=false
+    weighted_pressure_plate <solid power:0..15
+    redstone_ore <cube lit:b=false
+      lit=true ? light=9 ticks
+    redstone_torch lit:b
+      lit=true ? light=7
+    redstone_wall_torch <redstone_torch facing:h
+    snow layers:1..8
+      occludes shaped replaceable ticks full=d
+      layers=5..8 ? center=nswe
+      layers=8 ? outline full=unswe
+    cactus age:0..15
+      occludes solid ticks center=d
+    sugar_cane age:0..15
+      ticks
+    jukebox <cube has_record:b=false
+    fence east:b=false north:b=false south:b=false waterlogged west:b=false
+      solid center=du
+      east=true ? center=e
+      north=true ? center=n
+      south=true ? center=s
+      west=true ? center=w
+    soul_sand
+      outline occludes solid full=dunswe
+    nether_portal axis:x|z
+      ticks
+    cake bites:0..6
+      occludes solid
+      bites=0..3 ? center=d
+    flat_diode facing:h
+      occludes full=d
+    repeater <flat_diode delay:1..4 locked:b=false powered:b=false
+    comparator <flat_diode mode:compare|subtract powered:b=false
+    trapdoor facing:h half:top|bottom=bottom open:b=false powered:b=false waterlogged
+      solid
+      facing=north open=true ? full=s
+      facing=south open=true ? full=n
+      facing=west open=true ? full=e
+      facing=east open=true ? full=w
+      half=top open=false ? full=u
+      half=bottom open=false ? full=d
+    huge_mushroom <cube down:b east:b north:b south:b up:b west:b
+    chain axis:x|y|z=y waterlogged
+      solid
+      axis=y ? center=du
+    vine <replaceable east:b=false north:b=false south:b=false up:b=false west:b=false
+      ticks
+    multiface down:b=false east:b=false north:b=false south:b=false up:b=false waterlogged west:b=false
+      down=false east=false north=false south=false up=false west=false ? outline
+    glow_lichen <multiface
+      replaceable sky
+      down=true ? light=7
+      east=true ? light=7
+      north=true ? light=7
+      south=true ? light=7
+      up=true ? light=7
+      west=true ? light=7
+    fence_gate facing:h in_wall:b=false open:b=false powered:b=false
+      occludes solid
+      open=false ? center=u
+    small_support
+      center=d
+    wall east:none|low|tall north:none|low|tall south:none|low|tall up:b waterlogged west:none|low|tall
+      occludes solid
+      up=true ? center=du
+      east=low|tall ? center=due
+      north=low|tall ? center=dun
+      south=low|tall ? center=dus
+      west=low|tall ? center=duw
+    brewing_stand <solid has_bottle_0:b=false has_bottle_1:b=false has_bottle_2:b=false
+      light=1 center=d
+    cauldron
+      solid rigid=u
+    layered_cauldron <cauldron level:1..3
+    end_portal_frame <low_block eye:b=false facing:h
+      light=1
+      eye=true ? center=u
+    redstone_lamp <cube lit:b=false
+      lit=true ? light=15
+    cocoa age:0..2 facing:h
+      age=0..1 ? ticks
+    shelf_mushroom age:0|1 facing:h
+    ender_chest facing:h waterlogged
+      occludes solid light=7 center=d
+    tripwire_hook attached:b=false facing:h powered:b=false
+    tripwire attached:b=false disarmed:b=false east:b=false north:b=false powered:b=false south:b=false west:b=false
+    command_block <cube conditional:b=false facing:d
+    skull powered:b=false rotation:0..15
+      center=d
+    wall_skull facing:h powered:b=false
+      occludes
+    anvil facing:h
+      occludes solid center=du
+    daylight_detector inverted:b=false power:0..15
+      occludes shaped solid full=d
+    target <cube power:0..15
+    hopper enabled:b facing:down|north|south|west|east
+      solid rigid=u
+      facing=down ? center=d
+    barrier <frame waterlogged
+      sky
+    light <replaceable level:0..15=15 waterlogged
+      outline sky level
+    carpet
+      occludes full=d
+    double_plant half:upper|lower=lower
+    tall_grass <double_plant
+      replaceable
+    banner <solid rotation:0..15=8
+    wall_banner <solid facing:h
+    rod facing:d=up
+      facing=up|down ? center=du
+    chorus_plant down:b=false east:b=false north:b=false south:b=false up:b=false west:b=false
+      shade
+      down=true ? center=d
+      up=true ? center=u
+    chorus_flower age:0..5
+      outline collision center=d
+      age=0..4 ? ticks
+    torchflower_crop age:0|1
+      ticks
+    pitcher_crop age:0..4 half:upper|lower=lower
+      half=lower ? center=d
+      half=lower age=0..3 ? ticks
+    frosted_ice <frame age:0..3
+    observer <cube facing:d=south powered:b=false
+    shulker_box <frame facing:d=up
+    kelp age:0..25
+      water
+      age=0..24 ? ticks
+    kelp_plant
+      water
+    turtle_egg eggs:1..4 hatch:0..2
+      solid ticks center=d
+    sniffer_egg <solid hatch:0..2
+      center=du
+    dried_ghast facing:h hydration:0..3 waterlogged
+      solid ticks center=d
+    coral waterlogged:b
+    coral_wall_fan facing:h waterlogged:b
+    sea_pickle pickles:1..4 waterlogged:b
+      center=d
+      waterlogged=true pickles=1 ? light=6
+      waterlogged=true pickles=2 ? light=9
+      waterlogged=true pickles=3 ? light=12
+      waterlogged=true pickles=4 ? light=15
+    conduit waterlogged:b
+      solid light=15
+    bamboo_sapling
+      solid passable ticks
+    bamboo age:0|1 leaves:none|small|large stage:0|1
+      solid
+      stage=0 ? ticks
+    bubble_column drag:b
+      water replaceable
+    scaffolding bottom:b=false distance:0..7=7 waterlogged
+      full=u
+    barrel <cube facing:d open:b=false
+    grindstone face:floor|wall|ceiling=wall facing:h
+      occludes solid
+      face=floor ? center=u
+      face=ceiling ? center=d
+    lectern facing:h has_book:b=false powered:b=false
+      occludes shaped solid full=d
+    stonecutter facing:h
+      occludes shaped solid full=d
+    bell attachment:floor|ceiling|single_wall|double_wall facing:h powered:b=false
+      occludes solid
+      attachment=floor ? center=du
+      attachment=ceiling ? center=u
+      attachment=floor facing=north|south ? center=we
+      attachment=floor facing=west|east ? center=ns
+    lantern hanging:b=false waterlogged
+      solid
+      hanging=false ? center=d
+    campfire facing:h lit:b signal_fire:b=false waterlogged
+      solid full=d
+      lit=true ? light=15
+    soul_campfire facing:h lit:b signal_fire:b=false waterlogged
+      solid full=d
+      lit=true ? light=10
+    growing_tip age:0..25
+      age=0..24 ? ticks
+    structure_block <cube mode:save|load|corner|data=load
+    jigsaw <cube orientation:o=north_up
+    test_block <cube mode:start|log|fail|accept
+    composter level:0..8
+      occludes solid full=dnswe rigid=u
+    beehive <cube facing:h honey_level:0..5
+    honey_block
+      outline solid center=d
+    respawn_anchor <cube charges:0..4
+      charges=1 ? light=3
+      charges=2 ? light=7
+      charges=3 ? light=11
+      charges=4 ? light=15
+    candle candles:1..4 lit:b=false waterlogged
+      center=d
+      lit=true candles=1 ? light=3
+      lit=true candles=2 ? light=6
+      lit=true candles=3 ? light=9
+      lit=true candles=4 ? light=12
+    candle_cake lit:b=false
+      occludes solid center=d
+      lit=true ? light=3
+    amethyst_cluster facing:d=up waterlogged
+      solid
+      facing=up ? center=d
+      facing=down ? center=u
+    potent_sulfur <cube potent_sulfur_state:dry|wet|dormant|erupting|continuous
+    tinted_glass <frame
+      dark
+    sculk_sensor power:0..15 sculk_sensor_phase:inactive|active|cooldown waterlogged
+      occludes shaped solid light=1 full=d
+    calibrated_sculk_sensor <sculk_sensor facing:h
+    sculk_catalyst <cube bloom:b=false
+      light=6
+    sculk_shrieker can_summon:b=false shrieking:b=false waterlogged
+      occludes shaped solid shade full=d
+    copper_bulb <cube lit:b=false powered:b=false
+    bulb_15 <copper_bulb
+      lit=true ? light=15
+    bulb_12 <copper_bulb
+      lit=true ? light=12
+    bulb_8 <copper_bulb
+      lit=true ? light=8
+    bulb_4 <copper_bulb
+      lit=true ? light=4
+    copper_golem_statue copper_golem_pose:standing|sitting|running|star facing:h waterlogged
+      center=d
+    lightning_rod <rod powered:b=false waterlogged
+      solid
+    speleothem thickness:tip_merge|tip|frustum|middle|base=tip vertical_direction:up|down waterlogged
+      solid ticks
+      vertical_direction=up ? center=d
+      vertical_direction=down ? center=u
+      thickness=tip_merge|frustum|middle|base ? center=du
+      thickness=base ? center=nw
+    cave_vines <growing_tip berries:b=false
+      berries=true ? light=14
+    cave_vines_plant berries:b=false
+      berries=true ? light=14
+    azalea
+      full=u center=d
+    flower_bed facing:h flower_amount:1..4
+    leaf_litter <replaceable facing:h segment_amount:1..4
+    big_dripleaf facing:h tilt:none|unstable|partial|full waterlogged
+      occludes
+    facing_plant facing:h waterlogged
+    small_dripleaf facing:h half:upper|lower=lower waterlogged
+    hanging_roots <replaceable waterlogged
+    decorated_pot cracked:b=false facing:h waterlogged
+      solid center=du
+    crafter <cube crafting:b=false orientation:o=north_up triggered:b=false
+    trial_spawner <frame ominous:b=false trial_spawner_state:inactive|waiting_for_players|active|waiting_for_reward_ejection|ejecting_reward|cooldown
+      trial_spawner_state=waiting_for_players ? light=4
+      trial_spawner_state=active|waiting_for_reward_ejection|ejecting_reward ? light=8
+    vault <frame facing:h ominous:b=false vault_state:inactive|active|unlocking|ejecting
+      vault_state=inactive ? light=6
+      vault_state=active|unlocking|ejecting ? light=12
+    heavy_core waterlogged
+      occludes center=d
+    mossy_carpet bottom:b east:none|low|tall north:none|low|tall south:none|low|tall west:none|low|tall
+      bottom=true ? full=d
+    hanging_moss tip:b
+    """
+
+const OUTLINE: u32 = 1
+const COLLISION: u32 = 2
+const OCCLUDES: u32 = 4
+const SHAPED: u32 = 8
+const SOLID: u32 = 16
+const PASSABLE: u32 = 32
+const LEAVES: u32 = 64
+const REPLACEABLE: u32 = 128
+const TICKS: u32 = 256
+const AIR: u32 = 512
+const CLEAR: u32 = 1024
+const SKY: u32 = 2048
+const SHADE: u32 = 4096
+const DARK: u32 = 8192
+const WATER: u32 = 16384
+const LAVA: u32 = 32768
+const FLOWS: u32 = 65536
+const FALLING: u32 = 131072
+const LEVEL: u32 = 262144
+
+pub struct Property { name: str, values: Vec<str>, fallback: u64, stride: u64 = 1 }
+
+struct Rule { conditions: Vec<str>, words: Vec<str> }
+
+struct Family { properties: Vec<Property>, rules: Vec<Rule> }
+
+pub struct Families { list: Vec<Family>, ids: Map<str, u64> }
+
+pub struct Kind { properties: Vec<Property>, fallback: u64, traits: Vec<u32>, sturdy: Vec<u32> }
+
+struct Effect { masks: Vec<u64>, words: u32 = 0, light: Option<u32> = .None, sturdy: u32 = 0 }
+
+fn number(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { n = n * 10 + (text.byte(i) - '0').to_u64() }
+    n
+}
+
+fn expand(text: str) -> Vec<str> {
+    let listed = match text {
+        "b" => "true|false",
+        "h" => "north|south|west|east",
+        "d" => "north|east|south|west|up|down",
+        "o" => "down_east|down_north|down_south|down_west|up_east|up_north|up_south|up_west|west_up|east_up|north_up|south_up",
+        _ => text.clone(),
+    }
+    let out: Vec<str> = []
+    for part in listed.split("|") {
+        let ends = part.split("..")
+        if ends.len() == 1 {
+            out.push(part.clone())
+        } else {
+            for n in number(ends[0])..number(ends[1]) + 1 { out.push("$n") }
+        }
+    }
+    out
+}
+
+fn position(values: Vec<str>, wanted: str) -> u64 {
+    for i in 0..values.len() {
+        if values[i] == wanted { return i }
+    }
+    assert false
+    0
+}
+
+fn property(text: str) -> Property {
+    if text == "waterlogged" { return property("waterlogged:b=false") }
+    let halves = text.split(":")
+    let sides = halves[1].split("=")
+    let values = expand(sides[0])
+    let fallback = if sides.len() == 1 { 0 } else { position(values, sides[1]) }
+    Property { name: halves[0].clone(), values: move values, fallback: fallback }
+}
+
+pub fn Families.read() -> Families {
+    let f = Families { list: [], ids: Map.new() }
+    for line in TEXT.lines() {
+        if line.is_empty() { continue }
+        if line.starts_with(" ") {
+            let halves = line.trim().split(" ? ")
+            let last = f.list.len() - 1
+            f.list[last].rules.push(Rule {
+                conditions: if halves.len() == 1 { [] } else { halves[0].split(" ") }, words: halves[halves.len() - 1].split(" ")
+            })
+            continue
+        }
+        let words = line.split(" ")
+        let family = Family { properties: [], rules: [] }
+        for i in 1..words.len() {
+            let word = words[i]
+            if word.starts_with("<") {
+                family = f.list[f.ids.lookup(word[1..word.len()]) ?? std.u64.MAX].clone()
+            } else {
+                family.properties.push(property(word))
+            }
+        }
+        f.ids.insert(words[0].clone(), f.list.len())
+        f.list.push(move family)
+    }
+    f
+}
+
+fn sides(letters: str, support: u32) -> u32 {
+    let bits: u32 = 0
+    for i in 0..letters.len() {
+        let side: u32 = match letters.byte(i) {
+            'd' => 0,
+            'u' => 1,
+            'n' => 2,
+            's' => 3,
+            'w' => 4,
+            _ => 5,
+        }
+        bits |= support << (side * 3)
+    }
+    bits
+}
+
+fn Effect.add(mut e: Effect, word: str) {
+    let halves = word.split("=")
+    if halves.len() == 2 {
+        match halves[0] {
+            "light" => { e.light = .Some(number(halves[1]).to_u32()) },
+            "full" => { e.sturdy |= sides(halves[1], 7) },
+            "center" => { e.sturdy |= sides(halves[1], 2) },
+            "rigid" => { e.sturdy |= sides(halves[1], 4) },
+            _ => assert false,
+        }
+        return
+    }
+    e.words |= match word {
+        "outline" => OUTLINE,
+        "collision" => COLLISION,
+        "occludes" => OCCLUDES,
+        "shaped" => SHAPED,
+        "solid" => SOLID,
+        "passable" => PASSABLE,
+        "leaves" => LEAVES,
+        "replaceable" => REPLACEABLE,
+        "ticks" => TICKS,
+        "air" => AIR,
+        "clear" => CLEAR,
+        "sky" => SKY,
+        "shade" => SHADE,
+        "dark" => DARK,
+        "water" => WATER,
+        "lava" => LAVA,
+        "flows" => FLOWS,
+        "falling" => FALLING,
+        "level" => LEVEL,
+        _ => {
+            assert false
+            0
+        },
+    }
+}
+
+fn effect(properties: Vec<Property>, conditions: Vec<str>, words: Vec<str>) -> Effect {
+    let e = Effect { masks: [] }
+    for p in properties {
+        let mask = std.u64.MAX
+        for c in conditions {
+            let halves = c.split("=")
+            if halves[0] != p.name { continue }
+            mask = 0
+            for value in expand(halves[1]) { mask |= 1u64 << position(p.values, value) }
+        }
+        e.masks.push(mask)
+    }
+    for word in words { e.add(word) }
+    e
+}
+
+fn fluid(words: u32, level: u32) -> u32 {
+    if words & (WATER | LAVA) == 0 { return 0 }
+    let source: u32 = if words & WATER != 0 { 1 } else { 3 }
+    if words & FLOWS == 0 || level == 0 { return source | 8 << 3 | (if words & FALLING != 0 { 128 } else { 0 }) }
+    if level < 8 { source + 1 | (8 - level) << 3 } else { source + 1 | 8 << 3 | 128 }
+}
+
+fn flag(set: bool, bit: u32) -> u32 { if set { 1u32 << bit } else { 0 } }
+
+fn Effect.traits(e: Effect, level: u32, waterlogged: bool) -> u32 {
+    let words = if waterlogged { e.words | WATER } else { e.words }
+    let contents = fluid(words, level)
+    let solid_render = words & OCCLUDES != 0 && words & OUTLINE != 0
+    let skylight = if words & CLEAR != 0 {
+        true
+    } else if words & (SHADE | DARK) != 0 {
+        false
+    } else if words & SKY != 0 {
+        contents == 0
+    } else {
+        words & OUTLINE == 0 && contents == 0
+    }
+    let dampening: u32 = if words & DARK != 0 || solid_render {
+        15
+    } else if skylight {
+        0
+    } else {
+        1
+    }
+    let light = if words & LEVEL != 0 { level } else { e.light ?? 0 }
+    let stops = words & SOLID != 0 && words & PASSABLE == 0
+    light | dampening << 4 | flag(skylight, 8) | flag(solid_render, 9) | flag(words & OCCLUDES != 0, 10)
+        | flag(words & SHAPED != 0, 11) | flag(words & COLLISION != 0, 12) | flag(words & SOLID != 0, 13)
+        | flag(words & REPLACEABLE != 0, 14) | flag(words & TICKS != 0, 15) | contents << 16
+        | flag(words & AIR != 0, 24) | flag(stops, 25) | flag(stops && words & LEAVES == 0, 26)
+}
+
+pub fn Families.kind(f: Families, spec: str) -> Kind {
+    let parts = spec.split("+")
+    let family: view Family = f.list[f.ids.lookup(parts[0]) ?? std.u64.MAX]
+    let properties = family.properties.clone()
+    properties.sort_by({ a, b => a.name.cmp(b.name) })
+    let count: u64 = 1
+    let fallback: u64 = 0
+    let level = std.u64.MAX
+    let waterlogged = std.u64.MAX
+    for back in 1..=properties.len() {
+        let i = properties.len() - back
+        properties[i].stride = count
+        fallback += properties[i].fallback * count
+        count *= properties[i].values.len()
+        if properties[i].name == "level" { level = i }
+        if properties[i].name == "waterlogged" { waterlogged = i }
+    }
+    let effects: Vec<Effect> = []
+    for r in family.rules { effects.push(effect(properties, r.conditions, r.words)) }
+    effects.push(effect(properties, [], parts.slice(1, parts.len())))
+    let kind = Kind { properties: move properties, fallback: fallback, traits: [], sturdy: [] }
+    for state in 0..count {
+        let all = Effect { masks: [] }
+        for e in effects {
+            let applies = true
+            for i in 0..kind.properties.len() { applies = applies && (e.masks[i] >> kind.properties[i].index(state)) & 1 == 1 }
+            if !applies { continue }
+            all.words |= e.words
+            all.sturdy |= e.sturdy
+            if e.light is .Some(light) { all.light = .Some(light) }
+        }
+        let depth = if level == std.u64.MAX { 0 } else { number(kind.properties[level].value(state)).to_u32() }
+        let wet = waterlogged != std.u64.MAX && kind.properties[waterlogged].index(state) == 0
+        kind.traits.push(all.traits(depth, wet))
+        kind.sturdy.push(all.sturdy)
+    }
+    kind
+}
+
+pub fn Property.index(p: Property, state: u64) -> u64 { state / p.stride % p.values.len() }
+
+pub fn Property.value(p: Property, state: u64) -> str { p.values[p.index(state)].clone() }
+
+pub fn Property.find(p: Property, value: str) -> Option<u64> {
+    for i in 0..p.values.len() {
+        if p.values[i] == value { return .Some(i) }
+    }
+    .None
+}

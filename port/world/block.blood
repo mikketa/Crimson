@@ -1,39 +1,254 @@
-// Block states, interned by name while the game's files are read. A bare name means the block's default state.
-// The full block registry isn't ported yet.
+// The block registry: every block state of the game under its own number, with what the game derives from its block's class.
+// `State` carries the answers that generation asks for most, so that they need no table. Everything else is asked to `States`.
+// Collision, occlusion and outline shapes aren't ported: only whether they fill the block, and which sides are sturdy.
 namespace minecraft.block
 
+const COLORS: [str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown",
+    "green", "red", "black",
+]
+
+const EMPTY: u16 = 1
+const FLUID: u16 = 2
+const MOTION: u16 = 4
+const MOTION_NO_LEAVES: u16 = 8
+
 @derive(Copy, Eq, Hash)
-pub struct State { id: u32 }
+pub struct State { id: u16, flags: u16 }
 
-pub const AIR: State = State { id: 0 }
-pub const STONE: State = State { id: 1 }
-pub const WATER: State = State { id: 2 }
-pub const LAVA: State = State { id: 3 }
-pub const POWDER_SNOW: State = State { id: 4 }
+pub const AIR: State = State { id: 0, flags: 1 }
+pub const STONE: State = State { id: 1, flags: 12 }
+pub const WATER: State = State { id: 89, flags: 2 }
+pub const LAVA: State = State { id: 105, flags: 2 }
+pub const POWDER_SNOW: State = State { id: 30519, flags: 0 }
 
-pub struct States { names: Vec<str>, ids: Map<str, u32> }
+@derive(Copy, Eq)
+pub enum FluidKind { Empty, Water, FlowingWater, Lava, FlowingLava }
+
+@derive(Copy, Eq)
+pub struct Fluid { kind: FluidKind, amount: u32, falling: bool }
+
+@derive(Copy, Eq)
+pub enum Side { Down, Up, North, South, West, East }
+
+@derive(Copy, Eq)
+pub enum Support { Full, Center, Rigid }
+
+pub struct Block { name: str, first: u64, kind: u64 }
+
+pub struct States {
+    blocks: Vec<Block>
+    kinds: Vec<minecraft.block_families.Kind>
+    ids: Map<str, u64>
+    block_of: Vec<u16>
+    traits: Vec<u32>
+    sturdy: Vec<u32>
+}
+
+@inline
+pub fn State.is_air(s: State) -> bool { s.flags & EMPTY != 0 }
+
+@inline
+pub fn State.is_fluid(s: State) -> bool { s.flags & FLUID != 0 }
+
+@inline
+pub fn State.is_solid(s: State) -> bool { s.flags & (EMPTY | FLUID) == 0 }
+
+@inline
+pub fn State.blocks_motion(s: State) -> bool { s.flags & MOTION != 0 }
+
+@inline
+pub fn State.blocks_motion_no_leaves(s: State) -> bool { s.flags & MOTION_NO_LEAVES != 0 }
+
+fn States.add(mut s: States, name: str, kind: u64) {
+    let index = s.blocks.len()
+    s.ids.insert("minecraft:$name", index)
+    s.blocks.push(Block { name: "minecraft:$name", first: s.traits.len(), kind: kind })
+    for i in 0..s.kinds[kind].traits.len() {
+        s.traits.push(s.kinds[kind].traits[i])
+        s.sturdy.push(s.kinds[kind].sturdy[i])
+        s.block_of.push(index.to_u16())
+    }
+}
 
 pub fn States.new() -> States {
-    let s = States { names: [], ids: Map.new() }
-    for name in ["minecraft:air", "minecraft:stone", "minecraft:water", "minecraft:lava", "minecraft:powder_snow"] { s.intern(name) }
+    let s = States { blocks: [], kinds: [], ids: Map.new(), block_of: [], traits: [], sturdy: [] }
+    let families = minecraft.block_families.Families.read()
+    let known: Map<str, u64> = Map.new()
+    let kind: u64 = 0
+    for line in minecraft.block_list.TEXT.lines() {
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            if word.ends_with(":") {
+                let spec = word[0..word.len() - 1]
+                kind = known.lookup(spec) ?? s.kinds.len()
+                if kind == s.kinds.len() {
+                    s.kinds.push(families.kind(spec))
+                    known.insert(spec.clone(), kind)
+                }
+            } else if word.starts_with("#") {
+                for color in COLORS { s.add("$color${word[1..word.len()]}", kind) }
+            } else {
+                s.add(word, kind)
+            }
+        }
+    }
     s
 }
 
-pub fn States.intern(mut s: States, name: str) -> State {
-    if s.ids.lookup(name) is .Some(known) { return State { id: known } }
-    let id = s.names.len().to_u32()
-    s.names.push(name.clone())
-    s.ids.insert(name.clone(), id)
-    State { id: id }
+@inline
+pub fn States.at(s: States, id: u64) -> State {
+    let t = s.traits[id]
+    let fluid: u32 = if (t >> 16) & 7 != 0 { 2 } else { 0 }
+    State { id: id.to_u16(), flags: (((t >> 24) & 1) | fluid | (((t >> 25) & 3) << 2)).to_u16() }
 }
 
-pub fn States.name(s: States, state: State) -> str { s.names[state.id.to_u64()].clone() }
+pub fn States.len(s: States) -> u64 { s.traits.len() }
+
+pub fn qualified(id: str) -> str {
+    if id.starts_with(":") { return "minecraft$id" }
+    if id.contains(":") { id.clone() } else { "minecraft:$id" }
+}
+
+pub fn States.find(s: States, name: str) -> Option<State> {
+    let block: view Block = s.blocks[s.ids.lookup(qualified(name))?]
+    .Some(s.at(block.first + s.kinds[block.kind].fallback))
+}
+
+pub fn States.intern(s: States, name: str) -> State {
+    let found = s.find(name)
+    assert found is .Some(_)
+    found ?? AIR
+}
 
 @inline
-pub fn State.is_fluid(s: State) -> bool { s == WATER || s == LAVA }
+pub fn States.block(s: States, state: State) -> u64 { s.block_of[state.id.to_u64()].to_u64() }
+
+pub fn States.name(s: States, state: State) -> str { s.blocks[s.block(state)].name.clone() }
+
+pub fn States.same_block(s: States, a: State, b: State) -> bool { s.block(a) == s.block(b) }
+
+pub fn States.default_of(s: States, state: State) -> State {
+    let block: view Block = s.blocks[s.block(state)]
+    s.at(block.first + s.kinds[block.kind].fallback)
+}
+
+pub fn States.properties(s: States, state: State) -> Vec<minecraft.block_families.Property> {
+    s.kinds[s.blocks[s.block(state)].kind].properties.clone()
+}
+
+pub fn States.get(s: States, state: State, property: str) -> Option<str> {
+    let block: view Block = s.blocks[s.block(state)]
+    for p in s.kinds[block.kind].properties {
+        if p.name == property { return .Some(p.value(state.id.to_u64() - block.first)) }
+    }
+    .None
+}
+
+pub fn States.try_with(s: States, state: State, property: str, value: str) -> Option<State> {
+    let block: view Block = s.blocks[s.block(state)]
+    for p in s.kinds[block.kind].properties {
+        if p.name != property { continue }
+        let id = state.id.to_u64()
+        return .Some(s.at(id - p.index(id - block.first) * p.stride + p.find(value)? * p.stride))
+    }
+    .None
+}
+
+pub fn States.with(s: States, state: State, property: str, value: str) -> State {
+    let found = s.try_with(state, property, value)
+    assert found is .Some(_)
+    found ?? state
+}
+
+fn canonical(p: minecraft.block_families.Property, text: str) -> str {
+    let first = p.values[0].byte(0)
+    if first < '0' || first > '9' || text.is_empty() { return text.clone() }
+    let start: u64 = if text.byte(0) == '+' || text.byte(0) == '-' { 1 } else { 0 }
+    if start == text.len() { return text.clone() }
+    let n: u64 = 0
+    for i in start..text.len() {
+        let digit = text.byte(i)
+        if digit < '0' || digit > '9' { return text.clone() }
+        n = n * 10 + (digit - '0').to_u64()
+        if n > 99 { return text.clone() }
+    }
+    if text.byte(0) == '-' && n > 0 { text.clone() } else { "$n" }
+}
+
+pub fn States.read(s: States, c: std.json.Cursor) -> State fails { std.json.Bad, std.NotFound } {
+    if c.kind()? != std.json.Kind.Object { return s.find(c.as_str()?) ?? fail std.NotFound {} }
+    let state = s.find(c.field("id")?.as_str()?) ?? fail std.NotFound {}
+    let given = c.get_field("properties")? ?? return state
+    if given.kind()? != std.json.Kind.Object { return state }
+    for p in s.properties(state) {
+        let value = given.get_field(p.name)? ?? continue
+        if value.kind()? != std.json.Kind.Str { continue }
+        state = s.try_with(state, p.name, canonical(p, value.as_str()?)) ?? state
+    }
+    state
+}
+
+pub fn States.tag(s: States, state: State) -> minecraft.nbt.Tag {
+    let name = minecraft.nbt.Tag.text(s.name(state))
+    if s.default_of(state) == state { return name }
+    let properties = minecraft.nbt.Compound.new()
+    let first = s.blocks[s.block(state)].first
+    for p in s.properties(state) { properties.put(p.name, minecraft.nbt.Tag.text(p.value(state.id.to_u64() - first))) }
+    let t = minecraft.nbt.Compound.new()
+    t.put("id", move name)
+    t.put("properties", .Compound(move properties))
+    .Compound(move t)
+}
 
 @inline
-pub fn State.is_solid(s: State) -> bool { s != AIR && !s.is_fluid() }
+fn States.has(s: States, state: State, bit: u32) -> bool { (s.traits[state.id.to_u64()] >> bit) & 1 == 1 }
 
-@inline
-pub fn State.blocks_motion(s: State) -> bool { s.is_solid() && s != POWDER_SNOW }
+pub fn States.light(s: States, state: State) -> u32 { s.traits[state.id.to_u64()] & 15 }
+
+pub fn States.dampening(s: States, state: State) -> u32 { (s.traits[state.id.to_u64()] >> 4) & 15 }
+
+pub fn States.passes_skylight(s: States, state: State) -> bool { s.has(state, 8) }
+
+pub fn States.solid_render(s: States, state: State) -> bool { s.has(state, 9) }
+
+pub fn States.occludes(s: States, state: State) -> bool { s.has(state, 10) }
+
+pub fn States.shapes_light(s: States, state: State) -> bool { s.has(state, 11) }
+
+pub fn States.full_collision(s: States, state: State) -> bool { s.has(state, 12) }
+
+pub fn States.legacy_solid(s: States, state: State) -> bool { s.has(state, 13) }
+
+pub fn States.replaceable(s: States, state: State) -> bool { s.has(state, 14) }
+
+pub fn States.ticks_randomly(s: States, state: State) -> bool { s.has(state, 15) }
+
+pub fn States.fluid(s: States, state: State) -> Fluid {
+    let bits = s.traits[state.id.to_u64()] >> 16
+    let kind: FluidKind = match bits & 7 {
+        0 => .Empty,
+        1 => .Water,
+        2 => .FlowingWater,
+        3 => .Lava,
+        _ => .FlowingLava,
+    }
+    Fluid { kind: kind, amount: (bits >> 3) & 15, falling: (bits >> 7) & 1 == 1 }
+}
+
+pub fn States.sturdy(s: States, state: State, side: Side, support: Support) -> bool {
+    let row: u32 = match side {
+        .Down => 0,
+        .Up => 3,
+        .North => 6,
+        .South => 9,
+        .West => 12,
+        .East => 15,
+    }
+    let column: u32 = match support {
+        .Full => 0,
+        .Center => 1,
+        .Rigid => 2,
+    }
+    (s.sturdy[state.id.to_u64()] >> (row + column)) & 1 == 1
+}

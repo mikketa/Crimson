@@ -1,0 +1,531 @@
+// Every block in registration order, which decides the number of each block state. `#` stands for the sixteen colors in turn.
+// Each line starts with the blocks' family from minecraft.block_families, then the words that these blocks add to it.
+namespace minecraft.block_list
+
+pub const TEXT: str = """
+    air: air
+    cube: stone granite polished_granite diorite polished_diorite andesite polished_andesite
+    snowy+ticks: grass_block
+    cube: dirt coarse_dirt
+    snowy: podzol
+    cube: cobblestone oak_planks spruce_planks birch_planks jungle_planks acacia_planks cherry_planks dark_oak_planks
+    pillar: pale_oak_wood
+    cube: pale_oak_planks mangrove_planks poplar_planks bamboo_planks bamboo_mosaic
+    sapling: oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling cherry_sapling dark_oak_sapling
+      pale_oak_sapling
+    mangrove_propagule: mangrove_propagule
+    sapling: poplar_sapling
+    cube: bedrock
+    liquid+water: water
+    liquid+lava+light=15+ticks: lava
+    cube: sand
+    brushable: suspicious_sand
+    cube: red_sand gravel
+    brushable: suspicious_gravel
+    cube: gold_ore deepslate_gold_ore iron_ore deepslate_iron_ore coal_ore deepslate_coal_ore nether_gold_ore
+    pillar: oak_log spruce_log birch_log jungle_log acacia_log cherry_log dark_oak_log pale_oak_log mangrove_log
+      poplar_log
+    mangrove_roots: mangrove_roots
+    pillar: muddy_mangrove_roots bamboo_block stripped_spruce_log stripped_birch_log stripped_jungle_log
+      stripped_acacia_log stripped_cherry_log stripped_dark_oak_log stripped_pale_oak_log stripped_oak_log
+      stripped_mangrove_log stripped_poplar_log stripped_bamboo_block oak_wood spruce_wood birch_wood jungle_wood
+      acacia_wood cherry_wood dark_oak_wood mangrove_wood poplar_wood stripped_oak_wood stripped_spruce_wood
+      stripped_birch_wood stripped_jungle_wood stripped_acacia_wood stripped_cherry_wood stripped_dark_oak_wood
+      stripped_pale_oak_wood stripped_mangrove_wood stripped_poplar_wood
+    leaves: oak_leaves spruce_leaves birch_leaves jungle_leaves acacia_leaves cherry_leaves dark_oak_leaves
+      pale_oak_leaves mangrove_leaves red_poplar_leaves orange_poplar_leaves yellow_poplar_leaves azalea_leaves
+      flowering_azalea_leaves
+    cube: sponge wet_sponge
+    glass: glass
+    cube: lapis_ore deepslate_lapis_ore lapis_block
+    dispenser: dispenser
+    cube: sandstone chiseled_sandstone cut_sandstone
+    note_block: note_block
+    bed: #_bed
+    straw_bed: straw_bed
+    straight_rail: powered_rail detector_rail
+    piston: sticky_piston
+    cobweb: cobweb
+    replaceable: short_grass fern dead_bush bush red_shrub short_dry_grass tall_dry_grass
+    seagrass: seagrass
+    tall_seagrass: tall_seagrass
+    piston: piston
+    piston_head: piston_head
+    cube: #_wool
+    stairs: #_wool_stairs
+    slab: #_wool_slab
+    moving_piston: moving_piston
+    empty: dandelion golden_dandelion torchflower poppy blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip
+      pink_tulip oxeye_daisy cornflower wither_rose lily_of_the_valley
+    empty+light=1+ticks: brown_mushroom
+    empty+ticks: red_mushroom
+    cube: gold_block iron_block bricks
+    tnt: tnt
+    cube: bookshelf
+    chiseled_bookshelf: chiseled_bookshelf
+    shelf: acacia_shelf bamboo_shelf birch_shelf cherry_shelf crimson_shelf dark_oak_shelf jungle_shelf mangrove_shelf
+      oak_shelf pale_oak_shelf poplar_shelf spruce_shelf warped_shelf
+    cube: mossy_cobblestone obsidian
+    empty+light=14: torch
+    wall_attached+light=14: wall_torch
+    fire+light=15: fire
+    replaceable+light=10: soul_fire
+    frame: spawner
+    creaking_heart: creaking_heart
+    stairs: oak_stairs
+    chest: chest
+    redstone_wire: redstone_wire
+    cube: diamond_ore deepslate_diamond_ore diamond_block crafting_table
+    crop: wheat
+    farmland: farmland
+    furnace: furnace
+    sign: oak_sign spruce_sign birch_sign acacia_sign cherry_sign jungle_sign dark_oak_sign pale_oak_sign mangrove_sign
+      poplar_sign bamboo_sign
+    door: oak_door
+    ladder: ladder
+    rail: rail
+    stairs: cobblestone_stairs
+    wall_sign: oak_wall_sign spruce_wall_sign birch_wall_sign acacia_wall_sign cherry_wall_sign jungle_wall_sign
+      dark_oak_wall_sign pale_oak_wall_sign mangrove_wall_sign poplar_wall_sign bamboo_wall_sign
+    hanging_sign: oak_hanging_sign spruce_hanging_sign birch_hanging_sign acacia_hanging_sign cherry_hanging_sign
+      jungle_hanging_sign dark_oak_hanging_sign pale_oak_hanging_sign crimson_hanging_sign warped_hanging_sign
+      mangrove_hanging_sign poplar_hanging_sign bamboo_hanging_sign
+    wall_hanging_sign: oak_wall_hanging_sign spruce_wall_hanging_sign birch_wall_hanging_sign acacia_wall_hanging_sign
+      cherry_wall_hanging_sign jungle_wall_hanging_sign dark_oak_wall_hanging_sign pale_oak_wall_hanging_sign
+      mangrove_wall_hanging_sign poplar_wall_hanging_sign crimson_wall_hanging_sign warped_wall_hanging_sign
+      bamboo_wall_hanging_sign
+    button: lever
+    pressure_plate: stone_pressure_plate
+    door: iron_door
+    pressure_plate: oak_pressure_plate spruce_pressure_plate birch_pressure_plate jungle_pressure_plate
+      acacia_pressure_plate cherry_pressure_plate dark_oak_pressure_plate pale_oak_pressure_plate mangrove_pressure_plate
+      poplar_pressure_plate bamboo_pressure_plate
+    redstone_ore: redstone_ore deepslate_redstone_ore
+    redstone_torch: redstone_torch
+    redstone_wall_torch: redstone_wall_torch
+    button: stone_button
+    snow: snow
+    frame+ticks: ice
+    cube: snow_block
+    cactus: cactus
+    empty: cactus_flower
+    cube: clay
+    sugar_cane: sugar_cane
+    jukebox: jukebox
+    fence+occludes: oak_fence
+    cube: netherrack
+    soul_sand: soul_sand
+    cube: soul_soil
+    pillar: basalt polished_basalt
+    empty+light=10: soul_torch
+    wall_attached+light=10: soul_wall_torch
+    empty+light=14: copper_torch
+    wall_attached+light=14: copper_wall_torch
+    cube+light=15: glowstone
+    nether_portal+light=11: nether_portal
+    horizontal_cube: carved_pumpkin
+    horizontal_cube+light=15: jack_o_lantern
+    cake: cake
+    repeater: repeater
+    glass: #_stained_glass
+    trapdoor: oak_trapdoor spruce_trapdoor birch_trapdoor jungle_trapdoor acacia_trapdoor cherry_trapdoor
+      dark_oak_trapdoor pale_oak_trapdoor mangrove_trapdoor poplar_trapdoor bamboo_trapdoor
+    cube: stone_bricks mossy_stone_bricks cracked_stone_bricks chiseled_stone_bricks packed_mud mud_bricks infested_stone
+      infested_cobblestone infested_stone_bricks infested_mossy_stone_bricks infested_cracked_stone_bricks
+      infested_chiseled_stone_bricks
+    huge_mushroom: brown_mushroom_block red_mushroom_block mushroom_stem
+    fence: iron_bars
+    fence+ticks: copper_bars exposed_copper_bars weathered_copper_bars
+    fence: oxidized_copper_bars waxed_copper_bars waxed_exposed_copper_bars waxed_weathered_copper_bars
+      waxed_oxidized_copper_bars
+    chain: iron_chain
+    chain+ticks: copper_chain exposed_copper_chain weathered_copper_chain
+    chain: oxidized_copper_chain waxed_copper_chain waxed_exposed_copper_chain waxed_weathered_copper_chain
+      waxed_oxidized_copper_chain
+    fence: glass_pane
+    cube: pumpkin melon
+    wall_attached: attached_pumpkin_stem attached_melon_stem
+    stem: pumpkin_stem melon_stem
+    vine: vine
+    glow_lichen: glow_lichen
+    multiface+replaceable: resin_clump
+    fence_gate: oak_fence_gate
+    stairs: brick_stairs stone_brick_stairs mud_brick_stairs
+    snowy+ticks: mycelium
+    small_support: lily_pad
+    cube: resin_block resin_bricks
+    stairs: resin_brick_stairs
+    slab: resin_brick_slab
+    wall: resin_brick_wall
+    cube: chiseled_resin_bricks nether_bricks
+    fence+occludes: nether_brick_fence
+    stairs: nether_brick_stairs
+    small_crop: nether_wart
+    low_block+light=7: enchanting_table
+    brewing_stand: brewing_stand
+    cauldron: cauldron
+    layered_cauldron: water_cauldron
+    cauldron+light=15: lava_cauldron
+    layered_cauldron: powder_snow_cauldron
+    empty+light=15: end_portal
+    end_portal_frame: end_portal_frame
+    cube: end_stone
+    dragon_egg: dragon_egg
+    redstone_lamp: redstone_lamp
+    cocoa: cocoa
+    shelf_mushroom: shelf_mushroom
+    stairs: sandstone_stairs
+    cube: emerald_ore deepslate_emerald_ore
+    ender_chest: ender_chest
+    tripwire_hook: tripwire_hook
+    tripwire: tripwire
+    cube: emerald_block
+    stairs: spruce_stairs birch_stairs jungle_stairs
+    command_block: command_block
+    frame+light=15: beacon
+    wall: cobblestone_wall mossy_cobblestone_wall
+    small_support: flower_pot potted_torchflower potted_oak_sapling potted_spruce_sapling potted_birch_sapling
+      potted_jungle_sapling potted_acacia_sapling potted_cherry_sapling potted_dark_oak_sapling potted_pale_oak_sapling
+      potted_poplar_sapling potted_mangrove_propagule potted_fern potted_dandelion potted_golden_dandelion potted_poppy
+      potted_blue_orchid potted_allium potted_azure_bluet potted_red_tulip potted_orange_tulip potted_white_tulip
+      potted_pink_tulip potted_oxeye_daisy potted_cornflower potted_lily_of_the_valley potted_wither_rose
+      potted_red_mushroom potted_brown_mushroom potted_dead_bush potted_cactus
+    crop: carrots potatoes
+    button: oak_button spruce_button birch_button jungle_button acacia_button cherry_button dark_oak_button
+      pale_oak_button mangrove_button poplar_button bamboo_button
+    skull: skeleton_skull
+    wall_skull: skeleton_wall_skull
+    skull: wither_skeleton_skull
+    wall_skull: wither_skeleton_wall_skull
+    skull: zombie_head
+    wall_skull: zombie_wall_head
+    skull: player_head
+    wall_skull: player_wall_head
+    skull: creeper_head
+    wall_skull: creeper_wall_head
+    skull: dragon_head
+    wall_skull: dragon_wall_head
+    skull: piglin_head
+    wall_skull: piglin_wall_head
+    anvil: anvil chipped_anvil damaged_anvil
+    chest: trapped_chest
+    weighted_pressure_plate: light_weighted_pressure_plate heavy_weighted_pressure_plate
+    comparator: comparator
+    daylight_detector: daylight_detector
+    cube: redstone_block nether_quartz_ore
+    hopper: hopper
+    cube: quartz_block chiseled_quartz_block
+    pillar: quartz_pillar
+    stairs: quartz_stairs
+    straight_rail: activator_rail
+    dispenser: dropper
+    cube: #_terracotta
+    fence: #_stained_glass_pane
+    stairs: acacia_stairs cherry_stairs dark_oak_stairs pale_oak_stairs mangrove_stairs poplar_stairs bamboo_stairs
+      bamboo_mosaic_stairs
+    frame: slime_block
+    barrier: barrier
+    light: light
+    trapdoor: iron_trapdoor
+    cube: prismarine prismarine_bricks dark_prismarine
+    stairs: prismarine_stairs prismarine_brick_stairs dark_prismarine_stairs
+    slab: prismarine_slab prismarine_brick_slab dark_prismarine_slab
+    cube+light=15: sea_lantern
+    pillar: hay_block
+    carpet: #_carpet
+    cube: terracotta coal_block packed_ice
+    double_plant: sunflower lilac rose_bush peony
+    tall_grass: tall_grass large_fern
+    banner: #_banner
+    wall_banner: #_wall_banner
+    cube: red_sandstone chiseled_red_sandstone cut_red_sandstone
+    stairs: red_sandstone_stairs
+    slab: oak_slab spruce_slab birch_slab jungle_slab acacia_slab cherry_slab dark_oak_slab pale_oak_slab mangrove_slab
+      poplar_slab bamboo_slab bamboo_mosaic_slab stone_slab sandstone_slab cut_sandstone_slab petrified_oak_slab
+      cobblestone_slab brick_slab stone_brick_slab mud_brick_slab nether_brick_slab quartz_slab red_sandstone_slab
+      cut_red_sandstone_slab
+    cube: smooth_stone
+    slab: smooth_stone_slab
+    cube: smooth_sandstone smooth_quartz smooth_red_sandstone
+    fence_gate: spruce_fence_gate birch_fence_gate jungle_fence_gate acacia_fence_gate cherry_fence_gate
+      dark_oak_fence_gate pale_oak_fence_gate mangrove_fence_gate poplar_fence_gate bamboo_fence_gate
+    fence+occludes: spruce_fence birch_fence jungle_fence acacia_fence cherry_fence dark_oak_fence pale_oak_fence
+      mangrove_fence poplar_fence bamboo_fence
+    door: spruce_door birch_door jungle_door acacia_door cherry_door dark_oak_door pale_oak_door mangrove_door poplar_door
+      bamboo_door
+    rod+light=14: end_rod
+    chorus_plant: chorus_plant
+    chorus_flower: chorus_flower
+    cube: purpur_block
+    slab: purpur_slab
+    pillar: purpur_pillar
+    stairs: purpur_stairs
+    cube: end_stone_bricks
+    torchflower_crop: torchflower_crop
+    pitcher_crop: pitcher_crop
+    double_plant: pitcher_plant
+    small_crop: beetroots
+    low_block: dirt_path
+    end_gateway: end_gateway
+    command_block: repeating_command_block chain_command_block
+    frosted_ice: frosted_ice
+    cube+light=3: magma_block
+    cube: nether_wart_block red_nether_bricks
+    pillar: bone_block
+    replaceable: structure_void
+    observer: observer
+    shulker_box: shulker_box #_shulker_box
+    horizontal_cube: #_glazed_terracotta
+    cube: #_concrete
+    stairs: #_concrete_stairs
+    slab: #_concrete_slab
+    cube: #_concrete_powder
+    kelp: kelp
+    kelp_plant: kelp_plant
+    cube: dried_kelp_block
+    turtle_egg: turtle_egg
+    sniffer_egg: sniffer_egg
+    dried_ghast: dried_ghast
+    cube: dead_tube_coral_block dead_brain_coral_block dead_bubble_coral_block dead_fire_coral_block dead_horn_coral_block
+      tube_coral_block brain_coral_block bubble_coral_block fire_coral_block horn_coral_block
+    coral+solid: dead_tube_coral dead_brain_coral dead_bubble_coral dead_fire_coral dead_horn_coral
+    coral: tube_coral brain_coral bubble_coral fire_coral horn_coral
+    coral+solid: dead_tube_coral_fan dead_brain_coral_fan dead_bubble_coral_fan dead_fire_coral_fan dead_horn_coral_fan
+    coral: tube_coral_fan brain_coral_fan bubble_coral_fan fire_coral_fan horn_coral_fan
+    coral_wall_fan+solid: dead_tube_coral_wall_fan dead_brain_coral_wall_fan dead_bubble_coral_wall_fan
+      dead_fire_coral_wall_fan dead_horn_coral_wall_fan
+    coral_wall_fan: tube_coral_wall_fan brain_coral_wall_fan bubble_coral_wall_fan fire_coral_wall_fan horn_coral_wall_fan
+    sea_pickle: sea_pickle
+    cube: blue_ice
+    conduit: conduit
+    bamboo_sapling: bamboo_sapling
+    bamboo: bamboo
+    small_support: potted_bamboo
+    air: void_air cave_air
+    bubble_column: bubble_column
+    stairs: polished_granite_stairs smooth_red_sandstone_stairs mossy_stone_brick_stairs polished_diorite_stairs
+      mossy_cobblestone_stairs end_stone_brick_stairs stone_stairs smooth_sandstone_stairs smooth_quartz_stairs
+      granite_stairs andesite_stairs red_nether_brick_stairs polished_andesite_stairs diorite_stairs
+    slab: polished_granite_slab smooth_red_sandstone_slab mossy_stone_brick_slab polished_diorite_slab
+      mossy_cobblestone_slab end_stone_brick_slab smooth_sandstone_slab smooth_quartz_slab granite_slab andesite_slab
+      red_nether_brick_slab polished_andesite_slab diorite_slab
+    wall: brick_wall prismarine_wall red_sandstone_wall mossy_stone_brick_wall granite_wall stone_brick_wall
+      mud_brick_wall nether_brick_wall andesite_wall red_nether_brick_wall sandstone_wall end_stone_brick_wall
+      diorite_wall
+    scaffolding: scaffolding
+    horizontal_cube: loom
+    barrel: barrel
+    furnace: smoker blast_furnace
+    cube: cartography_table fletching_table
+    grindstone: grindstone
+    lectern: lectern
+    cube: smithing_table
+    stonecutter: stonecutter
+    bell: bell
+    lantern+light=15: lantern
+    lantern+light=10: soul_lantern
+    lantern+light=15+ticks: copper_lantern exposed_copper_lantern weathered_copper_lantern
+    lantern+light=15: oxidized_copper_lantern waxed_copper_lantern waxed_exposed_copper_lantern
+      waxed_weathered_copper_lantern waxed_oxidized_copper_lantern
+    campfire: campfire
+    soul_campfire: soul_campfire
+    small_crop: sweet_berry_bush
+    pillar: warped_stem stripped_warped_stem warped_hyphae stripped_warped_hyphae
+    cube+ticks: warped_nylium
+    empty: warped_fungus
+    cube: warped_wart_block
+    replaceable: warped_roots nether_sprouts
+    pillar: crimson_stem stripped_crimson_stem crimson_hyphae stripped_crimson_hyphae
+    cube+ticks: crimson_nylium
+    empty: crimson_fungus
+    cube+light=15: shroomlight
+    growing_tip: weeping_vines
+    empty: weeping_vines_plant
+    growing_tip: twisting_vines
+    empty: twisting_vines_plant
+    replaceable: crimson_roots
+    cube: crimson_planks warped_planks
+    slab: crimson_slab warped_slab
+    pressure_plate: crimson_pressure_plate warped_pressure_plate
+    fence+occludes: crimson_fence warped_fence
+    trapdoor: crimson_trapdoor warped_trapdoor
+    fence_gate: crimson_fence_gate warped_fence_gate
+    stairs: crimson_stairs warped_stairs
+    button: crimson_button warped_button
+    door: crimson_door warped_door
+    sign: crimson_sign warped_sign
+    wall_sign: crimson_wall_sign warped_wall_sign
+    structure_block: structure_block
+    jigsaw: jigsaw
+    test_block: test_block
+    frame: test_instance_block
+    composter: composter
+    target: target
+    beehive: bee_nest beehive
+    honey_block: honey_block
+    cube: honeycomb_block netherite_block ancient_debris
+    cube+light=10: crying_obsidian
+    respawn_anchor: respawn_anchor
+    small_support: potted_crimson_fungus potted_warped_fungus potted_crimson_roots potted_warped_roots
+    cube: lodestone blackstone
+    stairs: blackstone_stairs
+    wall: blackstone_wall
+    slab: blackstone_slab
+    cube: polished_blackstone polished_blackstone_bricks cracked_polished_blackstone_bricks chiseled_polished_blackstone
+    slab: polished_blackstone_brick_slab
+    stairs: polished_blackstone_brick_stairs
+    wall: polished_blackstone_brick_wall
+    cube: gilded_blackstone
+    stairs: polished_blackstone_stairs
+    slab: polished_blackstone_slab
+    pressure_plate: polished_blackstone_pressure_plate
+    button: polished_blackstone_button
+    wall: polished_blackstone_wall
+    cube: chiseled_nether_bricks cracked_nether_bricks quartz_bricks
+    candle: candle #_candle
+    candle_cake: candle_cake #_candle_cake
+    cube: amethyst_block
+    cube+ticks: budding_amethyst
+    amethyst_cluster+light=5: amethyst_cluster
+    amethyst_cluster+light=4: large_amethyst_bud
+    amethyst_cluster+light=2: medium_amethyst_bud
+    amethyst_cluster+light=1: small_amethyst_bud
+    cube: tuff
+    slab: tuff_slab
+    stairs: tuff_stairs
+    wall: tuff_wall
+    cube: polished_tuff
+    slab: polished_tuff_slab
+    stairs: polished_tuff_stairs
+    wall: polished_tuff_wall
+    cube: chiseled_tuff tuff_bricks
+    slab: tuff_brick_slab
+    stairs: tuff_brick_stairs
+    wall: tuff_brick_wall
+    cube: chiseled_tuff_bricks sulfur
+    potent_sulfur: potent_sulfur
+    slab: sulfur_slab
+    stairs: sulfur_stairs
+    wall: sulfur_wall
+    cube: polished_sulfur
+    slab: polished_sulfur_slab
+    stairs: polished_sulfur_stairs
+    wall: polished_sulfur_wall
+    cube: sulfur_bricks
+    slab: sulfur_brick_slab
+    stairs: sulfur_brick_stairs
+    wall: sulfur_brick_wall
+    cube: chiseled_sulfur cinnabar
+    slab: cinnabar_slab
+    stairs: cinnabar_stairs
+    wall: cinnabar_wall
+    cube: polished_cinnabar
+    slab: polished_cinnabar_slab
+    stairs: polished_cinnabar_stairs
+    wall: polished_cinnabar_wall
+    cube: cinnabar_bricks
+    slab: cinnabar_brick_slab
+    stairs: cinnabar_brick_stairs
+    wall: cinnabar_brick_wall
+    cube: chiseled_cinnabar calcite
+    tinted_glass: tinted_glass
+    empty+outline: powder_snow
+    sculk_sensor: sculk_sensor
+    calibrated_sculk_sensor: calibrated_sculk_sensor
+    cube: sculk
+    multiface+solid: sculk_vein
+    sculk_catalyst: sculk_catalyst
+    sculk_shrieker: sculk_shrieker
+    cube+ticks: copper_block exposed_copper weathered_copper
+    cube: oxidized_copper waxed_copper_block waxed_exposed_copper waxed_weathered_copper waxed_oxidized_copper copper_ore
+      deepslate_copper_ore
+    cube+ticks: cut_copper exposed_cut_copper weathered_cut_copper
+    cube: oxidized_cut_copper waxed_cut_copper waxed_exposed_cut_copper waxed_weathered_cut_copper
+      waxed_oxidized_cut_copper
+    cube+ticks: chiseled_copper exposed_chiseled_copper weathered_chiseled_copper
+    cube: oxidized_chiseled_copper waxed_chiseled_copper waxed_exposed_chiseled_copper waxed_weathered_chiseled_copper
+      waxed_oxidized_chiseled_copper
+    stairs+ticks: cut_copper_stairs exposed_cut_copper_stairs weathered_cut_copper_stairs
+    stairs: oxidized_cut_copper_stairs waxed_cut_copper_stairs waxed_exposed_cut_copper_stairs
+      waxed_weathered_cut_copper_stairs waxed_oxidized_cut_copper_stairs
+    slab+ticks: cut_copper_slab exposed_cut_copper_slab weathered_cut_copper_slab
+    slab: oxidized_cut_copper_slab waxed_cut_copper_slab waxed_exposed_cut_copper_slab waxed_weathered_cut_copper_slab
+      waxed_oxidized_cut_copper_slab
+    door+ticks: copper_door exposed_copper_door weathered_copper_door
+    door: oxidized_copper_door waxed_copper_door waxed_exposed_copper_door waxed_weathered_copper_door
+      waxed_oxidized_copper_door
+    trapdoor+ticks: copper_trapdoor exposed_copper_trapdoor weathered_copper_trapdoor
+    trapdoor: oxidized_copper_trapdoor waxed_copper_trapdoor waxed_exposed_copper_trapdoor waxed_weathered_copper_trapdoor
+      waxed_oxidized_copper_trapdoor
+    grate+ticks: copper_grate exposed_copper_grate weathered_copper_grate
+    grate: oxidized_copper_grate waxed_copper_grate waxed_exposed_copper_grate waxed_weathered_copper_grate
+      waxed_oxidized_copper_grate
+    bulb_15+ticks: copper_bulb
+    bulb_12+ticks: exposed_copper_bulb
+    bulb_8+ticks: weathered_copper_bulb
+    bulb_4: oxidized_copper_bulb
+    bulb_15: waxed_copper_bulb
+    bulb_12: waxed_exposed_copper_bulb
+    bulb_8: waxed_weathered_copper_bulb
+    bulb_4: waxed_oxidized_copper_bulb
+    chest+ticks: copper_chest exposed_copper_chest weathered_copper_chest
+    chest: oxidized_copper_chest waxed_copper_chest waxed_exposed_copper_chest waxed_weathered_copper_chest
+      waxed_oxidized_copper_chest
+    copper_golem_statue+ticks: copper_golem_statue exposed_copper_golem_statue weathered_copper_golem_statue
+    copper_golem_statue: oxidized_copper_golem_statue waxed_copper_golem_statue waxed_exposed_copper_golem_statue
+      waxed_weathered_copper_golem_statue waxed_oxidized_copper_golem_statue
+    lightning_rod+ticks: lightning_rod exposed_lightning_rod weathered_lightning_rod
+    lightning_rod: oxidized_lightning_rod waxed_lightning_rod waxed_exposed_lightning_rod waxed_weathered_lightning_rod
+      waxed_oxidized_lightning_rod
+    cube: dripstone_block
+    speleothem: pointed_dripstone sulfur_spike
+    cave_vines: cave_vines
+    cave_vines_plant: cave_vines_plant
+    empty: spore_blossom
+    azalea: azalea flowering_azalea
+    carpet: moss_carpet
+    flower_bed: pink_petals wildflowers
+    leaf_litter: leaf_litter
+    cube: moss_block
+    big_dripleaf: big_dripleaf
+    facing_plant: big_dripleaf_stem
+    small_dripleaf: small_dripleaf
+    hanging_roots: hanging_roots
+    cube: rooted_dirt
+    soul_sand: mud
+    pillar: deepslate
+    cube: cobbled_deepslate
+    stairs: cobbled_deepslate_stairs
+    slab: cobbled_deepslate_slab
+    wall: cobbled_deepslate_wall
+    cube: polished_deepslate
+    stairs: polished_deepslate_stairs
+    slab: polished_deepslate_slab
+    wall: polished_deepslate_wall
+    cube: deepslate_tiles
+    stairs: deepslate_tile_stairs
+    slab: deepslate_tile_slab
+    wall: deepslate_tile_wall
+    cube: deepslate_bricks
+    stairs: deepslate_brick_stairs
+    slab: deepslate_brick_slab
+    wall: deepslate_brick_wall
+    cube: chiseled_deepslate cracked_deepslate_bricks cracked_deepslate_tiles
+    pillar: infested_deepslate
+    cube: smooth_basalt raw_iron_block raw_copper_block raw_gold_block
+    small_support: potted_azalea_bush potted_flowering_azalea_bush
+    pillar+light=15: ochre_froglight verdant_froglight pearlescent_froglight
+    empty: frogspawn
+    cube: reinforced_deepslate
+    decorated_pot: decorated_pot
+    crafter: crafter
+    trial_spawner: trial_spawner
+    vault: vault
+    heavy_core: heavy_core
+    cube: pale_moss_block
+    mossy_carpet: pale_moss_carpet
+    hanging_moss: pale_hanging_moss
+    empty+ticks: open_eyeblossom closed_eyeblossom
+    small_support+ticks: potted_open_eyeblossom potted_closed_eyeblossom
+    empty+light=2: firefly_bush
+    """

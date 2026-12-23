@@ -1,0 +1,59 @@
+// Block tags, read from `tags/block` in the player's own copy of the game when they are first asked for.
+// `blocks` keeps the order of the files, each block once, with nested tags in place, as the game's TagLoader does.
+namespace minecraft.block_tags
+
+pub struct BlockSet { blocks: Vec<u64>, bits: Vec<u64> }
+
+pub struct Tags { root: str, known: Map<str, BlockSet> }
+
+pub fn BlockSet.new(states: minecraft.block.States) -> BlockSet {
+    let set = BlockSet { blocks: [], bits: [] }
+    for _ in 0..=states.len() / 64 { set.bits.push(0) }
+    set
+}
+
+@inline
+pub fn BlockSet.contains(set: BlockSet, state: minecraft.block.State) -> bool {
+    (set.bits[(state.id >> 6).to_u64()] >> (state.id & 63)) & 1 == 1
+}
+
+pub fn BlockSet.add(mut set: BlockSet, states: minecraft.block.States, block: u64) {
+    let b: view minecraft.block.Block = states.blocks[block]
+    if (set.bits[b.first / 64] >> (b.first % 64)) & 1 == 1 { return }
+    set.blocks.push(block)
+    for id in b.first..b.first + states.kinds[b.kind].traits.len() { set.bits[id / 64] |= 1u64 << (id % 64) }
+}
+
+pub fn Tags.new(root: str) -> Tags { Tags { root: root.clone(), known: Map.new() } }
+
+fn Tags.add(mut t: Tags, states: minecraft.block.States, mut set: BlockSet, entry: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if entry.starts_with("#") {
+        let name = entry[1..entry.len()].clone()
+        let nested = t.get(states, name)?
+        for block in nested.blocks { set.add(states, block) }
+    } else {
+        set.add(states, states.block(states.find(entry) ?? fail std.NotFound {}))
+    }
+}
+
+pub fn Tags.get(mut t: Tags, states: minecraft.block.States, name: str) -> BlockSet
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let id = minecraft.block.qualified(name)
+    if t.known.lookup(id) is .Some(set) { return set }
+    let colon = id.find(":")?
+    let space = id[0..colon]
+    let path = id[colon + 1..id.len()]
+    let text = std.sys.Fs.read_text("${t.root}/$space/tags/block/$path.json")?
+    let bytes = std.bytes.of_str(text)
+    let values = std.json.Cursor.new(bytes).field("values")?
+    let set = BlockSet.new(states)
+    while values.next_elem()? is .Some(v) {
+        let entry = if v.kind()? == std.json.Kind.Object { v.field("id")?.as_str()? } else { v.as_str()? }
+        t.add(states, mut set, entry)?
+    }
+    t.known.insert(id, set.clone())
+    set
+}

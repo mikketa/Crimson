@@ -119,7 +119,7 @@ fn masks(mut b: std.bytes.Bytes, c: minecraft.carver.Carvers) {
     }
 }
 
-fn dump_chunk(mut b: std.bytes.Bytes, tag: str, c: minecraft.chunk.Chunk, ids: Map<u32, u64>) {
+fn dump_chunk(mut b: std.bytes.Bytes, tag: str, c: minecraft.chunk.Chunk, ids: Map<u16, u64>) {
     for column in 0..256u64 {
         let hash: u64 = 0
         for y in 0..384u64 {
@@ -187,7 +187,7 @@ fn chunks(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
 {
     let g = minecraft.generator.Generator.load(root, settings, seed)?
     let blocks: Vec<minecraft.block.State> = []
-    let ids: Map<u32, u64> = Map.new()
+    let ids: Map<u16, u64> = Map.new()
     for i in 0..11u64 {
         blocks.push(g.states.intern(BLOCKS[i]))
         ids.insert(blocks[i].id, i)

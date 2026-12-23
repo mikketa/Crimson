@@ -133,6 +133,12 @@ fn dump_density(mut b: std.bytes.Bytes, root: str, functions: str, seed: i64)
 const CHUNK_X: [i32; 6] = [0, -7, 40, 1000, -1875000, 311]
 const CHUNK_Z: [i32; 6] = [0, 12, -90, 1000, 1874999, -2048]
 
+fn code(s: minecraft.block.State) -> u64 {
+    if s == minecraft.block.AIR { return 0 }
+    if s == minecraft.block.STONE { return 1 }
+    if s == minecraft.block.WATER { 2 } else { 3 }
+}
+
 fn dump_terrain(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
@@ -142,7 +148,7 @@ fn dump_terrain(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64)
         let c = g.fill(CHUNK_X[n], CHUNK_Z[n])
         let bits: u64 = 0
         for i in 0..c.blocks.len() {
-            bits = (bits << 3) | (c.blocks[i].id.to_u64() * 2) | (if c.fluid_updates.contains(i) { 1 } else { 0 })
+            bits = (bits << 3) | (code(c.blocks[i]) * 2) | (if c.fluid_updates.contains(i) { 1 } else { 0 })
             if i % 16 == 15 {
                 line(mut b, "blocks", bits)
                 bits = 0
@@ -171,7 +177,7 @@ fn dump_columns(mut b: std.bytes.Bytes, root: str, seed: i64)
         let hashes: Vec<u64> = []
         for column in 0..256u64 {
             let hash: u64 = 0
-            for y in 0..384u64 { hash = mix(hash, c.blocks[column * 384 + y].id.to_u64()) }
+            for y in 0..384u64 { hash = mix(hash, code(c.blocks[column * 384 + y])) }
             for down in 1..=384u64 {
                 if c.fluid_updates.contains(column * 384 + 384 - down) { hash = mix(hash, 384 - down) }
             }
@@ -211,5 +217,6 @@ pub fn run(args: Vec<str>)
     minecraft.biomes_parity.dump(mut b, args[0])?
     minecraft.world_parity.dump(mut b, args[0])?
     for seed in DENSITY_SEEDS { minecraft.surface_parity.dump(mut b, args[0], seed)? }
+    minecraft.blocks_parity.dump(mut b, args[0])?
     std.sys.Stdio.write_out(b)?
 }

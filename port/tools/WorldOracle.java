@@ -120,32 +120,40 @@ public class WorldOracle {
         p.storage().ifPresent(data -> data.forEach(v -> Oracle.line("palette_data", v)));
     }
 
-    static void chunks(HolderLookup.Provider lookup, long seed) throws Exception {
-        Oracle.Terrain t = new Oracle.Terrain(lookup, "minecraft:overworld", seed);
+    static PalettedContainerFactory writer(Oracle.Terrain t) {
         Codec<Holder<Biome>> biome = Codec.STRING.xmap(s -> t.factory.defaultBiome(), h -> h.unwrapKey().orElseThrow().identifier().toString());
-        PalettedContainerFactory factory = new PalettedContainerFactory(
+        return new PalettedContainerFactory(
             t.factory.blockStatesStrategy(), t.factory.defaultBlockState(),
             PalettedContainer.codecRW(BlockState.CODEC, t.factory.blockStatesStrategy(), t.factory.defaultBlockState()),
             t.factory.biomeStrategy(), t.factory.defaultBiome(),
             PalettedContainer.codecRO(biome, t.factory.biomeStrategy(), t.factory.defaultBiome()));
+    }
+
+    static void chunks(HolderLookup.Provider lookup, long seed) throws Exception {
+        Oracle.Terrain t = new Oracle.Terrain(lookup, "minecraft:overworld", seed);
+        PalettedContainerFactory factory = writer(t);
         for (int n = 0; n < Oracle.CHUNK_X.length; n++) {
             t.fill(Oracle.CHUNK_X[n], Oracle.CHUNK_Z[n]);
-            Heightmap.primeHeightmaps(t.chunk, EnumSet.copyOf(Arrays.asList(FINAL)));
-            Map<Heightmap.Types, long[]> heightmaps = new EnumMap<>(Heightmap.Types.class);
-            t.chunk.getHeightmaps().forEach(e -> heightmaps.put(e.getKey(), e.getValue().getRawData()));
-            List<SerializableChunkData.SectionData> sections = new ArrayList<>();
-            for (int i = 0; i < t.chunk.getSectionsCount(); i++) {
-                sections.add(new SerializableChunkData.SectionData(t.chunk.getSectionYFromSectionIndex(i), t.chunk.getSection(i), null, null));
-            }
-            CompoundTag structures = new CompoundTag();
-            structures.put("starts", new CompoundTag());
-            structures.put("References", new CompoundTag());
-            CompoundTag tag = new SerializableChunkData(
-                factory, t.chunk.getPos(), t.chunk.getMinSectionY(), 0, 0, ChunkStatus.TERRAIN, null, null, UpgradeData.EMPTY, heightmaps,
-                new ChunkAccess.PackedTicks(List.of(), List.of()), t.chunk.getPostProcessing(), false, sections, List.of(), List.of(), structures).write();
-            Oracle.line("chunk_fields", tag.size());
-            for (String key : new TreeSet<>(tag.keySet())) Oracle.line("chunk_" + key, hash(tag.get(key)));
+            chunk(factory, t.chunk);
         }
+    }
+
+    static void chunk(PalettedContainerFactory factory, ProtoChunk chunk) throws Exception {
+        Heightmap.primeHeightmaps(chunk, EnumSet.copyOf(Arrays.asList(FINAL)));
+        Map<Heightmap.Types, long[]> heightmaps = new EnumMap<>(Heightmap.Types.class);
+        chunk.getHeightmaps().forEach(e -> heightmaps.put(e.getKey(), e.getValue().getRawData()));
+        List<SerializableChunkData.SectionData> sections = new ArrayList<>();
+        for (int i = 0; i < chunk.getSectionsCount(); i++) {
+            sections.add(new SerializableChunkData.SectionData(chunk.getSectionYFromSectionIndex(i), chunk.getSection(i), null, null));
+        }
+        CompoundTag structures = new CompoundTag();
+        structures.put("starts", new CompoundTag());
+        structures.put("References", new CompoundTag());
+        CompoundTag tag = new SerializableChunkData(
+            factory, chunk.getPos(), chunk.getMinSectionY(), 0, 0, ChunkStatus.TERRAIN, null, null, UpgradeData.EMPTY, heightmaps,
+            new ChunkAccess.PackedTicks(List.of(), List.of()), chunk.getPostProcessing(), false, sections, List.of(), List.of(), structures).write();
+        Oracle.line("chunk_fields", tag.size());
+        for (String key : new TreeSet<>(tag.keySet())) Oracle.line("chunk_" + key, hash(tag.get(key)));
     }
 
     static void dump(HolderLookup.Provider lookup) throws Exception {

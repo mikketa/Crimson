@@ -15,8 +15,8 @@ pub struct Generator {
     surface: minecraft.surface.Surface
 }
 
-fn block(mut s: minecraft.block.States, c: std.json.Cursor, key: str) -> minecraft.block.State fails { std.json.Bad } {
-    s.intern(minecraft.density_json.qualified(c.field(key)?.as_str()?))
+fn block(mut s: minecraft.block.States, c: std.json.Cursor, key: str) -> minecraft.block.State fails { std.json.Bad, std.NotFound } {
+    s.read(c.field(key)?)?
 }
 
 fn compiled(mut l: minecraft.density_json.Loader, c: std.json.Cursor, key: str) -> u64

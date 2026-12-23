@@ -81,8 +81,7 @@ pub fn dump(mut b: std.bytes.Bytes, root: str, seed: i64)
     for k in 0..7u64 {
         let text = l.read("noise_settings", "minecraft:${settings[k]}")?
         let g = minecraft.generator.Generator.from_settings(root, if k == 2 { text.replace("\"minecraft:overworld\"", CUSTOM) } else { text }, seed)?
-        let hashes: Vec<u64> = []
-        for name in g.states.names { hashes.push(minecraft.random.java_hash(name).to_i64().to_u64()) }
+        let hashes = minecraft.blocks_parity.name_hashes(g.states)
         for _ in 0..counts[k] {
             biomes.fixed = n / 2 % BIOMES.len()
             dump_chunk(mut b, g, biomes, hashes, n, mut r)

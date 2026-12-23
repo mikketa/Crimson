@@ -49,7 +49,7 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
 | [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the Overworld before features | Structures, features, Nether, End |
 | [`world/biome`](port/world/biome.blood) | Overworld biome map, temperatures | Nether, End |
-| [`world`](port/world/chunk.blood) | Named blocks, chunks, world generation heightmaps | Block properties, light |
+| [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes, light engine |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 
 ## Rules

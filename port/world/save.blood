@@ -11,9 +11,7 @@ const DEFAULT_RADIUS: i64 = 8
 
 pub struct BiomeCells { names: Vec<str>, cells: Vec<u32> }
 
-fn container(p: minecraft.palette.Packed, names: Vec<str>) -> minecraft.nbt.Tag {
-    let palette: Vec<minecraft.nbt.Tag> = []
-    for id in p.palette { palette.push(minecraft.nbt.Tag.text(names[id.to_u64()])) }
+fn container(p: minecraft.palette.Packed, move palette: Vec<minecraft.nbt.Tag>) -> minecraft.nbt.Tag {
     let t = minecraft.nbt.Compound.new()
     t.put("palette", .List(move palette))
     if p.bits > 0 { t.put("data", .LongArray(p.data.clone())) }
@@ -25,25 +23,32 @@ fn section(c: minecraft.chunk.Chunk, states: minecraft.block.States, biomes: Bio
     let blocks: Vec<u32> = Vec.with_capacity(4096)
     for y in bottom..bottom + 16 {
         for z in 0..16i32 {
-            for x in 0..16i32 { blocks.push(c.blocks[c.index(x, y, z)].id) }
+            for x in 0..16i32 { blocks.push(c.blocks[c.index(x, y, z)].id.to_u32()) }
         }
     }
     let first = index.to_u64() * 64
+    let packed = minecraft.palette.pack_blocks(blocks)
+    let packed_biomes = minecraft.palette.pack_biomes(biomes.cells.slice(first, first + 64))
+    let palette: Vec<minecraft.nbt.Tag> = []
+    for id in packed.palette { palette.push(states.tag(states.at(id.to_u64()))) }
+    let names: Vec<minecraft.nbt.Tag> = []
+    for id in packed_biomes.palette { names.push(minecraft.nbt.Tag.text(biomes.names[id.to_u64()])) }
     let t = minecraft.nbt.Compound.new()
-    t.put("block_states", container(minecraft.palette.pack_blocks(blocks), states.names))
-    t.put("biomes", container(minecraft.palette.pack_biomes(biomes.cells.slice(first, first + 64)), biomes.names))
+    t.put("block_states", container(packed, move palette))
+    t.put("biomes", container(packed_biomes, move names))
     t.put("Y", .Byte((bottom >> 4).to_i8()))
     .Compound(move t)
 }
 
 @derive(Copy, Eq)
-enum Opaque { NotAir, Solid, SolidOrFluid }
+enum Opaque { NotAir, Solid, SolidOrFluid, SolidOrFluidNoLeaves }
 
 fn Opaque.test(o: Opaque, s: minecraft.block.State) -> bool {
     match o {
-        .NotAir => s != minecraft.block.AIR,
+        .NotAir => !s.is_air(),
         .Solid => s.blocks_motion(),
         .SolidOrFluid => s.blocks_motion() || s.is_fluid(),
+        .SolidOrFluidNoLeaves => s.blocks_motion_no_leaves() || s.is_fluid(),
     }
 }
 
@@ -67,13 +72,12 @@ fn heightmap(c: minecraft.chunk.Chunk, heights: Vec<i32>) -> minecraft.nbt.Tag {
 
 fn heightmaps(c: minecraft.chunk.Chunk) -> minecraft.nbt.Tag {
     let t = minecraft.nbt.Compound.new()
-    let motion_blocking = heightmap(c, primed(c, .SolidOrFluid))
     t.put("WORLD_SURFACE_WG", heightmap(c, c.world_surface))
     t.put("WORLD_SURFACE", heightmap(c, primed(c, .NotAir)))
     t.put("OCEAN_FLOOR_WG", heightmap(c, c.ocean_floor))
     t.put("OCEAN_FLOOR", heightmap(c, primed(c, .Solid)))
-    t.put("MOTION_BLOCKING", motion_blocking.clone())
-    t.put("MOTION_BLOCKING_NO_LEAVES", move motion_blocking)
+    t.put("MOTION_BLOCKING", heightmap(c, primed(c, .SolidOrFluid)))
+    t.put("MOTION_BLOCKING_NO_LEAVES", heightmap(c, primed(c, .SolidOrFluidNoLeaves)))
     .Compound(move t)
 }
 
