@@ -8,7 +8,7 @@ pub fn main()
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
     let refused: Option<str> = try {
-        command()?
+        provide { std.tasks.PoolTasks } { command()? }
         .None
     } catch {
         minecraft.world_folder.Refused { what } => .Some(what),
@@ -21,7 +21,7 @@ pub fn main()
 }
 
 fn command()
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks }
     fails {
         std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported, minecraft.world_folder.Refused
     }

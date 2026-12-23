@@ -1,6 +1,10 @@
 // The sound that comes out: decodes what the channels of minecraft.sound_engine play and mixes it in stereo, 48 000 times a second, as OpenAL Soft
 // does in the game with its default settings: no HRTF, cubic resampling, one side louder than the other by the direction, and a limiter.
 // Call `render` with the engine after its tick, as often as sound is needed. It marks as stopped the channels that have ended.
+// As the game does, a sound is read away from whoever plays and starts from its first sample once it is there: with `apart`, `render` only writes what
+// it lacks in `orders`. Give each of them to `answer` on another thread, and what comes back to `hear`. `Desk` and `help` do it through channels.
+// Without `apart`, `render` reads and decodes before it goes on: every sample is then the same from one run to the next.
+// A sound stopped or paused before it was there stays so, where the game, which has nothing to stop yet, plays it.
 // Gains slide over 64 samples and everything comes out 48 samples late, as in OpenAL Soft, which is native code:
 // samples differ from its own by 7 steps of 16 bits at most, when a sound comes back from a pause, and by far less than one the rest of the time.
 // Its limiter is copied in effect, not in detail: below full scale nothing changes, and above it the two may differ for a fraction of a second.
@@ -16,9 +20,31 @@ const ONE: i64 = 65536
 const RELEASE: f32 = 0.0001
 const LEAN: f32 = 0.09566221
 
+const AHEAD: i64 = 3
+
 struct Clip { channels: u64, rate: u64, samples: Vec<i16> }
 
-struct Stream { decoder: minecraft.vorbis.Decoder, bytes: Vec<u8>, repeats: bool, samples: Vec<i16>, from: i64, over: bool }
+pub struct Reader { decoder: minecraft.vorbis.Decoder, bytes: Vec<u8>, repeats: bool, over: bool }
+
+struct Stream { reader: Option<Reader>, channels: u64, rate: u64, samples: Vec<i16>, from: i64, over: bool }
+
+pub enum Order {
+    Whole { path: str },
+    Open { voice: u64, path: str, repeats: bool },
+    More { voice: u64, reader: Reader },
+}
+
+pub enum Answer {
+    Whole { path: str, clip: Option<Clip> },
+    Part { voice: u64, reader: Option<Reader>, samples: Vec<i16> },
+}
+
+pub struct Desk { orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer> }
+
+@derive(Copy, Eq)
+enum Shelf { Asked, Ready(u64), Broken }
+
+struct Missing {}
 
 struct Voice {
     id: u64, clip: Option<u64>, stream: Option<Stream>, at: i64 = 0, part: i64 = 0, gains: [f32; 2] = [0.0, 0.0], wanted: [f32; 2] = [0.0, 0.0]
@@ -29,7 +55,8 @@ struct Voice {
 pub struct Listener { at: minecraft.phys.Vec3, forward: minecraft.phys.Vec3, up: minecraft.phys.Vec3 }
 
 pub struct Mixer {
-    table: Vec<[f32; 4]>, clips: Vec<Clip>, known: Map<str, u64>, voices: Vec<Voice>, held: Vec<f32>, squeeze: f32 = 1.0
+    table: Vec<[f32; 4]>, clips: Vec<Clip>, known: Map<str, Shelf>, voices: Vec<Voice>, held: Vec<f32>, squeeze: f32 = 1.0, apart: bool = false
+    orders: Vec<Order> = [], opening: Map<u64, bool>, parts: Vec<(u64, Stream)> = []
 }
 
 pub fn Listener.facing(at: minecraft.phys.Vec3, pitch: f32, yaw: f32) -> Listener {
@@ -46,7 +73,7 @@ fn weights(u: f64) -> [f32; 4] {
 pub fn Mixer.new() -> Mixer {
     let table: Vec<[f32; 4]> = []
     for i in 0..=PHASES { table.push(weights(i.to_f64() / PHASES.to_f64())) }
-    Mixer { table: move table, clips: [], known: Map.new(), voices: [], held: Vec.filled(LATE * 2, 0.0f32) }
+    Mixer { table: move table, clips: [], known: Map.new(), opening: Map.new(), voices: [], held: Vec.filled(LATE * 2, 0.0f32) }
 }
 
 fn dot(v: [f32; 3], b: minecraft.phys.Vec3) -> f32 { v[0] * b.x.to_f32() + v[1] * b.y.to_f32() + v[2] * b.z.to_f32() }
@@ -101,42 +128,126 @@ fn decoded(move bytes: Vec<u8>) -> Clip fails { std.Malformed } {
     Clip { channels: d.channels, rate: d.rate, samples: move samples }
 }
 
-fn Mixer.clip(mut m: Mixer, path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if m.known.lookup(path) is .Some(i) { return i }
-    m.clips.push(decoded(std.sys.Fs.read(path)?)?)
-    let _ = m.known.put(path.clone(), m.clips.len() - 1)
-    m.clips.len() - 1
-}
-
-fn Mixer.voice(mut m: Mixer, c: minecraft.sound_engine.Channel, path: str) -> Voice needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if !c.stream { return Voice { id: c.id, clip: .Some(m.clip(path)?), stream: .None } }
-    let bytes = std.sys.Fs.read(path)?
-    let decoder = minecraft.vorbis.Decoder.open(bytes.clone())?
-    Voice { id: c.id, clip: .None, stream: .Some(Stream { decoder: move decoder, bytes: move bytes, repeats: c.repeats, samples: [], from: 0, over: false }) }
-}
-
-fn Stream.fill(mut s: Stream, to: i64) {
-    let channels = s.decoder.channels
+fn Reader.read(mut r: Reader, frames: i64) -> Vec<i16> {
+    let out: Vec<i16> = []
+    let wanted = frames.to_u64() * r.decoder.channels
     let empty_turns = 0i32
-    while !s.over && s.from + (s.samples.len() / channels).to_i64() < to {
-        let more = try { s.decoder.next(mut s.samples)? } catch { std.Malformed { .. } => false }
+    while !r.over && out.len() < wanted {
+        let more = try { r.decoder.next(mut out)? } catch { std.Malformed { .. } => false }
         if more { continue }
         empty_turns += 1
-        if !s.repeats || empty_turns > 1000 {
-            s.over = true
+        if !r.repeats || empty_turns > 1000 {
+            r.over = true
             break
         }
-        s.decoder = try { minecraft.vorbis.Decoder.open(s.bytes.clone())? } catch {
+        r.decoder = try { minecraft.vorbis.Decoder.open(r.bytes.clone())? } catch {
             std.Malformed { .. } => {
-                s.over = true
+                r.over = true
                 break
             },
         }
     }
+    out
+}
+
+fn opened(path: str, repeats: bool) -> Reader needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Fs.read(path)?
+    Reader { decoder: minecraft.vorbis.Decoder.open(bytes.clone())?, bytes: move bytes, repeats: repeats, over: false }
+}
+
+pub fn answer(move order: Order) -> Answer needs { std.sys.Fs } {
+    match move order {
+        .Whole { path } => {
+            let clip: Option<Clip> = try { .Some(decoded(std.sys.Fs.read(path)?)?) } catch {
+                std.sys.IoError { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+            Answer.Whole { path: move path, clip: move clip }
+        },
+        .Open { voice, path, repeats } => {
+            let found: Option<Reader> = try { .Some(opened(path, repeats)?) } catch {
+                std.sys.IoError { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+            let .Some(reader) = move found else { return Answer.Part { voice: voice, reader: .None, samples: [] } }
+            let samples = reader.read(reader.decoder.rate.to_i64())
+            Answer.Part { voice: voice, reader: .Some(move reader), samples: move samples }
+        },
+        .More { voice, reader } => {
+            let own = move reader
+            let samples = own.read(own.decoder.rate.to_i64())
+            Answer.Part { voice: voice, reader: .Some(move own), samples: move samples }
+        },
+    }
+}
+
+pub fn help(desk: Desk) needs { std.sys.Fs } {
+    loop {
+        let order = desk.orders.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if desk.answers.send(answer(move order)).is_err() { return }
+    }
+}
+
+pub fn Desk.new() -> Desk { Desk { orders: std.sync.Channel.unbounded(), answers: std.sync.Channel.unbounded() } }
+
+pub fn Desk.close(desk: Desk) {
+    desk.orders.close()
+    desk.answers.close()
+}
+
+pub fn Desk.release(move desk: Desk) {
+    let Desk { orders, answers } = move desk
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move answers)
+}
+
+pub fn Mixer.trade(mut m: Mixer, desk: Desk) {
+    m.apart = true
+    while desk.answers.try_recv() is .Ok(found) { m.hear(move found) }
+    for order in move std.mem.replace(mut m.orders, []) { let _ = desk.orders.send(move order) }
+}
+
+pub fn Mixer.hear(mut m: Mixer, move found: Answer) {
+    match move found {
+        .Whole { path, clip } => {
+            let shelf = Shelf.Broken
+            if move clip is .Some(own) {
+                shelf = .Ready(m.clips.len())
+                m.clips.push(move own)
+            }
+            let _ = m.known.put(move path, shelf)
+        },
+        .Part { voice, reader, samples } => {
+            if m.opening.contains(voice) {
+                let _ = m.opening.remove(voice)
+                let .Some(own) = move reader else {
+                    let _ = m.opening.put(voice, false)
+                    return
+                }
+                let stream = Stream { channels: own.decoder.channels, rate: own.decoder.rate, over: own.over, reader: .Some(move own), samples: move samples, from: 0 }
+                m.parts.push((voice, move stream))
+                return
+            }
+            for v in mut m.voices {
+                if v.id != voice { continue }
+                if v.stream.take() is .Some(s) {
+                    s.samples.append_copy(samples)
+                    if reader is .Some(own) { s.over = own.over }
+                    s.reader = move reader
+                    v.stream = .Some(move s)
+                }
+                return
+            }
+        },
+    }
+}
+
+fn Mixer.ask(mut m: Mixer, move order: Order) needs { std.sys.Fs } {
+    if m.apart { m.orders.push(move order) } else { m.hear(answer(move order)) }
 }
 
 fn Stream.forget(mut s: Stream, before: i64) {
-    let channels = s.decoder.channels
+    let channels = s.channels
     let gone = std.num.min(before - s.from, (s.samples.len() / channels).to_i64() - EDGE)
     if gone < 65536 { return }
     let kept = s.samples[gone.to_u64() * channels..s.samples.len()].to_vec()
@@ -204,6 +315,21 @@ fn play(mut v: Voice, whole: Tape, table: Vec<[f32; 4]>, pitch: f32, rate: u64, 
     tape.loops || v.at < tape.frames
 }
 
+fn Mixer.supply(mut m: Mixer, mut s: Stream, voice: u64, needed: i64) -> bool {
+    loop {
+        let had = s.from + (s.samples.len() / s.channels).to_i64()
+        if s.over || had >= needed + (if m.apart { AHEAD * s.rate.to_i64() } else { 0 }) { return true }
+        let .Some(own) = s.reader.take() else { return had >= needed }
+        if m.apart {
+            m.orders.push(Order.More { voice: voice, reader: move own })
+            return had >= needed
+        }
+        s.samples.append_copy(own.read(own.decoder.rate.to_i64()))
+        s.over = own.over
+        s.reader = .Some(move own)
+    }
+}
+
 fn Mixer.sound(mut m: Mixer, mut v: Voice, pitch: f32, repeats: bool, mut out: [f32]) -> bool {
     if v.clip is .Some(i) {
         let clip: view Clip = m.clips[i]
@@ -212,11 +338,11 @@ fn Mixer.sound(mut m: Mixer, mut v: Voice, pitch: f32, repeats: bool, mut out: [
         return play(mut v, Tape { samples: clip.samples[0..clip.samples.len()], channels: clip.channels, from: 0, frames: frames, loops: repeats, held: [NEVER, NEVER] }, m.table, pitch, clip.rate, mut out)
     }
     let s = v.stream.take() ?? return false
-    let ahead = (out.len() / 2).to_f64() * std.num.max(pitch, 0.0f32).to_f64() * s.decoder.rate.to_f64() / RATE.to_f64()
-    s.fill(v.at + ahead.to_i64() + 8)
-    let channels = s.decoder.channels
-    let frames = s.from + (s.samples.len() / channels).to_i64()
-    let lives = frames > 0 && play(mut v, Tape { samples: s.samples[0..s.samples.len()], channels: channels, from: s.from, frames: frames, loops: false, held: [NEVER, NEVER] }, m.table, pitch, s.decoder.rate, mut out)
+    let ahead = (out.len() / 2).to_f64() * std.num.max(pitch, 0.0f32).to_f64() * s.rate.to_f64() / RATE.to_f64()
+    let ready = m.supply(mut s, v.id, v.at + ahead.to_i64() + EDGE + 8)
+    let frames = s.from + (s.samples.len() / s.channels).to_i64()
+    let lives = !ready
+        || (frames > 0 && play(mut v, Tape { samples: s.samples[0..s.samples.len()], channels: s.channels, from: s.from, frames: frames, loops: false, held: [NEVER, NEVER] }, m.table, pitch, s.rate, mut out))
     s.forget(v.at - 4)
     v.stream = .Some(move s)
     lives
@@ -224,7 +350,29 @@ fn Mixer.sound(mut m: Mixer, mut v: Voice, pitch: f32, repeats: bool, mut out: [
 
 fn Mixer.is_stereo(m: Mixer, v: Voice) -> bool {
     if v.clip is .Some(i) { return m.clips[i].channels > 1 }
-    if v.stream is .Some(s) { s.decoder.channels > 1 } else { false }
+    if v.stream is .Some(s) { s.channels > 1 } else { false }
+}
+
+fn Mixer.voice(mut m: Mixer, c: minecraft.sound_engine.Channel, path: str) -> Option<Voice> needs { std.sys.Fs } fails { Missing } {
+    if c.stream {
+        if !m.opening.contains(c.id) && !(m.parts.any { p => p.0 == c.id }) {
+            let _ = m.opening.put(c.id, true)
+            m.ask(Order.Open { voice: c.id, path: path.clone(), repeats: c.repeats })
+        }
+        if m.opening.lookup(c.id) == .Some(false) { fail Missing {} }
+        let place = (m.parts.find_index { p => p.0 == c.id }) ?? return .None
+        let (_, stream) = (try m.parts.remove(place)).ok() ?? return .None
+        return .Some(Voice { id: c.id, clip: .None, stream: .Some(move stream) })
+    }
+    if !m.known.contains(path) {
+        let _ = m.known.put(path.clone(), .Asked)
+        m.ask(Order.Whole { path: path.clone() })
+    }
+    match m.known.lookup(path) ?? .Broken {
+        .Asked => .None,
+        .Ready(i) => .Some(Voice { id: c.id, clip: .Some(i), stream: .None }),
+        .Broken => fail Missing {},
+    }
 }
 
 fn Mixer.open(mut m: Mixer, mut e: minecraft.sound_engine.Engine) needs { std.sys.Fs } {
@@ -236,11 +384,12 @@ fn Mixer.open(mut m: Mixer, mut e: minecraft.sound_engine.Engine) needs { std.sy
             continue
         }
         let path = e.library.path(e.channels[i].name) ?? ""
-        try { m.voices.push(m.voice(e.channels[i], path)?) } catch {
-            std.sys.IoError { .. } => e.channels[i].state = .Stopped,
-            std.Malformed { .. } => e.channels[i].state = .Stopped,
+        try { if m.voice(e.channels[i], path)? is .Some(found) { m.voices.push(move found) } } catch {
+            Missing {} => e.channels[i].state = .Stopped,
         }
     }
+    for id in m.opening.keys() { if !(e.channels.any { c => c.id == id && c.state != .Stopped }) { let _ = m.opening.remove(id) } }
+    m.parts.retain { p => e.channels.any { c => c.id == p.0 } }
 }
 
 pub fn Mixer.render(mut m: Mixer, mut e: minecraft.sound_engine.Engine, l: Listener, frames: u64) -> Vec<f32> needs { std.sys.Fs } {

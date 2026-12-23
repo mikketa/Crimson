@@ -1,5 +1,7 @@
 // The way to the speakers, through the audio streams of SDL3. `Audio.open` gives nothing when the machine has no speakers: the game then stays silent.
 // Call `feed` once per frame with the `Sound` of the player: it asks for what is missing to stay 80 ms ahead, on the thread of the game.
+// Reading and decoding happen elsewhere: make a `minecraft.mixer.Desk` before the `scope` of the tasks, `fork` one or two `minecraft.mixer.help` on it,
+// and give it to each `feed`. When the window closes: `desk.close()`, join the tasks, then `desk.release()`.
 // SDL converts to whatever the speakers want, on its own thread, and plays silence when the game is late. `close` when the window closes.
 namespace window.audio
 
@@ -32,10 +34,10 @@ pub fn Audio.open() -> Option<Audio> needs { Speakers } {
     .Some(Audio { stream: stream })
 }
 
-pub fn Audio.feed(a: Audio, mut sound: minecraft.sound.Sound) needs { Speakers, std.sys.Fs } {
+pub fn Audio.feed(a: Audio, mut sound: minecraft.sound.Sound, desk: minecraft.mixer.Desk) needs { Speakers, std.sys.Fs } {
     let waiting = std.num.max(Speakers.waiting(a.stream), 0).to_u64() / 8
     if waiting + LEAST > AHEAD { return }
-    let samples = sound.render(AHEAD - waiting)
+    let samples = sound.render_with(AHEAD - waiting, desk)
     let _ = Speakers.put(a.stream, samples, (samples.len() * 4).to_i32())
 }
 
