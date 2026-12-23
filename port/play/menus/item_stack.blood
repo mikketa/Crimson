@@ -1,0 +1,456 @@
+// A stack with everything it holds: port of net.minecraft.world.item.ItemStack, PatchedDataComponentMap and BundleContents.
+// The patch keeps only what differs from the item's own components, as the game writes it: a key per component, and a key with `!` for one taken away.
+// What a component holds stays a tag. Those that the menus and the recipes use are put in the game's own form when they are read, the others stay as they were,
+// and so does the mark of a component taken away that only a few items have.
+// Which entry of a bundle is chosen is never saved, so it lies beside the patch.
+namespace minecraft.item_stack
+
+const UNSET: str = """
+     custom_name custom_data unbreakable dyed_color map_id written_book_content firework_explosion lodestone_tracker block_entity_data
+     trim base_color lock container_loot custom_model_data can_break can_place_on map_post_processing intangible_projectile max_damage damage
+     bundle_contents charged_projectiles banner_patterns container stored_enchantments dye fireworks pot_decorations potion_contents bees
+    """
+
+pub struct ItemStack { item: u32, count: i32, patch: minecraft.nbt.Compound, chosen: i32 = -1 }
+
+@derive(Copy)
+struct Share { top: i64, down: i64 }
+
+pub struct Bundle { items: Vec<ItemStack>, weight: Share, chosen: i32 }
+
+const FULL: Share = Share { top: 1, down: 1 }
+
+pub fn nothing() -> ItemStack { ItemStack { item: 0, count: 0, patch: minecraft.nbt.Compound.new() } }
+
+pub fn plain(item: u32, count: i32) -> ItemStack { ItemStack { item: item, count: count, patch: minecraft.nbt.Compound.new() } }
+
+pub fn ItemStack.is_empty(s: ItemStack) -> bool { s.item == 0 || s.count <= 0 }
+
+pub fn ItemStack.size(s: ItemStack) -> i32 { if s.is_empty() { 0 } else { s.count } }
+
+pub fn ItemStack.kind(s: ItemStack) -> u32 { if s.is_empty() { 0 } else { s.item } }
+
+pub fn ItemStack.with_count(s: ItemStack, count: i32) -> ItemStack {
+    if s.is_empty() { return nothing() }
+    ItemStack { item: s.item, count: count, patch: s.patch.clone(), chosen: s.chosen }
+}
+
+pub fn ItemStack.split(mut s: ItemStack, amount: i32) -> ItemStack {
+    let taken = std.num.min(amount, s.size())
+    let part = s.with_count(taken)
+    s.count = s.size() - taken
+    part
+}
+
+fn list_of(items: Vec<minecraft.nbt.Tag>) -> minecraft.nbt.Tag { minecraft.nbt.Tag.List(items.clone()) }
+
+fn hollow() -> minecraft.nbt.Tag { minecraft.nbt.Tag.Compound(minecraft.nbt.Compound.new()) }
+
+pub fn usual(k: minecraft.kinds.Kinds, item: u32, name: str) -> Option<minecraft.nbt.Tag> {
+    let kind = k.of(item)
+    match name {
+        "max_stack_size" => .Some(minecraft.nbt.Tag.Int(kind.limit)),
+        "max_damage" => if kind.wear > 0 { .Some(minecraft.nbt.Tag.Int(kind.wear)) } else { .None },
+        "damage" => if kind.wear > 0 { .Some(minecraft.nbt.Tag.Int(0)) } else { .None },
+        "repair_cost" => .Some(minecraft.nbt.Tag.Int(0)),
+        "item_model" => .Some(minecraft.nbt.Tag.text("minecraft:${k.name(item)}")),
+        "enchantments" => .Some(hollow()),
+        "stored_enchantments" => if k.names[item.to_u64()] == "enchanted_book" { .Some(hollow()) } else { .None },
+        "potion_contents" => if k.names[item.to_u64()].ends_with("potion") || k.names[item.to_u64()] == "tipped_arrow" { .Some(hollow()) } else { .None },
+        "lore" => .Some(minecraft.nbt.Tag.List([])),
+        "dye" => if kind.dye >= 0 { .Some(minecraft.nbt.Tag.text(k.families[0].1[kind.dye.to_u64()])) } else { .None },
+        "fireworks" => {
+            if k.names[item.to_u64()] != "firework_rocket" { return .None }
+            let c = minecraft.nbt.Compound.new()
+            c.put("flight_duration", minecraft.nbt.Tag.Byte(1))
+            .Some(minecraft.nbt.Tag.Compound(move c))
+        },
+        "pot_decorations" => {
+            if k.names[item.to_u64()] != "decorated_pot" { return .None }
+            let c = minecraft.nbt.Compound.new()
+            for side in ["back", "left", "right", "front"] { c.put(side, part(k, plain(k.find("brick") ?? 0, 1))) }
+            .Some(minecraft.nbt.Tag.Compound(move c))
+        },
+        _ => {
+            for i in 0..k.bare.len() {
+                if k.bare[i].0 == name && k.bare[i].1.contains(item) { return .Some(minecraft.nbt.Tag.List([])) }
+            }
+            .None
+        },
+    }
+}
+
+pub fn ItemStack.get(s: ItemStack, k: minecraft.kinds.Kinds, name: str) -> Option<minecraft.nbt.Tag> {
+    if s.is_empty() { return .None }
+    if s.patch.entries.is_empty() { return usual(k, s.item, name) }
+    if s.patch.find("minecraft:$name") is .Some(found) { return .Some(found.to_owned()) }
+    if s.patch.find("!minecraft:$name").is_some() { return .None }
+    usual(k, s.item, name)
+}
+
+pub fn ItemStack.has(s: ItemStack, k: minecraft.kinds.Kinds, name: str) -> bool { s.get(k, name).is_some() }
+
+pub fn ItemStack.set(mut s: ItemStack, k: minecraft.kinds.Kinds, name: str, move value: minecraft.nbt.Tag) {
+    s.patch.drop("!minecraft:$name")
+    let same = if usual(k, s.item, name) is .Some(own) { own.same(value) } else { false }
+    if same { s.patch.drop("minecraft:$name") } else { s.patch.put("minecraft:$name", move value) }
+}
+
+fn lacks(k: minecraft.kinds.Kinds, item: u32, name: str) -> bool {
+    if name == "cooking_fuel" { return k.of(item).burns == 0 }
+    if name == "equippable" { return k.of(item).worn_on == 0 }
+    for each in UNSET.split(" ") { if each.trim() == name { return true } }
+    false
+}
+
+pub fn ItemStack.unset(mut s: ItemStack, k: minecraft.kinds.Kinds, name: str) {
+    s.patch.drop("minecraft:$name")
+    if usual(k, s.item, name).is_some() || !lacks(k, s.item, name) { s.patch.put("!minecraft:$name", hollow()) }
+}
+
+fn number(t: minecraft.nbt.Tag) -> Option<i64> {
+    match t {
+        .Byte(v) => .Some(v.to_i64()),
+        .Short(v) => .Some(v.to_i64()),
+        .Int(v) => .Some(v.to_i64()),
+        .Long(v) => .Some(v),
+        .Float(v) => .Some(v.to_i64()),
+        .Double(v) => .Some(v.to_i64()),
+        _ => .None,
+    }
+}
+
+pub fn ItemStack.whole(s: ItemStack, k: minecraft.kinds.Kinds, name: str) -> Option<i32> {
+    let found = s.get(k, name)?
+    .Some(number(found)?.to_i32())
+}
+
+pub fn ItemStack.limit(s: ItemStack, k: minecraft.kinds.Kinds) -> i32 {
+    if s.patch.entries.is_empty() && !s.is_empty() { return k.of(s.item).limit }
+    s.whole(k, "max_stack_size") ?? 1
+}
+
+pub fn ItemStack.wear_limit(s: ItemStack, k: minecraft.kinds.Kinds) -> i32 { s.whole(k, "max_damage") ?? 0 }
+
+pub fn ItemStack.wear(s: ItemStack, k: minecraft.kinds.Kinds) -> i32 { std.num.min(std.num.max(s.whole(k, "damage") ?? 0, 0), s.wear_limit(k)) }
+
+pub fn ItemStack.set_wear(mut s: ItemStack, k: minecraft.kinds.Kinds, value: i32) {
+    let kept = std.num.min(std.num.max(value, 0), s.wear_limit(k))
+    s.set(k, "damage", minecraft.nbt.Tag.Int(kept))
+}
+
+pub fn ItemStack.wears(s: ItemStack, k: minecraft.kinds.Kinds) -> bool {
+    if s.patch.entries.is_empty() { return !s.is_empty() && k.of(s.item).wear > 0 }
+    s.has(k, "max_damage") && !s.has(k, "unbreakable") && s.has(k, "damage")
+}
+
+pub fn ItemStack.is_worn(s: ItemStack, k: minecraft.kinds.Kinds) -> bool { s.wears(k) && s.wear(k) > 0 }
+
+pub fn ItemStack.stacks(s: ItemStack, k: minecraft.kinds.Kinds) -> bool { s.limit(k) > 1 && !s.is_worn(k) }
+
+pub fn ItemStack.is_alike(a: ItemStack, b: ItemStack) -> bool {
+    a.kind() == b.kind() && (a.is_empty() || (a.patch.entries.len() == b.patch.entries.len() && a.patch.within(b.patch)))
+}
+
+pub fn ItemStack.is_same(a: ItemStack, b: ItemStack) -> bool { a.size() == b.size() && a.is_alike(b) }
+
+pub fn ItemStack.add_patch(mut s: ItemStack, k: minecraft.kinds.Kinds, patch: minecraft.nbt.Compound) {
+    for e in patch.entries {
+        if e.name.starts_with("!") {
+            let bare = e.name[1..e.name.len()].clone()
+            s.unset(k, short(bare))
+        } else {
+            s.set(k, short(e.name), e.value.clone())
+        }
+    }
+}
+
+fn short(name: str) -> str { if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() } }
+
+fn full(name: str) -> str { if name.contains(":") { name.clone() } else { "minecraft:$name" } }
+
+fn within(t: minecraft.nbt.Tag, least: i64, most: i64) -> Option<minecraft.nbt.Tag> {
+    let n = number(t)?
+    if n < least || n > most { .None } else { .Some(minecraft.nbt.Tag.Int(n.to_i32())) }
+}
+
+fn tidy_parts(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    let .List(items) = t else { return .None }
+    let found: Vec<minecraft.nbt.Tag> = []
+    for item in items { found.push(part(k, read_part(k, item)?)) }
+    .Some(minecraft.nbt.Tag.List(move found))
+}
+
+fn tidy_slots(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    let .List(items) = t else { return .None }
+    let found: Vec<ItemStack> = []
+    for item in items {
+        let .Compound(c) = item else { return .None }
+        let slot = number(c.find("slot")?)?
+        if slot < 0 || slot > 255 { return .None }
+        while found.len() <= slot.to_u64() { found.push(nothing()) }
+        found[slot.to_u64()] = read_part(k, c.find("item")?)?
+    }
+    .Some(slots_tag(k, found))
+}
+
+pub fn slots_tag(k: minecraft.kinds.Kinds, items: Vec<ItemStack>) -> minecraft.nbt.Tag {
+    let list: Vec<minecraft.nbt.Tag> = []
+    for i in 0..items.len() {
+        if items[i].is_empty() { continue }
+        let c = minecraft.nbt.Compound.new()
+        c.put("slot", minecraft.nbt.Tag.Int(i.to_i32()))
+        c.put("item", part(k, items[i]))
+        list.push(minecraft.nbt.Tag.Compound(move c))
+    }
+    minecraft.nbt.Tag.List(move list)
+}
+
+fn tidy_levels(t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    let .Compound(c) = t else { return .None }
+    let found = minecraft.nbt.Compound.new()
+    for e in c.entries { found.put(full(e.name), within(e.value, 1, 255)?) }
+    .Some(minecraft.nbt.Tag.Compound(move found))
+}
+
+fn tidy_star(t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    let .Compound(c) = t else { return .None }
+    let found = minecraft.nbt.Compound.new()
+    for e in c.entries {
+        if e.value is .Byte(set) && set == 0 { continue }
+        found.put(e.name, if e.value is .IntArray(colors) { colors_tag(colors) } else { e.value.clone() })
+    }
+    .Some(minecraft.nbt.Tag.Compound(move found))
+}
+
+pub fn colors_tag(colors: Vec<i32>) -> minecraft.nbt.Tag {
+    let list: Vec<minecraft.nbt.Tag> = []
+    for color in colors { list.push(minecraft.nbt.Tag.Int(color)) }
+    minecraft.nbt.Tag.List(move list)
+}
+
+fn tidy_text(t: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
+    if t is .Compound(c) && c.entries.len() == 1 && c.entries[0].name == "text" && c.entries[0].value is .String(s) { return minecraft.nbt.Tag.text(s) }
+    t.clone()
+}
+
+fn tidy(k: minecraft.kinds.Kinds, name: str, t: minecraft.nbt.Tag) -> Option<minecraft.nbt.Tag> {
+    match name {
+        "max_stack_size" => within(t, 1, 99),
+        "max_damage" => within(t, 1, 2147483647),
+        "damage" | "repair_cost" => within(t, 0, 2147483647),
+        "map_id" => within(t, -2147483648, 2147483647),
+        "enchantments" | "stored_enchantments" => tidy_levels(t),
+        "bundle_contents" | "charged_projectiles" => tidy_parts(k, t),
+        "container" => tidy_slots(k, t),
+        "firework_explosion" => tidy_star(t),
+        "custom_name" | "item_name" => .Some(tidy_text(t)),
+        _ => .Some(t.clone()),
+    }
+}
+
+pub fn read_patch(k: minecraft.kinds.Kinds, c: minecraft.nbt.Compound) -> Option<minecraft.nbt.Compound> {
+    let found = minecraft.nbt.Compound.new()
+    for e in c.entries {
+        if e.name.starts_with("!") {
+            let bare = e.name[1..e.name.len()].clone()
+            found.put(if bare.contains(":") { "!$bare" } else { "!minecraft:$bare" }, hollow())
+        } else {
+            found.put(full(e.name), tidy(k, short(e.name), e.value)?)
+        }
+    }
+    .Some(move found)
+}
+
+pub fn ItemStack.read(k: minecraft.kinds.Kinds, c: minecraft.nbt.Compound) -> Option<ItemStack> {
+    let raw = read_raw(k, c)?
+    let made = plain(raw.item, raw.count)
+    made.add_patch(k, raw.patch)
+    .Some(move made)
+}
+
+fn read_raw(k: minecraft.kinds.Kinds, c: minecraft.nbt.Compound) -> Option<ItemStack> {
+    let item = k.find(c.string("id")?)?
+    let count: i64 = 1
+    if c.find("count") is .Some(given) { count = number(given)? }
+    if item == 0 || count < 1 || count > 99 { return .None }
+    let patch = minecraft.nbt.Compound.new()
+    if c.find("components") is .Some(given) {
+        let .Compound(components) = given else { return .None }
+        patch = read_patch(k, components)?
+    }
+    .Some(ItemStack { item: item, count: count.to_i32(), patch: move patch })
+}
+
+pub fn read_part(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Option<ItemStack> {
+    match t {
+        .String(name) => {
+            let item = k.find(name)?
+            if item == 0 { .None } else { .Some(plain(item, 1)) }
+        },
+        .Compound(c) => read_raw(k, c),
+        _ => .None,
+    }
+}
+
+pub fn ItemStack.write(s: ItemStack, k: minecraft.kinds.Kinds) -> minecraft.nbt.Compound {
+    let c = minecraft.nbt.Compound.new()
+    c.put("id", minecraft.nbt.Tag.text("minecraft:${k.name(s.item)}"))
+    c.put("count", minecraft.nbt.Tag.Int(s.count))
+    if !s.patch.entries.is_empty() { c.put("components", minecraft.nbt.Tag.Compound(s.patch.clone())) }
+    c
+}
+
+pub fn part(k: minecraft.kinds.Kinds, s: ItemStack) -> minecraft.nbt.Tag {
+    let c = s.write(k)
+    if s.count == 1 { c.drop("count") }
+    minecraft.nbt.Tag.Compound(move c)
+}
+
+pub fn read_slots(k: minecraft.kinds.Kinds, from: minecraft.nbt.Compound, name: str, size: u64) -> Vec<ItemStack> {
+    let slots: Vec<ItemStack> = Vec.filled(size, nothing())
+    if from.find(name) is .Some(found) && found is .List(items) {
+        for item in items {
+            let .Compound(c) = item else { continue }
+            let slot: i64 = 0
+            if c.find("Slot") is .Some(given) { slot = number(given) ?? continue }
+            let stack = ItemStack.read(k, c) ?? continue
+            if slot >= 0 && slot.to_u64() < size { slots[slot.to_u64()] = move stack }
+        }
+    }
+    slots
+}
+
+pub fn write_slots(k: minecraft.kinds.Kinds, slots: Vec<ItemStack>) -> minecraft.nbt.Tag {
+    let list: Vec<minecraft.nbt.Tag> = []
+    for i in 0..slots.len() {
+        if slots[i].is_empty() { continue }
+        let c = slots[i].write(k)
+        c.put("Slot", minecraft.nbt.Tag.Byte(i.to_u8().to_i8()))
+        list.push(minecraft.nbt.Tag.Compound(move c))
+    }
+    minecraft.nbt.Tag.List(move list)
+}
+
+fn share(top: i64, down: i64) -> Share {
+    let a = if top < 0 { -top } else { top }
+    let b = down
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    if a == 0 { Share { top: 0, down: 1 } } else { Share { top: top / a, down: down / a } }
+}
+
+fn Share.plus(a: Share, b: Share, times: i64) -> Share { share(a.top * b.down + b.top * a.down * times, a.down * b.down) }
+
+fn pieces(k: minecraft.kinds.Kinds, t: minecraft.nbt.Tag) -> Vec<ItemStack> {
+    let found: Vec<ItemStack> = []
+    if t is .List(items) { for item in items { if read_part(k, item) is .Some(s) { found.push(s.clone()) } } }
+    found
+}
+
+fn is_hive(k: minecraft.kinds.Kinds, s: ItemStack) -> bool { if s.get(k, "bees") is .Some(t) && t is .List(bees) { !bees.is_empty() } else { false } }
+
+fn ItemStack.weight(s: ItemStack, k: minecraft.kinds.Kinds) -> Share {
+    if s.get(k, "bundle_contents") is .Some(t) { return load(k, pieces(k, t)).plus(Share { top: 1, down: 16 }, 1) }
+    if is_hive(k, s) { FULL } else { share(1, s.limit(k).to_i64()) }
+}
+
+fn load(k: minecraft.kinds.Kinds, items: Vec<ItemStack>) -> Share {
+    let sum = Share { top: 0, down: 1 }
+    for item in items { sum = sum.plus(item.weight(k), item.count.to_i64()) }
+    sum
+}
+
+pub fn ItemStack.is_allowed(s: ItemStack, k: minecraft.kinds.Kinds) -> bool {
+    if s.has(k, "max_damage") && s.limit(k) > 1 { return false }
+    for name in ["bundle_contents", "charged_projectiles", "container"] {
+        let found = s.get(k, name) ?? continue
+        let .List(items) = found else { continue }
+        for item in items {
+            let inner = item.clone()
+            if name == "container" && item is .Compound(c) { inner = (c.find("item") ?? continue).to_owned() }
+            let held = read_part(k, inner) ?? continue
+            if held.count > held.limit(k) { return false }
+        }
+    }
+    s.count <= s.limit(k)
+}
+
+pub fn ItemStack.made(k: minecraft.kinds.Kinds, item: u32, count: i32, first: minecraft.nbt.Compound, then: minecraft.nbt.Compound) -> ItemStack {
+    let made = plain(item, count)
+    made.add_patch(k, first)
+    made.add_patch(k, then)
+    if made.is_allowed(k) { made } else { nothing() }
+}
+
+pub fn ItemStack.bundle(s: ItemStack, k: minecraft.kinds.Kinds) -> Option<Bundle> {
+    if !k.names[s.item.to_u64()].ends_with("bundle") { return .None }
+    let found = s.get(k, "bundle_contents")?
+    let items: Vec<ItemStack> = []
+    let parts = pieces(k, found)
+    for each in parts { items.push(ItemStack.made(k, each.item, each.count, each.patch, minecraft.nbt.Compound.new())) }
+    .Some(Bundle { weight: load(k, parts), items: move items, chosen: s.chosen })
+}
+
+pub fn ItemStack.pack(mut s: ItemStack, k: minecraft.kinds.Kinds, b: Bundle) {
+    let list: Vec<minecraft.nbt.Tag> = []
+    for item in b.items { list.push(part(k, item)) }
+    s.set(k, "bundle_contents", minecraft.nbt.Tag.List(move list))
+    s.chosen = b.chosen
+}
+
+pub fn ItemStack.choose(mut s: ItemStack, k: minecraft.kinds.Kinds, entry: i32) {
+    let b = s.bundle(k) ?? return
+    s.chosen = if b.chosen != entry && entry >= 0 && entry.to_u64() < b.items.len() { entry } else { -1 }
+}
+
+pub fn Bundle.room(b: Bundle, k: minecraft.kinds.Kinds, s: ItemStack) -> i32 {
+    let one = s.weight(k)
+    let left = FULL.plus(b.weight, -1)
+    if one.top == 0 { return 0 }
+    std.num.max((left.top * one.down / (left.down * one.top)).to_i32(), 0)
+}
+
+fn Bundle.add_first(mut b: Bundle, move s: ItemStack) {
+    let kept: Vec<ItemStack> = [move s]
+    for each in b.items { kept.push(each.clone()) }
+    b.items = move kept
+}
+
+pub fn Bundle.insert(mut b: Bundle, k: minecraft.kinds.Kinds, mut s: ItemStack) -> i32 {
+    if s.is_empty() || k.of(s.item).boxed { return 0 }
+    let amount = std.num.min(s.count, b.room(k, s))
+    if amount == 0 { return 0 }
+    b.weight = b.weight.plus(s.weight(k), amount.to_i64())
+    let into = b.items.len()
+    if s.stacks(k) {
+        for i in 0..b.items.len() {
+            if b.items[i].is_alike(s) {
+                into = i
+                break
+            }
+        }
+    }
+    if into < b.items.len() {
+        let merged = b.items[into].with_count(b.items[into].count + amount)
+        let _ = b.items.try_remove(into)
+        s.count -= amount
+        b.add_first(move merged)
+    } else {
+        b.add_first(s.split(amount))
+    }
+    amount
+}
+
+pub fn Bundle.take(mut b: Bundle, k: minecraft.kinds.Kinds) -> Option<ItemStack> {
+    if b.items.is_empty() { return .None }
+    let at = if b.chosen < 0 || b.chosen.to_u64() >= b.items.len() { 0u64 } else { b.chosen.to_u64() }
+    let taken = b.items[at].clone()
+    let _ = b.items.try_remove(at)
+    b.weight = b.weight.plus(taken.weight(k), -taken.count.to_i64())
+    b.chosen = -1
+    .Some(move taken)
+}

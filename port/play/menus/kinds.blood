@@ -1,0 +1,333 @@
+// What every item is, whatever its stack holds: port of what net.minecraft.world.item.Items gives to each, together with the tags and the fuels that
+// the player's game files hold. A name in braces stands for each word of its family.
+// Kinds numbers items like minecraft.items, and adds those that place nothing and that no block drops.
+namespace minecraft.kinds
+
+const FAMILIES: str = """
+    dye: white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black
+    wood: oak spruce birch jungle acacia cherry dark_oak pale_oak mangrove poplar bamboo
+    tree: oak spruce birch jungle acacia cherry dark_oak pale_oak mangrove poplar
+    metal: wooden stone copper iron golden diamond netherite
+    tool: sword shovel pickaxe axe hoe spear
+    cloth: leather copper chainmail iron golden diamond netherite
+    piece: helmet chestplate leggings boots
+    mob: chicken cow pig sheep camel donkey horse mule cat parrot wolf armadillo bat bee fox goat llama ocelot panda polar_bear rabbit
+    axolotl cod dolphin frog glow_squid nautilus pufferfish salmon squid tadpole tropical_fish turtle allay mooshroom sniffer
+    sulfur_cube copper_golem iron_golem snow_golem trader_llama villager wandering_trader bogged camel_husk drowned husk parched
+    skeleton skeleton_horse stray wither wither_skeleton zombie zombie_horse zombie_nautilus zombie_villager cave_spider spider breeze
+    creaking creeper elder_guardian guardian phantom silverfish slime warden witch evoker pillager ravager vindicator vex blaze ghast
+    happy_ghast hoglin magma_cube piglin piglin_brute strider zoglin zombified_piglin ender_dragon enderman endermite shulker
+    sherd: angler archer arms_up blade brewer burn danger explorer flow friend guster heart heartbreak howl miner mourner plenty prize
+    scrape sheaf shelter skull snort
+    trim: sentry dune coast wild ward eye vex tide snout rib spire wayfinder shaper silence raiser host flow bolt
+    pattern: flower creeper skull mojang globe piglin flow guster field_masoned bordure_indented
+    place: filled ocean_monument woodland_mansion buried_trial_chambers jungle_pyramid swamp_hut desert_village plains_village
+    savanna_village snowy_village taiga_village buried_treasure buried_ancient_city buried_mineshaft desert_pyramid abandoned_camp
+    warm_ocean_ruins
+    tune: 13 cat blocks bounce chirp creator creator_music_box far lava_chicken mall mellohi stal strad ward 11 wait otherside relic 5
+    pigstep precipice tears
+    horse: copper iron golden diamond netherite leather
+    nautilus: iron golden diamond netherite copper
+    pail: water lava milk pufferfish salmon cod tropical_fish axolotl sulfur_cube tadpole
+    """
+
+const NAMES: str = """
+    {dye}_harness {dye}_bundle {dye}_cushion {dye}_dye {tree}_boat {tree}_chest_boat {metal}_{tool} {cloth}_{piece} {mob}_spawn_egg
+    {sherd}_pottery_sherd {trim}_armor_trim_smithing_template {pattern}_banner_pattern {place}_map music_disc_{tune} {horse}_horse_armor
+    {nautilus}_nautilus_armor {pail}_bucket chest_minecart furnace_minecart tnt_minecart hopper_minecart
+    saddle minecart carrot_on_a_stick warped_fungus_on_a_stick phantom_membrane elytra bamboo_raft bamboo_chest_raft turtle_helmet
+    turtle_scute armadillo_scute wolf_armor flint_and_steel bowl apple bow arrow coal charcoal diamond emerald lapis_lazuli quartz
+    amethyst_shard raw_iron iron_ingot raw_copper copper_ingot raw_gold gold_ingot netherite_ingot netherite_scrap stick mushroom_stew
+    feather gunpowder wheat bread flint porkchop cooked_porkchop painting golden_apple enchanted_golden_apple bucket snowball leather
+    brick clay_ball paper book slime_ball egg blue_egg brown_egg compass recovery_compass bundle fishing_rod clock spyglass
+    glowstone_dust cod salmon tropical_fish pufferfish cooked_cod cooked_salmon ink_sac glow_ink_sac bone_meal bone sugar cookie shears
+    melon_slice dried_kelp beef cooked_beef chicken cooked_chicken rotten_flesh ender_pearl blaze_rod ghast_tear gold_nugget
+    glass_bottle potion spider_eye fermented_spider_eye blaze_powder magma_cream ender_eye glistering_melon_slice experience_bottle
+    fire_charge wind_charge writable_book written_book breeze_rod mace item_frame glow_item_frame baked_potato poisonous_potato map
+    golden_carrot nether_star pumpkin_pie firework_rocket firework_star enchanted_book nether_brick resin_brick prismarine_shard
+    prismarine_crystals rabbit cooked_rabbit rabbit_stew rabbit_foot rabbit_hide armor_stand lead name_tag command_block_minecart mutton
+    cooked_mutton end_crystal chorus_fruit popped_chorus_fruit beetroot beetroot_soup dragon_breath splash_potion spectral_arrow
+    tipped_arrow lingering_potion shield totem_of_undying shulker_shell iron_nugget copper_nugget knowledge_book debug_stick
+    disc_fragment_5 trident nautilus_shell heart_of_the_sea crossbow suspicious_stew goat_horn honeycomb honey_bottle echo_shard brush
+    netherite_upgrade_smithing_template trial_key ominous_trial_key ominous_bottle
+    """
+
+const LIMITS: str = """
+    1: shulker_box {dye}_shulker_box saddle {dye}_harness minecart {place}_minecart chest_minecart furnace_minecart tnt_minecart hopper_minecart
+      command_block_minecart elytra {tree}_boat {tree}_chest_boat bamboo_raft bamboo_chest_raft mushroom_stew {pail}_bucket powder_snow_bucket
+      bundle {dye}_bundle spyglass cake {dye}_bed potion writable_book enchanted_book rabbit_stew {horse}_horse_armor {nautilus}_nautilus_armor
+      beetroot_soup splash_potion lingering_potion totem_of_undying knowledge_book debug_stick music_disc_{tune} suspicious_stew
+      {pattern}_banner_pattern goat_horn
+    16: {wood}_sign crimson_sign warped_sign {wood}_hanging_sign crimson_hanging_sign warped_hanging_sign bucket snowball egg blue_egg brown_egg
+      {dye}_cushion straw_bed ender_pearl written_book armor_stand {dye}_banner honey_bottle
+    """
+
+const WEAR: str = """
+    25: carrot_on_a_stick
+    32: golden_{tool}
+    59: wooden_{tool}
+    64: flint_and_steel fishing_rod brush wolf_armor
+    100: warped_fungus_on_a_stick
+    131: stone_{tool}
+    190: copper_{tool}
+    238: shears
+    250: iron_{tool} trident
+    275: turtle_helmet
+    336: shield
+    384: bow
+    432: elytra
+    465: crossbow
+    500: mace
+    1561: diamond_{tool}
+    2031: netherite_{tool}
+    """
+
+const WORN_ON: str = """
+    1: {cloth}_boots
+    2: {cloth}_leggings
+    3: {cloth}_chestplate elytra
+    4: {cloth}_helmet turtle_helmet carved_pumpkin skeleton_skull wither_skeleton_skull player_head zombie_head creeper_head dragon_head
+      piglin_head
+    5: shield
+    6: {dye}_carpet saddle {dye}_harness wolf_armor {horse}_horse_armor {nautilus}_nautilus_armor
+    """
+
+const FUELS: str = """
+    wood_blocks: {wood}_planks bamboo_mosaic {tree}_log stripped_{tree}_log {tree}_wood stripped_{tree}_wood bamboo_block stripped_bamboo_block
+      {wood}_shelf bookshelf chiseled_bookshelf chest crafting_table ladder jukebox {wood}_fence {wood}_stairs bamboo_mosaic_stairs lectern
+      daylight_detector trapped_chest note_block {wood}_pressure_plate {wood}_trapdoor {wood}_fence_gate {dye}_banner loom composter barrel
+      cartography_table fletching_table smithing_table
+    dry_plants: {tree}_sapling mangrove_propagule azalea flowering_azalea dead_bush short_dry_grass tall_dry_grass leaf_litter stick
+    coal_block: coal_block
+    roots: mangrove_roots
+    wool: {dye}_wool {dye}_wool_stairs
+    wool_slabs: {dye}_wool_slab {dye}_cushion
+    bamboo: bamboo scaffolding
+    wood_slabs: {wood}_slab bamboo_mosaic_slab
+    wool_carpets: {dye}_carpet
+    wood_items_extra_small: {wood}_button bowl
+    wood_items_large: {wood}_door wooden_{tool} {wood}_sign
+    boats: {tree}_boat {tree}_chest_boat bamboo_raft bamboo_chest_raft
+    wood_items_small: bow fishing_rod crossbow
+    coal: coal charcoal
+    hanging_signs: {wood}_hanging_sign
+    lava_bucket: lava_bucket
+    dried_kelp_block: dried_kelp_block
+    blaze_rod: blaze_rod
+    """
+
+const LEFTOVERS: str = """
+    bucket: water_bucket lava_bucket milk_bucket
+    glass_bottle: dragon_breath honey_bottle
+    """
+
+const EMPTY_LISTS: str = """
+    bundle_contents: bundle {dye}_bundle
+    charged_projectiles: crossbow
+    bees: bee_nest beehive
+    banner_patterns: shield {dye}_banner
+    container: {wood}_shelf crimson_shelf warped_shelf chiseled_bookshelf decorated_pot chest furnace shulker_box {dye}_shulker_box hopper
+      dispenser dropper trapped_chest crafter brewing_stand barrel smoker blast_furnace campfire soul_campfire
+    """
+
+const CLOTH: [(str, i32); 7] = [
+    ("leather", 5), ("copper", 11), ("chainmail", 15), ("iron", 15), ("golden", 7), ("diamond", 33), ("netherite", 37),
+]
+const PIECES: [(str, i32); 4] = [("helmet", 11), ("chestplate", 16), ("leggings", 15), ("boots", 13)]
+
+@derive(Copy)
+pub struct Kind {
+    limit: i32 = 64
+    wear: i32 = 0
+    worn_on: u8 = 0
+    leaves: u32 = 0
+    burns: i32 = 0
+    burns_fast: i32 = 0
+    dye: i32 = -1
+    banner: i32 = -1
+    boxed: bool = false
+}
+
+pub struct Kinds {
+    root: str
+    names: Vec<str>
+    ids: Map<str, u32>
+    kinds: Vec<Kind>
+    families: Vec<(str, Vec<str>)>
+    bare: Vec<(str, Vec<u32>)>
+    sticking: Vec<str>
+    curses: Vec<str>
+    speed: f32
+    speed_fast: f32
+}
+
+fn tables(text: str) -> Vec<(str, Vec<str>)> {
+    let found: Vec<(str, Vec<str>)> = []
+    for word in text.replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        if word.ends_with(":") {
+            found.push((word[0..word.len() - 1].clone(), []))
+        } else {
+            let last = found.len() - 1
+            found[last].1.push(word.clone())
+        }
+    }
+    found
+}
+
+fn spread(families: Vec<(str, Vec<str>)>, word: str, mut out: Vec<str>) {
+    let from = word.find("{") ?? {
+        out.push(word.clone())
+        return
+    }
+    let to = word.find("}") ?? return
+    for i in 0..families.len() {
+        if families[i].0 != word[from + 1..to] { continue }
+        for each in families[i].1 { spread(families, "${word[0..from]}$each${word[to + 1..word.len()]}", mut out) }
+    }
+}
+
+fn Kinds.table(k: Kinds, text: str) -> Vec<(str, Vec<u32>)> {
+    let found: Vec<(str, Vec<u32>)> = []
+    let given = tables(text)
+    for i in 0..given.len() {
+        let ids: Vec<u32> = []
+        for word in given[i].1 {
+            let names: Vec<str> = []
+            spread(k.families, word, mut names)
+            for name in names { if k.ids.lookup(name) is .Some(id) { ids.push(id) } }
+        }
+        found.push((given[i].0.clone(), move ids))
+    }
+    found
+}
+
+fn Kinds.each(mut k: Kinds, text: str, set: |mut Kind, i32| -> ()) {
+    let found = k.table(text)
+    for i in 0..found.len() {
+        let value = (try std.num.parse_i64(found[i].0)).ok() ?? 0
+        for id in found[i].1 { set(mut k.kinds[id.to_u64()], value.to_i32()) }
+    }
+}
+
+fn number(root: str, name: str, fast: bool, whole: bool) -> f64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let folder = if whole { "context_int_provider" } else { "context_float_provider" }
+    let text = std.sys.Fs.read_text("$root/minecraft/$folder/${name[10..name.len()]}.json")?
+    reckon(root, std.json.Cursor.new(std.bytes.of_str(text)), fast, whole)?
+}
+
+fn reckon(root: str, c: std.json.Cursor, fast: bool, whole: bool) -> f64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let shape = c.kind()?
+    if shape == std.json.Kind.Str { return number(root, c.as_str()?, fast, whole)? }
+    if shape != std.json.Kind.Object { return c.as_f64()? }
+    let kind = c.field("type")?.as_str()?
+    match kind {
+        "minecraft:div" => {
+            let left = reckon(root, c.field("left")?, fast, whole)?
+            let right = reckon(root, c.field("right")?, fast, whole)?
+            if whole { (left.to_i64() / right.to_i64()).to_f64() } else { left / right }
+        },
+        "minecraft:conditional" => {
+            let when = c.field("condition")?.as_str()?
+            if when != "minecraft:block/fast_cooking" { fail minecraft.density_json.Unsupported { what: "$when for a fuel" } }
+            reckon(root, c.field(if fast { "on_true" } else { "on_false" })?, fast, whole)?
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "$kind for a fuel" },
+    }
+}
+
+pub fn Kinds.new(root: str, mut items: minecraft.items.Items) -> Kinds
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let families = tables(FAMILIES)
+    for word in NAMES.replace("\n", " ").split(" ") {
+        let names: Vec<str> = []
+        spread(families, word, mut names)
+        for name in names { if !name.is_empty() { let _ = items.intern(name) } }
+    }
+    let k = Kinds {
+        root: root.clone(), names: items.names.clone(), ids: items.ids.clone(), kinds: Vec.filled(items.names.len(), Kind {}), families: move families
+        bare: [], sticking: [], curses: []
+        speed: number(root, "minecraft:cooking/speed_default", false, false)?.to_f32()
+        speed_fast: number(root, "minecraft:cooking/speed_default", true, false)?.to_f32()
+    }
+    k.each(WEAR) { mut kind, value =>
+        kind.wear = value
+        kind.limit = 1
+    }
+    k.each(LIMITS) { mut kind, value => kind.limit = value }
+    k.each(WORN_ON) { mut kind, value => kind.worn_on = value.to_u8() }
+    for i in 0..CLOTH.len() {
+        for j in 0..PIECES.len() {
+            let id = k.ids.lookup("${CLOTH[i].0}_${PIECES[j].0}") ?? continue
+            k.kinds[id.to_u64()].wear = CLOTH[i].1 * PIECES[j].1
+            k.kinds[id.to_u64()].limit = 1
+        }
+    }
+    let fuels = k.table(FUELS)
+    for i in 0..fuels.len() {
+        let slow = number(root, "minecraft:cooking/time_${fuels[i].0}", false, true)?.to_i32()
+        let fast = number(root, "minecraft:cooking/time_${fuels[i].0}", true, true)?.to_i32()
+        for id in fuels[i].1 {
+            k.kinds[id.to_u64()].burns = slow
+            k.kinds[id.to_u64()].burns_fast = fast
+        }
+    }
+    let left = k.table(LEFTOVERS)
+    for i in 0..left.len() { for id in left[i].1 { k.kinds[id.to_u64()].leaves = k.find(left[i].0) ?? 0 } }
+    k.bare = k.table(EMPTY_LISTS)
+    let colors = k.families[0].1.clone()
+    for i in 0..colors.len() {
+        if k.find("${colors[i]}_dye") is .Some(id) { k.kinds[id.to_u64()].dye = i.to_i32() }
+        if k.find("${colors[i]}_banner") is .Some(id) { k.kinds[id.to_u64()].banner = i.to_i32() }
+        if k.find("${colors[i]}_shulker_box") is .Some(id) { k.kinds[id.to_u64()].boxed = true }
+    }
+    if k.find("shulker_box") is .Some(id) { k.kinds[id.to_u64()].boxed = true }
+    let folder = "$root/minecraft/enchantment"
+    for e in std.sys.Fs.list(folder)? {
+        if !e.name.ends_with(".json") { continue }
+        let text = std.sys.Fs.read_text("$folder/${e.name}")?
+        let effects = std.json.Cursor.new(std.bytes.of_str(text)).get_field("effects")? ?? continue
+        if effects.get_field("minecraft:prevent_armor_change")?.is_some() { k.sticking.push("minecraft:${e.name[0..e.name.len() - 5]}") }
+    }
+    let curses = std.sys.Fs.read_text("$root/minecraft/tags/enchantment/curse.json")?
+    let list = std.json.Cursor.new(std.bytes.of_str(curses)).field("values")?
+    while list.next_elem()? is .Some(each) { k.curses.push(each.as_str()?) }
+    k
+}
+
+pub fn Kinds.of(k: Kinds, item: u32) -> Kind { k.kinds[item.to_u64()] }
+
+pub fn Kinds.name(k: Kinds, item: u32) -> str { k.names[item.to_u64()].clone() }
+
+pub fn Kinds.color(k: Kinds, name: str) -> Option<u64> { k.families[0].1.find_index { each => each == name } }
+
+pub fn Kinds.find(k: Kinds, name: str) -> Option<u32> { k.ids.lookup(if name.starts_with("minecraft:") { name[10..name.len()] } else { name }) }
+
+pub fn Kinds.add_tag(k: Kinds, name: str, mut set: Vec<bool>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let short = if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+    let text = std.sys.Fs.read_text("${k.root}/minecraft/tags/item/$short.json")?
+    let list = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+    while list.next_elem()? is .Some(each) { k.add_named(each.as_str()?, mut set)? }
+}
+
+pub fn Kinds.add_named(k: Kinds, name: str, mut set: Vec<bool>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if name.starts_with("#") {
+        k.add_tag(name[1..name.len()], mut set)?
+    } else {
+        set[(k.find(name) ?? fail std.NotFound {}).to_u64()] = true
+    }
+}
