@@ -196,6 +196,24 @@ pub fn Biomes.sample_quart(b: Biomes, g: minecraft.density.Graph, mut c: minecra
     tree.value(found)
 }
 
+pub fn Biomes.among(b: Biomes, g: minecraft.density.Graph, v: minecraft.volume.Volume, order: Vec<u64>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(order.len(), b.fixed.to_u32())
+    let .Some(s) = b.source else { return out }
+    let .Some(tree) = s.tree else { return out }
+    let c = minecraft.density.Context.new(true)
+    let climate: Vec<Vec<f32>> = []
+    for f in s.climate { climate.push(g.volume(mut c, f, v)) }
+    let last: Option<u64> = .None
+    for n in 0..order.len() {
+        let i = order[n]
+        let at = [climate[0][i], climate[1][i], climate[2][i], climate[3][i], climate[4][i], climate[5][i]]
+        let found = tree.search(target(at), last)
+        out[n] = tree.value(found).to_u32()
+        last = .Some(found)
+    }
+    out
+}
+
 @derive(Copy)
 pub struct Quart { x: i32, y: i32, z: i32 }
 

@@ -22,6 +22,7 @@ pub struct Placement {
     excluded_by: Option<str>
     excluded_chunks: i32
     preferred: Vec<bool>
+    marked: [i32; 3]
 }
 
 @derive(Copy)
@@ -75,8 +76,12 @@ pub fn Placement.read(root: str, biomes: Vec<minecraft.biome.Biome>, c: std.json
         excluded_by = .Some(minecraft.density_json.qualified(zone.field("other_set")?.as_str()?))
         excluded_chunks = zone.field("chunk_count")?.as_i64()?.to_i32()
     }
+    let marked: [i32; 3] = [0; 3]
+    if c.get_field("locate_offset")? is .Some(offset) {
+        for i in 0..3u64 { marked[i] = offset.index(i)?.as_i64()?.to_i32() }
+    }
     Placement {
-        spread: spread, salt: c.i64_or("salt", 0)?.to_i32(), frequency: frequency, reduction: reduction
+        marked: marked, spread: spread, salt: c.i64_or("salt", 0)?.to_i32(), frequency: frequency, reduction: reduction
         excluded_by: move excluded_by, excluded_chunks: excluded_chunks, preferred: move preferred
     }
 }
@@ -209,8 +214,8 @@ fn Placement.kept(p: Placement, seed: i64, x: i32, z: i32) -> bool {
     }
 }
 
-fn Placement.in_grid(p: Placement, seed: i64, x: i32, z: i32) -> bool {
-    let .Random { spacing, separation, triangular } = p.spread else { return false }
+pub fn Placement.in_cell(p: Placement, seed: i64, x: i32, z: i32) -> Option<(i32, i32)> {
+    let .Random { spacing, separation, triangular } = p.spread else { return .None }
     let cell_x = minecraft.mth.floor_div(x, spacing)
     let cell_z = minecraft.mth.floor_div(z, spacing)
     let r = minecraft.random.RandomSource.legacy(0)
@@ -218,8 +223,10 @@ fn Placement.in_grid(p: Placement, seed: i64, x: i32, z: i32) -> bool {
     let limit = spacing - separation
     let offset_x = spread_in(mut r, limit, triangular)
     let offset_z = spread_in(mut r, limit, triangular)
-    x == cell_x * spacing + offset_x && z == cell_z * spacing + offset_z
+    .Some((cell_x * spacing + offset_x, cell_z * spacing + offset_z))
 }
+
+fn Placement.in_grid(p: Placement, seed: i64, x: i32, z: i32) -> bool { p.in_cell(seed, x, z) == .Some((x, z)) }
 
 fn spread_in(mut r: minecraft.random.RandomSource, limit: i32, triangular: bool) -> i32 {
     let first = r.next_int_bounded(limit)

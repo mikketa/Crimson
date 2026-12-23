@@ -233,6 +233,20 @@ fn Structures.choose(s: Structures, ground: Ground, set: u64, x: i32, z: i32) ->
     .None
 }
 
+pub fn Structures.can_start(s: Structures, ground: Ground, index: u64, x: i32, z: i32) -> bool {
+    match s.list[index].kind {
+        .Other(_) => false,
+        .Jigsaw(rules) => {
+            let r = minecraft.random.RandomSource.legacy(0)
+            r.set_large_feature_seed(s.placements.seed, x, z)
+            let at = minecraft.structure_template.Pos { x: x * 16, y: rules.start_height.sample(mut r, ground.world()), z: z * 16 }
+            let .Some(stub) = rules.start(s.store, ground, rules.aliases_at(s.placements.seed, at), s.list[index].allowed, mut r, at) else { return false }
+            ground.allows(s.list[index].allowed, stub.center)
+        },
+        _ => true,
+    }
+}
+
 pub fn Structures.prepare(mut s: Structures, ground: Ground, set: u64, x: i32, z: i32) -> bool {
     if !s.placements.starts_at(set, ground.generator.graph, ground.biomes, x, z) { return false }
     let key = chunk_key(x, z)

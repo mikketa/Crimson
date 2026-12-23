@@ -1,0 +1,279 @@
+// Filled maps and the way to a structure that they show: port of the search of ChunkGenerator.findNearestMapStructure, of
+// MapItemSavedData as a map is made, and of MapItem.renderBiomePreviewMap. Drawing the ground on a map in the player's hand is not here.
+// Biomes of the chunks in `loaded` are read as those chunks keep them, the others are sampled one by one: where two are equally close, that differs.
+// A structure that a map already leads to is not shown again: Atlas remembers them, where the game counts references in the saved chunk.
+namespace minecraft.treasure_map
+
+const SIDE: i32 = 128
+const ORANGE: u8 = 60
+const BROWN: u8 = 104
+const LOW: u8 = 0
+const NORMAL: u8 = 1
+const HIGH: u8 = 2
+const LOWEST: u8 = 3
+
+pub struct Chart {
+    dimension: str
+    center_x: i32
+    center_z: i32
+    scale: i32
+    tracking: bool
+    unlimited: bool
+    locked: bool = false
+    colors: Vec<u8>
+}
+
+pub struct Atlas {
+    root: str
+    dimension: str
+    watery: Vec<bool>
+    last: i32 = -1
+    charts: Vec<(i32, Chart)> = []
+    taken: Vec<(u64, i32, i32)> = []
+    loaded: Map<(i32, i32), bool> = Map.new()
+    checked: Map<(u64, i32, i32), bool> = Map.new()
+}
+
+pub struct Search { names: Vec<str>, reach: i32 = 50, fresh: bool = true }
+
+pub fn Atlas.new(root: str, dimension: str, biomes: minecraft.biome.Biomes) -> Atlas
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    Atlas {
+        root: root.clone(), dimension: dimension.clone()
+        watery: minecraft.structure_placement.tagged(root, biomes.list, "#minecraft:water_on_map_outlines")?
+    }
+}
+
+pub fn Chart.new(x: i32, z: i32, scale: i32, tracking: bool, unlimited: bool, dimension: str) -> Chart {
+    let size = SIDE * (1 << scale)
+    Chart {
+        dimension: dimension.clone(), center_x: minecraft.mth.floor_div(x + 64, size) * size + size / 2 - 64
+        center_z: minecraft.mth.floor_div(z + 64, size) * size + size / 2 - 64
+        scale: scale, tracking: tracking, unlimited: unlimited, colors: Vec.filled((SIDE * SIDE).to_u64(), 0)
+    }
+}
+
+pub fn Chart.write(c: Chart) -> minecraft.nbt.Compound {
+    let out = minecraft.nbt.Compound.new()
+    out.put("dimension", minecraft.nbt.Tag.text(c.dimension))
+    out.put("xCenter", minecraft.nbt.Tag.Int(c.center_x))
+    out.put("zCenter", minecraft.nbt.Tag.Int(c.center_z))
+    if c.scale != 0 { out.put("scale", minecraft.nbt.Tag.Byte(c.scale.to_i8())) }
+    out.put("colors", minecraft.nbt.Tag.ByteArray(c.colors.clone()))
+    if !c.tracking { out.put("trackingPosition", minecraft.nbt.Tag.bool(false)) }
+    if c.unlimited { out.put("unlimitedTracking", minecraft.nbt.Tag.bool(true)) }
+    if c.locked { out.put("locked", minecraft.nbt.Tag.bool(true)) }
+    out
+}
+
+pub fn Atlas.add(mut a: Atlas, move c: Chart) -> i32 {
+    a.last += 1
+    a.charts.push((a.last, move c))
+    a.last
+}
+
+pub fn Atlas.find(a: Atlas, id: i32) -> Option<u64> { a.charts.find_index { each => each.0 == id } }
+
+pub fn structures(root: str, tag: str) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let out: Vec<str> = []
+    if !tag.starts_with("#") {
+        out.push(minecraft.density_json.qualified(tag))
+        return out
+    }
+    let text = std.sys.Fs.read_text("$root/minecraft/tags/worldgen/structure/${tag[11..tag.len()]}.json")?
+    let list = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+    while list.next_elem()? is .Some(each) {
+        for name in structures(root, each.as_str()?)? { if !out.contains(name) { out.push(name.clone()) } }
+    }
+    out
+}
+
+fn sets(s: minecraft.structure.Structures, names: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in names {
+        for set in 0..s.placements.sets.len() {
+            if out.contains(set) { continue }
+            for c in s.placements.sets[set].choices {
+                if s.list[c.structure].name != name || s.list[c.structure].kind is .Other(_) { continue }
+                out.push(set)
+                break
+            }
+        }
+    }
+    out
+}
+
+fn Atlas.take(mut a: Atlas, set: u64, x: i32, z: i32) -> bool {
+    if a.taken.contains((set, x, z)) { return false }
+    a.taken.push((set, x, z))
+    true
+}
+
+fn Atlas.start_at(
+    mut a: Atlas, mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, by: Search, set: u64, x: i32, z: i32,
+) -> Option<minecraft.pos.Pos> {
+    if !s.placements.starts_at(set, ground.generator.graph, ground.biomes, x, z) { return .None }
+    let possible = false
+    for c in s.placements.sets[set].choices {
+        if possible || !by.names.contains(s.list[c.structure].name) { continue }
+        possible = a.checked.lookup((c.structure, x, z)) ?? s.can_start(ground, c.structure, x, z)
+        let _ = a.checked.insert((c.structure, x, z), possible)
+    }
+    if !possible || !s.prepare(ground, set, x, z) { return .None }
+    let start = s.start(set, x, z)?
+    if !by.names.contains(s.list[start.structure].name) { return .None }
+    if by.fresh && !a.take(set, x, z) { return .None }
+    let off = s.placements.sets[set].placement.marked
+    .Some(minecraft.pos.Pos { x: x * 16 + off[0], y: off[1], z: z * 16 + off[2] })
+}
+
+fn Atlas.ring(
+    mut a: Atlas, mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, by: Search, set: u64, at: minecraft.pos.Pos, radius: i32,
+) -> Option<minecraft.pos.Pos> {
+    let .Random { spacing, separation: _, triangular: _ } = s.placements.sets[set].placement.spread else { return .None }
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            if x != -radius && x != radius && z != -radius && z != radius { continue }
+            let to = s.placements.sets[set].placement.in_cell(s.placements.seed, (at.x >> 4) + spacing * x, (at.z >> 4) + spacing * z)?
+            let found = a.start_at(mut s, ground, by, set, to.0, to.1)
+            if found.is_some() { return found }
+        }
+    }
+    .None
+}
+
+fn far(a: minecraft.pos.Pos, b: minecraft.pos.Pos) -> f64 {
+    let x = a.x.to_f64() - b.x.to_f64()
+    let y = a.y.to_f64() - b.y.to_f64()
+    let z = a.z.to_f64() - b.z.to_f64()
+    x * x + y * y + z * z
+}
+
+pub fn Atlas.nearest(
+    mut a: Atlas, mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, by: Search, at: minecraft.pos.Pos,
+) -> Option<minecraft.pos.Pos> {
+    if !s.enabled { return .None }
+    let among = sets(s, by.names)
+    if among.is_empty() { return .None }
+    let best: Option<minecraft.pos.Pos> = .None
+    let distance = std.f64.MAX
+    for radius in 0..=by.reach {
+        for set in among {
+            let found = a.ring(mut s, ground, by, set, at, radius) ?? continue
+            if far(at, found) >= distance { continue }
+            distance = far(at, found)
+            best = .Some(found)
+        }
+        if best.is_some() { return best }
+    }
+    best
+}
+
+pub fn Atlas.claim(mut a: Atlas, mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, names: Vec<str>, at: minecraft.pos.Pos) {
+    if !s.enabled { return }
+    for r in s.references(ground, at.x >> 4, at.z >> 4, true) {
+        if !names.contains(s.list[r.structure].name) || !s.prepare(ground, r.set, r.x, r.z) { continue }
+        let start = s.start(r.set, r.x, r.z) ?? continue
+        let box = if s.list[r.structure].adjustment != minecraft.beardifier.Adjustment.None { start.box.inflated(12) } else { start.box }
+        if !box.has(minecraft.structure_template.Pos { x: at.x, y: at.y, z: at.z }) { continue }
+        let _ = a.take(r.set, r.x, r.z)
+        return
+    }
+}
+
+fn Atlas.wet(a: Atlas, ground: minecraft.structure.Ground, c: Chart) -> Vec<bool> {
+    let step = 1 << c.scale
+    let from_x = (c.center_x / step - 64) * step
+    let from_z = (c.center_z / step - 64) * step
+    let y = ground.sea_level()
+    let out: Vec<bool> = Vec.with_capacity((SIDE * SIDE).to_u64())
+    let seed = if ground.biomes.source is .Some(s) && s.tree is .Some(_) { s.zoom_seed } else {
+        let memory = minecraft.density.Context.new(true)
+        for row in 0..SIDE {
+            for column in 0..SIDE {
+                out.push(a.watery[ground.biomes.at_block(ground.generator.graph, mut memory, from_x + column * step, y, from_z + row * step)])
+            }
+        }
+        return out
+    }
+    let width = (SIDE * step >> 2) + 3
+    let v = minecraft.volume.Volume {
+        size_x: width, size_y: 2, size_z: width, min_x: ((from_x - 2) >> 2) * 4, min_y: ((y - 2) >> 2) * 4, min_z: ((from_z - 2) >> 2) * 4
+        step_x: 4, step_y: 4, step_z: 4
+    }
+    let order: Vec<u64> = Vec.with_capacity((SIDE * SIDE).to_u64())
+    let memory = minecraft.density.Context.new(true)
+    let later: Vec<u64> = []
+    for row in 0..SIDE {
+        for column in 0..SIDE {
+            let q = minecraft.biome.zoomed(seed, from_x + column * step, y, from_z + row * step)
+            if a.loaded.contains((q.x >> 2, q.z >> 2)) {
+                out.push(a.watery[ground.biomes.at_quart(ground.generator.graph, mut memory, q.x, q.y, q.z)])
+                continue
+            }
+            order.push(v.index(q.x - (v.min_x >> 2), q.y - (v.min_y >> 2), q.z - (v.min_z >> 2)))
+            later.push(out.len())
+            out.push(false)
+        }
+    }
+    let found = ground.biomes.among(ground.generator.graph, v, order)
+    for i in 0..later.len() { out[later[i]] = a.watery[found[i].to_u64()] }
+    out
+}
+
+fn shade(x: i32, z: i32, near: i32) -> Option<u8> {
+    if near > 7 {
+        if z % 2 != 0 { return .None }
+        return .Some(match (x + (minecraft.mth.sin(z.to_f64()) * 7.0f32).to_i32()) / 8 % 5 {
+            0 | 4 => LOW,
+            1 | 3 => NORMAL,
+            2 => HIGH,
+            _ => LOWEST,
+        })
+    }
+    .Some(if near > 5 { NORMAL } else if near > 1 { LOW } else { LOWEST })
+}
+
+pub fn Atlas.preview(a: Atlas, ground: minecraft.structure.Ground, mut c: Chart) {
+    let wet = a.wet(ground, c)
+    for x in 1..SIDE - 1 {
+        for z in 1..SIDE - 1 {
+            let near: i32 = 0
+            for by_x in x - 1..=x + 1 {
+                for by_z in z - 1..=z + 1 { if (by_x != x || by_z != z) && wet[(by_z * SIDE + by_x).to_u64()] { near += 1 } }
+            }
+            let color = if wet[(z * SIDE + x).to_u64()] {
+                ORANGE | (shade(x, z, near) ?? continue)
+            } else {
+                if near == 0 { continue }
+                BROWN | (if near > 3 { NORMAL } else { LOWEST })
+            }
+            c.colors[(z * SIDE + x).to_u64()] = color
+        }
+    }
+}
+
+pub fn Atlas.lead(
+    mut a: Atlas, mut s: minecraft.structure.Structures, ground: minecraft.structure.Ground, k: minecraft.kinds.Kinds
+    mut map: minecraft.item_stack.ItemStack, by: Search, mark: str, scale: i32, at: minecraft.pos.Pos,
+) {
+    if map.is_empty() { return }
+    if by.fresh { a.claim(mut s, ground, by.names, at) }
+    let to = a.nearest(mut s, ground, by, at) ?? return
+    let chart = Chart.new(to.x, to.z, scale, true, true, a.dimension)
+    a.preview(ground, mut chart)
+    map.set(k, "map_id", minecraft.nbt.Tag.Int(a.add(move chart)))
+    let sign = minecraft.nbt.Compound.new()
+    sign.put("type", minecraft.nbt.Tag.text(mark))
+    sign.put("x", minecraft.nbt.Tag.Double(to.x.to_f64()))
+    sign.put("z", minecraft.nbt.Tag.Double(to.z.to_f64()))
+    sign.put("rotation", minecraft.nbt.Tag.Float(180.0f32))
+    let signs = if map.get(k, "map_decorations") is .Some(t) && t is .Compound(c) { c.clone() } else { minecraft.nbt.Compound.new() }
+    signs.put("+", minecraft.nbt.Tag.Compound(move sign))
+    map.set(k, "map_decorations", minecraft.nbt.Tag.Compound(move signs))
+}
