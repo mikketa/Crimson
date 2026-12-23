@@ -1,0 +1,266 @@
+// Tools, bone meal, buckets and fire used on blocks, in the same order as tools/ToolsOracle.java.
+// `feed` gives bone meal to every plant that takes it, `work` uses each tool on every block, `brew` uses buckets on cauldrons and `pour`
+// aims with buckets at small scenes. Each use compares the hand, the draws, the blocks, the drops and the waiting ticks. The upper half of
+// a small dripleaf is never alone, because bone meal on it crashes the game. A fungus is never left hanging in the air: it would drop in
+// the middle of the feature that grows beside it, and minecraft.living makes such drops after the feature.
+namespace minecraft.play_parity
+
+const FEED: str = """
+    wheat|farmland dirt|air water torch short_grass
+    carrots|farmland|air torch
+    potatoes|farmland|air torch
+    beetroots|farmland|air torch
+    torchflower_crop|farmland|air torch
+    pitcher_crop|farmland|air air torch stone
+    pumpkin_stem|farmland dirt|air air grass_block dirt
+    melon_stem|farmland dirt|air air grass_block dirt
+    bamboo|dirt sand|air bamboo bamboo stone
+    bamboo_sapling|dirt sand|air stone
+    azalea|dirt clay|air air water stone
+    flowering_azalea|dirt moss_block|air air stone
+    big_dripleaf|clay dirt|air water stone big_dripleaf_stem
+    big_dripleaf_stem|clay|air water big_dripleaf big_dripleaf_stem
+    small_dripleaf|clay moss_block|air water stone small_dripleaf
+    kelp|sand stone|water water kelp_plant stone
+    kelp_plant|sand stone|water kelp kelp kelp_plant
+    twisting_vines|netherrack|air air twisting_vines_plant stone
+    twisting_vines_plant|netherrack|air twisting_vines twisting_vines_plant
+    weeping_vines|air stone|air air weeping_vines_plant stone
+    weeping_vines_plant|air stone|air weeping_vines weeping_vines_plant
+    cave_vines|air stone|air cave_vines_plant stone
+    cave_vines_plant|air stone|air cave_vines stone
+    moss_block|stone dirt|air air stone dirt deepslate
+    pale_moss_block|stone dirt|air air stone dirt oak_log
+    crimson_nylium|netherrack crimson_nylium|air air air netherrack
+    warped_nylium|netherrack warped_nylium|air air air netherrack
+    grass_block|grass_block grass_block dirt|air air air short_grass grass_block poppy
+    netherrack|netherrack crimson_nylium warped_nylium|air glass stone crimson_nylium warped_nylium
+    bush|grass_block dirt|air air stone
+    red_shrub|grass_block dirt sand|air air stone
+    firefly_bush|grass_block dirt|air air stone
+    tall_dry_grass|sand dirt|air air stone
+    short_dry_grass|sand dirt|air stone
+    short_grass|grass_block stone|air air stone
+    fern|grass_block dirt|air air stone
+    cocoa|jungle_log|air jungle_log jungle_log
+    sweet_berry_bush|grass_block|air stone
+    shelf_mushroom|oak_log stone|air oak_log stone
+    pink_petals|grass_block|air stone
+    wildflowers|grass_block|air stone
+    sunflower|grass_block|air sunflower stone
+    lilac|grass_block|air lilac
+    rose_bush|grass_block|air rose_bush
+    peony|grass_block|air peony
+    glow_lichen|stone dirt|air air water stone glow_lichen oak_slab
+    pale_hanging_moss|air stone|air pale_oak_leaves pale_hanging_moss stone
+    pale_moss_carpet|stone|air air stone stone pale_moss_carpet short_grass
+    mangrove_leaves|air stone|air mangrove_leaves stone water
+    crimson_fungus|crimson_nylium crimson_nylium warped_nylium|air air stone
+    warped_fungus|warped_nylium warped_nylium crimson_nylium|air air stone
+    brown_mushroom|mycelium podzol dirt|air air stone
+    red_mushroom|mycelium podzol dirt|air air oak_leaves
+    rooted_dirt|air dirt|air air stone
+    mangrove_propagule|dirt mud mangrove_leaves|air air water mangrove_leaves
+    oak_sapling|grass_block dirt|air air poppy oak_sapling
+    dark_oak_sapling|grass_block|air dark_oak_sapling dark_oak_sapling
+    seagrass|sand dirt|water water seagrass stone
+    sea_pickle|brain_coral_block tube_coral_block sand|water water brain_coral_block stone
+    stone|stone sand|water water water stone brain_coral_block
+    sand|sand dirt|water water water oak_slab seagrass
+    """
+const HANDY: [str; 7] = ["iron_axe", "diamond_shovel", "stone_hoe", "shears", "flint_and_steel", "fire_charge", "honeycomb"]
+const PAILS: [str; 6] = ["bucket", "water_bucket", "lava_bucket", "powder_snow_bucket", "bucket", "stone"]
+const POURED: str = """
+    water lava water powder_snow kelp seagrass oak_slab oak_fence short_grass torch hanging_roots campfire candle
+    stone sand bubble_column barrier oak_leaves
+    """
+
+fn Stage.land(mut t: Stage, name: str) {
+    let id: u32 = 0
+    for i in 0..t.g.world.level.terrain.biomes.list.len() {
+        if t.g.world.level.terrain.biomes.list[i].name == "minecraft:$name" { id = i.to_u32() }
+    }
+    for i in 0..t.g.world.level.slots.len() { t.g.world.level.slots[i].biomes = Vec.filled(1536, id) }
+}
+
+fn Stage.dice(mut t: Stage) { t.say("tools_dice", signed(t.g.world.level.random.next_int())) }
+
+fn Stage.sweep(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    t.g.world.clear_bodies()
+    t.clear(center, radius)
+}
+
+fn Stage.feed(mut t: Stage) {
+    for line in FEED.trim().lines() {
+        let parts: Vec<str> = []
+        for part in line.trim().split("|") { parts.push(part.clone()) }
+        t.say("tools_fed", text(parts[0]))
+        let own = t.g.world.level.terrain.generator.states.block(t.block(parts[0]))
+        for n in 0..20u64 {
+            let center = t.somewhere()
+            t.g.world.clear_bodies()
+            t.wipe(center)
+            t.climate()
+            if n % 4 == 0 { t.land("warm_ocean") }
+            let soil = t.one_of(parts[1])
+            t.floor(center, 4, soil)
+            if parts[2].starts_with("water") {
+                for y in 0..=3i32 {
+                    for z in -2..=2i32 {
+                        for x in -2..=2i32 { t.quietly(center.offset(x, y, z), minecraft.block.WATER) }
+                    }
+                }
+            }
+            for _ in 0..10u64 {
+                let x = t.roll(5) - 2
+                let y = t.roll(5) - 1
+                let at = center.offset(x, y, t.roll(5) - 2)
+                let state = if t.roll(4) == 0 { t.any_state(own) } else { t.one_of(parts[2]) }
+                if !parts[0].ends_with("_fungus") || t.g.world.survives(state, at) { t.quietly(at, state) }
+            }
+            let state = t.any_state(own)
+            t.quietly(center, state)
+            t.g.world.settle()
+            for _ in 0..4u64 {
+                let at = if t.roll(4) == 0 { t.near(center) } else { center }
+                t.mend_leaf(at)
+                t.stand(center)
+                t.player.keys.sneak = true
+                t.hold(t.g.world.items.find("bone_meal") ?? 0, 3)
+                let side = SIDES[t.roll(6).to_u64()]
+                let hit = t.hit(at, side)
+                t.use_on(hit)
+                t.dice()
+                t.look(center, 4)
+            }
+            t.survey(center)
+            for _ in 0..3u64 { t.tick() }
+            t.survey(center)
+            t.g.world.gaps.clear()
+        }
+    }
+}
+
+fn Stage.mend_leaf(mut t: Stage, p: minecraft.pos.Pos) {
+    let leaf = t.g.world.get(p)
+    let below = t.g.world.get(p.below())
+    if !t.g.world.same(leaf, t.block("small_dripleaf")) || t.g.world.is(leaf, "half", "lower") { return }
+    if !t.g.world.same(leaf, below) || !t.g.world.is(below, "half", "lower") { t.quietly(p, minecraft.block.STONE) }
+}
+
+fn Stage.push(mut t: Stage) {
+    let out: u64 = 0
+    if t.g.world.bodies.all.len() > 0 {
+        let v = t.g.world.bodies.all[0].velocity
+        out = mix(mix(mix(0, v.x.to_bits()), v.y.to_bits()), v.z.to_bits())
+    }
+    t.say("tools_push", out)
+}
+
+fn Stage.shut(mut t: Stage, p: minecraft.pos.Pos) {
+    let name = t.g.world.level.terrain.generator.states.name(t.g.world.get(p))[10..]
+    if name != "pumpkin" && !name.ends_with("cauldron") && !name.ends_with("campfire") && !name.ends_with("candle_cake") { t.close(p) }
+}
+
+fn Stage.work(mut t: Stage) {
+    for block in 0..t.g.world.level.terrain.generator.states.blocks.len() {
+        if t.is_gap(block) { continue }
+        let name = t.g.world.level.terrain.generator.states.blocks[block].name[10..].clone()
+        for tool in HANDY {
+            let center = t.somewhere()
+            t.sweep(center, 4)
+            t.scene(center, block, 1)
+            let state = t.any_state(block)
+            t.quietly(center, state)
+            t.shut(center)
+            t.stand(center)
+            t.hold(t.g.world.items.find(tool) ?? 0, 2)
+            if name.ends_with("candle_cake") && tool != "flint_and_steel" && tool != "fire_charge" { t.g.creative = false }
+            let side = SIDES[t.roll(6).to_u64()]
+            let hit = t.hit(center, side)
+            t.use_on(hit)
+            if (name == "rooted_dirt" && tool == "stone_hoe") || (name == "pumpkin" && tool == "shears") { t.push() }
+            t.dice()
+            t.look(center, 3)
+            t.g.world.clear_bodies()
+            for _ in 0..2u64 { t.tick() }
+            t.look(center, 4)
+            t.lacks()
+        }
+    }
+}
+
+fn Stage.brew(mut t: Stage) {
+    for name in ["cauldron", "water_cauldron", "lava_cauldron", "powder_snow_cauldron"] {
+        let block = t.g.world.level.terrain.generator.states.block(t.block(name))
+        for n in 0..120u64 {
+            let center = t.somewhere()
+            t.sweep(center, 4)
+            t.scene(center, block, 1)
+            let state = t.any_state(block)
+            t.quietly(center, state)
+            t.stand(center)
+            t.hold(t.g.world.items.find(PAILS[n % 6]) ?? 0, 2)
+            let hit = t.hit(center, .Up)
+            t.use_on(hit)
+            t.look(center, 3)
+            for _ in 0..2u64 { t.tick() }
+            t.look(center, 4)
+            t.lacks()
+        }
+    }
+}
+
+fn Stage.pour(mut t: Stage) {
+    for _ in 0..1500u64 {
+        let any = t.any_block()
+        let block = t.g.world.level.terrain.generator.states.block(any)
+        let center = t.somewhere()
+        t.sweep(center, 6)
+        t.scene(center, block, 1)
+        for _ in 0..8u64 {
+            let at = t.near(center)
+            let picked = t.one_of(POURED)
+            let own = t.g.world.level.terrain.generator.states.block(picked)
+            let state = t.any_state(own)
+            t.quietly(at, state)
+        }
+        t.stand(center)
+        for _ in 0..3u64 {
+            let x = t.roll(8).to_f64() * 0.25 - 0.5
+            let z = t.roll(8).to_f64() * 0.25 - 0.5
+            t.player.teleport(minecraft.phys.Vec3 { x: center.x.to_f64() + x, y: center.y.to_f64() + 1.5, z: center.z.to_f64() + z })
+            t.player.yaw = t.roll(16).to_f32() * 22.5 - 180.0
+            t.player.pitch = 45.0 + t.roll(7).to_f32() * 7.5
+            t.player.keys.sneak = t.roll(4) == 0
+            let pail = t.g.world.items.find(PAILS[t.roll(3).to_u64()]) ?? 0
+            t.hold(pail, 2)
+            if t.r.next_boolean() { t.g.inventory.put(1, t.g.world.items.stack("water_bucket")) }
+            t.seed()
+            let used = t.g.use_in_air(t.player, 0)
+            t.say("play_used", if used { 1 } else { 0 })
+            t.hands()
+            t.dice()
+            t.look(center, 4)
+            t.g.world.clear_bodies()
+            for _ in 0..3u64 { t.tick() }
+            t.look(center, 5)
+            t.lacks()
+        }
+    }
+}
+
+pub fn dump_tools(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.g.world.bodies.awake = true
+    t.feed()
+    t.work()
+    t.brew()
+    t.pour()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}

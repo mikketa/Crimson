@@ -57,8 +57,11 @@ public class AliveOracle extends PlayOracle {
         hour(random.nextInt(24000));
         level.getServer().getWorldData().setDifficulty(Difficulty.byId(random.nextInt(4)));
         field(Level.class, "randValue").setInt(level, random.nextInt(1000000));
-        Holder<Biome> land = level.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(
-            ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace(LANDS[random.nextInt(LANDS.length)])));
+        land(LANDS[random.nextInt(LANDS.length)]);
+    }
+
+    static void land(String name) {
+        Holder<Biome> land = level.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace(name)));
         for (int x = -3; x <= 2; x++) for (int z = -3; z <= 2; z++) {
             ChunkAccess chunk = level.getChunk(x, z, net.minecraft.world.level.chunk.status.ChunkStatus.FEATURES);
             for (LevelChunkSection section : chunk.getSections()) section.fillBiomesFromNoise((qx, qy, qz) -> land, 0, 0, 0);

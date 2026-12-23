@@ -47,11 +47,7 @@ fn Stage.climate(mut t: Stage) {
     t.g.world.dice = t.roll(1000000)
     let lands = words(LANDS)
     let land = lands[t.roll(lands.len().to_i32()).to_u64()].clone()
-    let id: u32 = 0
-    for i in 0..t.g.world.level.terrain.biomes.list.len() {
-        if t.g.world.level.terrain.biomes.list[i].name == "minecraft:$land" { id = i.to_u32() }
-    }
-    for i in 0..t.g.world.level.slots.len() { t.g.world.level.slots[i].biomes = Vec.filled(1536, id) }
+    t.land(land)
 }
 
 fn Stage.floor(mut t: Stage, center: minecraft.pos.Pos, radius: i32, state: minecraft.block.State) {
