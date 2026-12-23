@@ -38,8 +38,9 @@ fn Stage.takes_menu(t: Stage, name: str) -> bool {
 fn Stage.uses(mut t: Stage) {
     for b in 0..t.g.world.level.terrain.generator.states.blocks.len() {
         let name = t.g.world.level.terrain.generator.states.blocks[b].name.clone()
-        if name == "minecraft:respawn_anchor" || name == "minecraft:dragon_egg" || name == "minecraft:composter" { continue }
-        let apart = t.is_gap(b) || t.takes_menu(name)
+        let apart: Vec<str> = ["minecraft:respawn_anchor", "minecraft:dragon_egg", "minecraft:composter", "minecraft:void_air"]
+        if apart.contains(name) { continue }
+        let gone = t.is_gap(b) || t.takes_menu(name)
         for _ in 0..4u64 {
             let center = t.somewhere()
             t.clear(center, 2)
@@ -55,7 +56,7 @@ fn Stage.uses(mut t: Stage) {
             t.seed()
             let used = t.g.use_on(t.player, hit, 0)
             t.say("play_clicks", if used.consumes() { 1 } else { 0 })
-            if apart { t.g.world.gaps.clear() } else {
+            if gone { t.g.world.gaps.clear() } else {
                 t.hands()
                 t.look(center, 2)
                 t.lacks()

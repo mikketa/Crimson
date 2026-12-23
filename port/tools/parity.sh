@@ -22,7 +22,7 @@ cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
 "$blood" build minecraft.main -o "$out/crimson" &
 build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
-(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type)
+(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table/blocks data/minecraft/predicate data/minecraft/tags/item)
 wait "$build"
 mkdir -p "$out/saves" "$out/sizes"
 
@@ -61,6 +61,7 @@ whole() {
 
 values() {
     compare values numbers ground structures
+    compare play play
     whole values 4:1@0,3:overworld 12:1@-2,-3:end 13:1@0,4:nether
 }
 

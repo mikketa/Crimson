@@ -113,7 +113,7 @@ class MiningOracle extends PlayOracle {
 
     static void uses() {
         for (Block block : BuiltInRegistries.BLOCK) {
-            if (List.of(Blocks.RESPAWN_ANCHOR, Blocks.DRAGON_EGG, Blocks.COMPOSTER).contains(block)) continue;
+            if (List.of(Blocks.RESPAWN_ANCHOR, Blocks.DRAGON_EGG, Blocks.COMPOSTER, Blocks.VOID_AIR).contains(block)) continue;
             boolean apart = isGap(block) || takesMenu(name(block));
             for (int i = 0; i < 4; i++) {
                 BlockPos center = somewhere();

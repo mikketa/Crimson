@@ -290,7 +290,7 @@ public class Oracle {
         HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
         Path folder = Path.of(args[0]);
         java.util.List<String> named = java.util.List.of(args).subList(1, args.length);
-        java.util.Set<String> parts = java.util.Set.copyOf(named.isEmpty() ? java.util.List.of("numbers", "ground", "features", "more_features", "structures", "spawn") : named);
+        java.util.Set<String> parts = java.util.Set.copyOf(named.isEmpty() ? java.util.List.of("numbers", "ground", "features", "more_features", "structures", "spawn", "play") : named);
         if (parts.contains("numbers")) numbers(lookup, Files.readAllLines(folder.resolve("functions.txt")));
         if (parts.contains("ground")) {
             bindTags();
