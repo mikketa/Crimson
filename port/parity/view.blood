@@ -1,0 +1,217 @@
+// What the player sees, in the same order as tools/ViewOracle.java: the shapes of the sky, then random walks where frames are drawn between ticks,
+// with the camera, the colors of the place, the fog, the sky and the light, then which sections are drawn and in which order.
+// The walks use the worlds of parity/shapes.blood, with made-up biomes, in the three dimensions.
+namespace minecraft.view_parity
+
+const DIMENSIONS: [str; 3] = ["overworld", "the_nether", "the_end"]
+
+struct Stage { rules: minecraft.movement.Rules, biomes: Vec<str>, root: str }
+
+fn mix(h: u64, v: f32) -> u64 { minecraft.parity.mix(h, (v + 0.0).to_bits().to_u64()) }
+
+fn wide(h: u64, v: f64) -> u64 { minecraft.parity.mix(h, (v + 0.0).to_bits()) }
+
+fn all(h: u64, values: [f32]) -> u64 {
+    let out = h
+    for v in values { out = mix(out, v) }
+    out
+}
+
+fn shape(mut b: std.bytes.Bytes, tag: str, vertices: Vec<f32>, size: u64) {
+    let i: u64 = 0
+    while i < vertices.len() {
+        minecraft.parity.line(mut b, tag, all(0, vertices[i..i + size]))
+        i += size
+    }
+}
+
+fn chance(mut r: minecraft.random.RandomSource, percent: i32) -> bool { r.next_int_bounded(100) < percent }
+
+fn biome_at(x: i32, y: i32, z: i32, count: u64) -> u64 {
+    let place = minecraft.mth.floor_div(x, 5) * 7 + minecraft.mth.floor_div(y, 4) * 3 + minecraft.mth.floor_div(z, 6) * 11
+    minecraft.mth.floor_mod(place, count.to_i32()).to_u64()
+}
+
+fn note_sky(h: u64, draws: Vec<minecraft.sky.Draw>) -> u64 {
+    let out = h
+    for d in draws {
+        let which: u64 = match d.shape {
+            .Disc => 0,
+            .Sunrise => 1,
+            .Sun => 2,
+            .Moon => 3,
+            .Stars => 4,
+            .Void => 5,
+            .End => 6,
+        }
+        out = all(all(minecraft.parity.mix(out, which), d.matrix.m), d.color)
+    }
+    out
+}
+
+fn vector(h: u64, v: minecraft.matrix.Vector) -> u64 { all(h, [v.x, v.y, v.z]) }
+
+fn walk(mut b: std.bytes.Bytes, mut stage: Stage, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let r = minecraft.parity.source(false, seed)
+    let level = minecraft.shapes_parity.Cells.new(500 + seed, 200)
+    let e = minecraft.environment.Environment.load(stage.root, DIMENSIONS[(seed % 3).to_u64()], stage.biomes)?
+    let skybox = e.skybox
+    let probe = minecraft.environment.Probe.new(move e)
+    let count = stage.biomes.len()
+    stage.rules.fast_lava = seed % 3 == 1
+    let p = minecraft.player.Player.new(minecraft.phys.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    p.may_fly = seed % 4 == 3
+    let s = minecraft.camera.Settings {
+        fov: 30 + r.next_int_bounded(81), chunks: if seed % 4 == 0 { 3 + (seed / 12).to_i32() } else { 2 + r.next_int_bounded(31) }, clouds: 2 + r.next_int_bounded(127), sensitivity: r.next_double()
+    }
+    let width = (320 + r.next_int_bounded(2000)).to_u32()
+    let height = (240 + r.next_int_bounded(1200)).to_u32()
+    let c = minecraft.camera.Camera.new(stage.rules.states)
+    let light = minecraft.fog.Lighting {}
+    let flicker = minecraft.parity.source(false, seed + 1000)
+    let timer = minecraft.camera.Timer.new(1000)
+    let now: i64 = 1000
+    let clock = r.next_int_bounded(400000).to_i64()
+    let keys = minecraft.player.Keys {}
+    for i in 0..480u64 {
+        if i % 60 == 0 {
+            let x = r.next_double() * 40.0 - 20.0
+            let y = r.next_int_bounded(34) + 1
+            let z = r.next_double() * 40.0 - 20.0
+            if chance(mut r, 30) { y = y + 40 }
+            p.teleport(minecraft.phys.Vec3 { x: x, y: y.to_f64(), z: z })
+            clock += r.next_int_bounded(6000).to_i64()
+            p.submerged = r.next_int_bounded(601)
+        }
+        if chance(mut r, 12) {
+            keys = minecraft.player.Keys {
+                forward: chance(mut r, 75), backward: chance(mut r, 12), left: chance(mut r, 20), right: chance(mut r, 20)
+                jump: chance(mut r, 40), sneak: chance(mut r, 25), sprint: chance(mut r, 40)
+            }
+        }
+        light.tick(mut flicker)
+        c.tick(p)
+        probe.tick(minecraft.environment.weigh(c.at) { x, y, z => biome_at(x, y, z, count) })
+        p.tick(level, stage.rules, keys)
+        clock += 1
+        probe.ticks = clock
+        let frames = r.next_int_bounded(3)
+        let sight: u64 = 0
+        let colors: u64 = 0
+        let sky: u64 = 0
+        for _ in 0..frames {
+            now += r.next_int_bounded(70).to_i64()
+            let ticks = timer.advance(now)
+            let partial = timer.partial
+            let dx = r.next_int_bounded(400) - 200
+            let dy = r.next_int_bounded(300) - 150
+            minecraft.camera.look(mut p, s.sensitivity, dx.to_f64() / 2.0, dy.to_f64() / 2.0)
+            c.update(level, stage.rules, p, s, partial, width, height)
+            sight = mix(minecraft.parity.mix(sight, ticks.to_i64().to_u64()), partial)
+            sight = wide(wide(wide(sight, c.at.x), c.at.y), c.at.z)
+            sight = all(sight, [p.yaw, p.pitch, c.yaw, c.pitch, c.fov, c.far, c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w])
+            sight = vector(vector(vector(sight, c.forward), c.up), c.left)
+            let medium: u64 = match c.medium {
+                .Lava => 0,
+                .Water => 1,
+                .PowderSnow => 2,
+                .Air => 3,
+            }
+            sight = minecraft.parity.mix(sight, medium)
+            sight = all(all(all(sight, c.view.m), c.projection.m), c.swaying(p, partial).m)
+            let frustum = minecraft.sections.Frustum.new(c.culling, c.view, c.at)
+            for plane in frustum.planes { sight = all(sight, plane) }
+            sight = mix(all(sight, frustum.forward), minecraft.fog.water_vision(p))
+            let f = minecraft.fog.Fog.at(c, mut probe, s.chunks, 0, minecraft.fog.water_vision(p), partial)
+            colors = all(all(colors, f.color), [f.start, f.end, f.far_start, f.far_end, f.sky_end])
+            colors = mix(colors, light.flicker + 1.4)
+            for attribute in [minecraft.environment.BLOCK_LIGHT_TINT, minecraft.environment.SKY_LIGHT_COLOR, minecraft.environment.AMBIENT_LIGHT] {
+                colors = all(colors, probe.value(attribute, 1.0)[0..3])
+            }
+            colors = mix(colors, probe.value(minecraft.environment.SKY_LIGHT_FACTOR, 1.0)[0])
+            sky = note_sky(sky, minecraft.sky.draws(skybox, c.view, mut probe, p, partial))
+            if skybox is .Overworld { sky = mix(sky, probe.value(minecraft.environment.MOON_PHASE, partial)[0]) }
+        }
+        if frames > 0 {
+            minecraft.parity.line(mut b, "view_camera", sight)
+            minecraft.parity.line(mut b, "view_colors", colors)
+            minecraft.parity.line(mut b, "view_sky", sky)
+        }
+    }
+}
+
+fn note(h: u64, sections: Vec<minecraft.sections.Place>) -> u64 {
+    let out = h
+    for s in sections { out = minecraft.parity.mix(out, ((s.x + 5000) * 100000 + (s.z + 5000) * 10 + s.y + 100000).to_u64()) }
+    out
+}
+
+fn sections(mut b: std.bytes.Bytes, seed: i64) {
+    let r = minecraft.parity.source(false, 9000 + seed)
+    let radius = 2 + r.next_int_bounded(if seed % 5 == 0 { 11 } else { 6 })
+    let low = r.next_int_bounded(6) - 5
+    let tall = 4 + r.next_int_bounded(21)
+    let g = minecraft.sections.Grid.new(radius, low * 16, tall * 16)
+    let x = r.next_int_bounded(60) - 30
+    let z = r.next_int_bounded(60) - 30
+    let open = r.next_int_bounded(101)
+    let empty = r.next_int_bounded(60)
+    let missing = if chance(mut r, 40) { r.next_int_bounded(12) } else { 0 }
+    for _ in 0..8u64 {
+        x += r.next_int_bounded(3) - 1
+        z += r.next_int_bounded(3) - 1
+        let y = low - 2 + r.next_int_bounded(tall + 4)
+        g.center = minecraft.sections.place(x, y, z)
+        for sx in x - radius..=x + radius {
+            for sz in z - radius..=z + radius {
+                let gone = chance(mut r, missing)
+                for sy in low..low + tall {
+                    let bits = if chance(mut r, open) { std.u64.MAX } else { r.next_long().to_u64() & r.next_long().to_u64() }
+                    let bare = chance(mut r, empty)
+                    let kind: minecraft.sections.Kind = if gone { .Missing } else if bare { .Empty } else { .Filled }
+                    g.put(minecraft.sections.place(sx, sy, sz), kind, bits)
+                }
+            }
+        }
+        let at = minecraft.phys.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+        at.x = (x * 16).to_f64() + r.next_double() * 16.0
+        at.y = (y * 16).to_f64() + r.next_double() * 16.0
+        at.z = (z * 16).to_f64() + r.next_double() * 16.0
+        let culls = !chance(mut r, 15)
+        let tree = g.walk(at, culls)
+        let line: u64 = 0
+        let total: u64 = 0
+        for _ in 0..4u64 {
+            let yaw = r.next_float() * 6.0
+            let pitch = r.next_float() * 3.0 - 1.5
+            let fov = 0.5f32 + r.next_float() * 1.4
+            let view = minecraft.matrix4.turn(yaw, pitch).conjugate().matrix()
+            let f = minecraft.sections.Frustum.new(minecraft.matrix4.perspective(fov, 1.0f32 + r.next_float(), 0.05, 2048.0), view, at)
+            let shown = tree.shown(f.widened())
+            line = note(minecraft.parity.mix(note(line, shown.sections), 7), shown.near)
+            total += shown.sections.len()
+        }
+        minecraft.parity.line(mut b, "view_drawn", total)
+        minecraft.parity.line(mut b, "view_order", line)
+    }
+}
+
+pub fn run(args: [str])
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let b = std.bytes.Bytes.new()
+    shape(mut b, "view_disc", minecraft.sky.disc(16.0), 3)
+    shape(mut b, "view_disc", minecraft.sky.disc(-16.0), 3)
+    shape(mut b, "view_sunrise", minecraft.sky.sunrise(), 3)
+    shape(mut b, "view_end", minecraft.sky.end(), 5)
+    shape(mut b, "view_stars", minecraft.sky.stars(), 3)
+    let stage = Stage { rules: minecraft.movement.Rules.new(args[0], minecraft.block.States.new())?, biomes: [], root: args[0].clone() }
+    for i in 1..args.len() { stage.biomes.push(args[i].clone()) }
+    for seed in 0..24i64 { walk(mut b, mut stage, seed)? }
+    for seed in 0..60i64 { sections(mut b, seed) }
+    std.sys.Stdio.write_out(b)?
+}

@@ -1,0 +1,120 @@
+// The color and the distances of the fog, and the 16 by 16 texture that turns light levels into colors.
+// Port of FogRenderer and its environments, of LightmapRenderStateExtractor and of what the lightmap shader computes.
+// `Lighting.tick` goes with the tick of the camera: it makes light from blocks flicker, at random in the game too.
+// Not ported: rain, the Wither's fog, darkness and blindness, night vision, conduits, spectators and fire resistance.
+namespace minecraft.fog
+
+@derive(Copy)
+pub struct Fog { color: [f32; 3], start: f32, end: f32, far_start: f32, far_end: f32, sky_end: f32 }
+
+@derive(Copy)
+pub struct Lighting { flicker: f32 = 0.0 }
+
+pub fn Lighting.tick(mut l: Lighting, mut r: minecraft.random.RandomSource) {
+    let up = r.next_float()
+    let down = r.next_float()
+    let first = r.next_float()
+    let second = r.next_float()
+    l.flicker = (l.flicker + (up - down) * first * second * 0.1) * 0.9
+}
+
+pub fn water_vision(p: minecraft.player.Player) -> f32 {
+    if !p.water.eyes { return 0.0 }
+    let t = p.submerged.to_f32()
+    if t >= 600.0 { return 1.0 }
+    let quick = minecraft.mth.clamp(t / 100.0, 0.0, 1.0)
+    let slow = if t < 100.0 { 0.0 } else { minecraft.mth.clamp((t - 100.0) / 500.0, 0.0, 1.0) }
+    quick * 0.6 + slow * 0.39999998
+}
+
+fn mixed(t: f32, a: [f32; 3], b: [f32; 4]) -> [f32; 3] { [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])] }
+
+fn rgb(c: [f32; 4]) -> [f32; 3] { [c[0], c[1], c[2]] }
+
+fn open_air(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, chunks: i32, partial: f32) -> [f32; 3] {
+    let color = rgb(p.value(minecraft.environment.FOG_COLOR, partial))
+    if chunks >= 4 {
+        let angle = p.value(minecraft.environment.SUN_ANGLE, partial)[0] * (3.141592653589793f64 / 180.0).to_f32()
+        let toward = c.forward.x * if minecraft.mth.sin(angle.to_f64()) > 0.0 { -1.0 } else { 1.0 }
+        let sunrise = p.value(minecraft.environment.SUNRISE_COLOR, partial)
+        if toward > 0.0 && sunrise[3] > 0.0 { color = mixed(toward * sunrise[3], color, sunrise) }
+    }
+    let far = minecraft.mth.min(p.value(minecraft.environment.SKY_FOG_END, partial)[0] / 16.0, chunks.to_f32())
+    let part = far / 32.0
+    let share = if part < 0.0 { 0.25 } else if part > 1.0 { 1.0 } else { minecraft.mth.lerp(part, 0.25, 1.0) }
+    mixed(1.0f32 - minecraft.libm.pow(share.to_f64(), 0.25).to_f32(), color, p.value(minecraft.environment.SKY_COLOR, partial))
+}
+
+pub fn Fog.at(c: minecraft.camera.Camera, mut p: minecraft.environment.Probe, chunks: i32, min_y: i32, vision: f32, partial: f32) -> Fog {
+    let blocks = (chunks * 16).to_f32()
+    let f = Fog { color: [0.0; 3], start: 0.0, end: 0.0, far_start: blocks - minecraft.mth.clamp(blocks / 10.0, 4.0, 64.0), far_end: blocks, sky_end: 0.0 }
+    match c.medium {
+        .Air => {
+            f.color = open_air(c, mut p, chunks, partial)
+            f.start = p.value(minecraft.environment.FOG_START, partial)[0]
+            f.end = p.value(minecraft.environment.FOG_END, partial)[0]
+            f.sky_end = minecraft.mth.min(blocks, p.value(minecraft.environment.SKY_FOG_END, partial)[0])
+        },
+        .Water => {
+            f.color = rgb(p.value(minecraft.environment.WATER_FOG_COLOR, partial))
+            f.start = p.value(minecraft.environment.WATER_FOG_START, partial)[0]
+            f.end = p.value(minecraft.environment.WATER_FOG_END, partial)[0] * minecraft.mth.max(0.25, vision)
+            f.sky_end = f.end
+        },
+        .Lava => {
+            f.color = [0.6, 25.0f32 / 255.0, 0.0]
+            f.start = 0.25
+            f.end = 1.0
+            f.sky_end = 1.0
+        },
+        .PowderSnow => {
+            f.color = [159.0f32 / 255.0, 187.0f32 / 255.0, 204.0f32 / 255.0]
+            f.end = 2.0
+            f.sky_end = 2.0
+        },
+    }
+    let dark = minecraft.mth.clamp((32.0f32 + min_y.to_f32() - c.at.y.to_f32()) / 32.0, 0.0, 1.0)
+    if dark > 0.0 && c.medium is .Air | .Water {
+        let left = (1.0f32 - dark) * (1.0f32 - dark)
+        for v in mut f.color { v = v * left }
+    }
+    let brighter: f32 = if c.medium is .Water { vision } else { 0.0 }
+    if f.color[0] != 0.0 && f.color[1] != 0.0 && f.color[2] != 0.0 {
+        let scale = 1.0f32 / minecraft.mth.max(f.color[0], minecraft.mth.max(f.color[1], f.color[2]))
+        for v in mut f.color { v = minecraft.mth.lerp(brighter, v, v * scale) }
+    }
+    f
+}
+
+fn brightness(level: u64) -> f32 {
+    let l = level.to_f32() / 15.0
+    l / (4.0f32 - 3.0f32 * l)
+}
+
+pub fn Lighting.texture(l: Lighting, mut p: minecraft.environment.Probe, gamma: f32) -> Vec<u32> {
+    let tint = p.value(minecraft.environment.BLOCK_LIGHT_TINT, 1.0)
+    let sky_color = p.value(minecraft.environment.SKY_LIGHT_COLOR, 1.0)
+    let sky_factor = p.value(minecraft.environment.SKY_LIGHT_FACTOR, 1.0)[0]
+    let ambient = p.value(minecraft.environment.AMBIENT_LIGHT, 1.0)
+    let out: Vec<u32> = []
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            let level = x.to_f32() / 15.0
+            let block = brightness(x) * (l.flicker + 1.4)
+            let sky = brightness(y) * sky_factor
+            let warm = 0.9f32 * ((2.0f32 * level - 1.0) * (2.0f32 * level - 1.0))
+            let c: [f32; 3] = [0.0; 3]
+            for i in 0..3u64 { c[i] = minecraft.mth.clamp(ambient[i] + sky_color[i] * sky + (tint[i] * (1.0f32 - warm) + warm) * block, 0.0, 1.0) }
+            let most = minecraft.mth.max(minecraft.mth.max(c[0], c[1]), c[2])
+            let texel: u32 = 0xFF00_0000
+            for i in 0..3u64 {
+                let rest = 1.0f32 - most
+                let bright = if most > 0.0 { c[i] * ((1.0f32 - rest * rest * rest * rest) / most) } else { 0.0 }
+                let v = c[i] * (1.0f32 - gamma) + bright * gamma
+                texel = texel | (v * 255.0 + 0.5).to_u32() << (i * 8).to_u32()
+            }
+            out.push(texel)
+        }
+    }
+    out
+}

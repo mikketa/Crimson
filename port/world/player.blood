@@ -1,5 +1,6 @@
 // Port of how the local player moves: the tick of LocalPlayer, Player, LivingEntity and Entity, without anything that is only seen or heard.
 // `Player.new` puts a player somewhere, then each `tick` takes the keys held during it. Set `yaw` and `pitch` before a tick to turn.
+// `bob`, `walked` and `submerged`, how long the eyes have been in water, are for minecraft.camera and minecraft.fog.
 // `teleport` keeps the speed, like the game. The player is only right about what it touches where chunks are loaded.
 // Not ported: elytra, riptide, vehicles, other entities, effects, enchantments and attributes, items in use, leather boots on powder snow,
 // sleeping, spectators, the world border, pistons that push. Damage doesn't stop the player, who never dies here.
@@ -65,6 +66,11 @@ pub struct Player {
     fly_time: i32
     auto_jump_time: i32
     fresh: bool
+    submerged: i32 = 0
+    bob: f32 = 0.0
+    old_bob: f32 = 0.0
+    walked: f32 = 0.0
+    old_walked: f32 = 0.0
 }
 
 pub fn Player.new(at: minecraft.phys.Vec3) -> Player {
@@ -87,14 +93,15 @@ fn Pose.height(pose: Pose) -> f32 {
     }
 }
 
-pub fn Player.eye(p: Player) -> minecraft.phys.Vec3 {
-    let up: f32 = match p.pose {
+pub fn Pose.eyes(pose: Pose) -> f32 {
+    match pose {
         .Standing => 1.62,
         .Crouching => 1.27,
         .Swimming => 0.4,
     }
-    minecraft.phys.Vec3 { y: p.at.y + up.to_f64(), ..p.at }
 }
+
+pub fn Player.eye(p: Player) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { y: p.at.y + p.pose.eyes().to_f64(), ..p.at } }
 
 fn box_at(at: minecraft.phys.Vec3, pose: Pose) -> minecraft.phys.Aabb {
     let half = (0.6f32 / 2.0).to_f64()
@@ -111,7 +118,7 @@ fn Player.in_water(p: Player) -> bool { p.water.height > 0.0 }
 
 fn Player.in_lava(p: Player) -> bool { !p.fresh && p.lava.height > 0.0 }
 
-fn Player.speed(p: Player) -> f32 {
+pub fn Player.speed(p: Player) -> f32 {
     let base = 0.1f32.to_f64()
     (if p.sprinting { base * (1.0 + 0.3f32.to_f64()) } else { base }).to_f32()
 }
@@ -402,7 +409,17 @@ fn Player.go<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minec
     if wanted.y.abs() > 0.0 && p.against_floor_or_ceiling || p.against_wall { p.bounce(on, wall_x, wall_z, lands, moved) }
     let factor = p.speed_factor(level, rules).to_f64()
     p.velocity = p.velocity.times(factor, 1.0, factor)
-    p.look_for_step(level, rules, (p.at.x - start.x).to_f32(), (p.at.z - start.z).to_f32())
+    let dx = (p.at.x - start.x).to_f32()
+    let dz = (p.at.z - start.z).to_f32()
+    p.look_for_step(level, rules, dx, dz)
+    p.walked = p.walked + (dx * dx + dz * dz).to_f64().sqrt().to_f32() * 0.6
+}
+
+fn Player.feel(mut p: Player) {
+    p.submerged = std.num.clamp(p.submerged + if p.water.eyes { 1 } else { -10 }, 0, 600)
+    let wanted = if p.on_ground && !p.swimming { minecraft.mth.min(0.1, p.velocity.flat_squared().sqrt().to_f32()) } else { 0.0 }
+    p.old_bob = p.bob
+    p.bob = p.bob + (wanted - p.bob) * 0.4
 }
 
 fn is_open<L: minecraft.collision.Level>(level: L, rules: minecraft.movement.Rules, viewer: minecraft.shapes.Viewer, pos: minecraft.phys.Pos) -> bool {
@@ -819,6 +836,7 @@ fn Player.live<L: minecraft.collision.Level>(mut p: Player, level: L, rules: min
     if p.flying && p.keys.sneak != p.keys.jump {
         p.lift(((if p.keys.jump { 1.0f32 } else { -1.0f32 }) * 0.05 * 3.0).to_f64())
     }
+    p.feel()
     if p.fly_time > 0 { p.fly_time -= 1 }
     if p.flying { p.fall_distance = 0.0 }
     if p.jump_delay > 0 { p.jump_delay -= 1 }
@@ -842,6 +860,7 @@ fn Player.stand<L: minecraft.collision.Level>(mut p: Player, level: L, rules: mi
 
 pub fn Player.tick<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, keys: Keys) {
     p.before = p.at
+    p.old_walked = p.walked
     p.under_water = p.water.eyes
     p.soak(level, rules)
     if p.flying {

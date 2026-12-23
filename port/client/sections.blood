@@ -1,0 +1,318 @@
+// Which chunk sections are drawn, and in which order: port of SectionOcclusionGraph, Octree and Frustum.
+// Sections are kept in a grid that follows the camera, numbered like RotatingSectionStorage. `sees` has the bits of minecraft.mesh.Section,
+// none for a section that isn't built yet and all of them for an empty one.
+// `walk` always starts again from the camera. The game also continues an older walk when a section is built, which finds the same sections or more.
+namespace minecraft.sections
+
+const EVERYTHING: u64 = std.u64.MAX
+const ABSENT: u64 = std.u64.MAX
+const FAR: i32 = 3
+const DIAGONAL: f64 = 28.0
+
+@derive(Copy, Eq)
+pub enum Kind { Missing, Empty, Filled }
+
+@derive(Copy)
+pub struct Place { x: i32, y: i32, z: i32 }
+
+pub fn place(x: i32, y: i32, z: i32) -> Place { Place { x: x, y: y, z: z } }
+
+pub struct Grid {
+    radius: i32
+    low: i32
+    high: i32
+    center: Place
+    kinds: Vec<Kind>
+    sees: Vec<u64>
+}
+
+pub fn Grid.new(radius: i32, min_y: i32, height: i32) -> Grid {
+    let width = (radius * 2 + 1).to_u64()
+    let size = width * width * (height / 16).to_u64()
+    Grid {
+        radius: radius, low: min_y >> 4, high: ((min_y + height) >> 4) - 1, center: place(0, 0, 0)
+        kinds: Vec.filled(size, Kind.Missing), sees: Vec.filled(size, 0)
+    }
+}
+
+pub fn Grid.holds(g: Grid, p: Place) -> bool {
+    p.y >= g.low && p.y <= g.high && (p.x - g.center.x).abs() <= g.radius && (p.z - g.center.z).abs() <= g.radius
+}
+
+pub fn Grid.index(g: Grid, p: Place) -> u64 {
+    let width = g.radius * 2 + 1
+    ((minecraft.mth.floor_mod(p.z, width) * (g.high - g.low + 1) + p.y - g.low) * width + minecraft.mth.floor_mod(p.x, width)).to_u64()
+}
+
+pub fn Grid.put(mut g: Grid, p: Place, kind: Kind, sees: u64) {
+    let i = g.index(p)
+    g.kinds[i] = kind
+    g.sees[i] = if kind is .Empty { EVERYTHING } else { sees }
+}
+
+pub fn Grid.in_range(g: Grid, x: i32, z: i32) -> bool {
+    let dx = std.num.max(0, (x - g.center.x).abs() - 1).to_i64()
+    let dz = std.num.max(0, (z - g.center.z).abs() - 1).to_i64()
+    dx * dx + dz * dz < (g.radius * g.radius).to_i64()
+}
+
+@derive(Copy)
+struct Node { at: Place, sources: u32, directions: u32 }
+
+struct Walk { nodes: Vec<Node>, known: Vec<u64> }
+
+fn Walk.add(mut w: Walk, g: Grid, node: Node) {
+    w.known[g.index(node.at)] = w.nodes.len()
+    w.nodes.push(node)
+}
+
+fn step(p: Place, side: u64) -> Place {
+    match side {
+        0 => place(p.x, p.y - 1, p.z),
+        1 => place(p.x, p.y + 1, p.z),
+        2 => place(p.x, p.y, p.z - 1),
+        3 => place(p.x, p.y, p.z + 1),
+        4 => place(p.x - 1, p.y, p.z),
+        _ => place(p.x + 1, p.y, p.z),
+    }
+}
+
+fn squared(v: i32) -> f64 { v.to_f64() * v.to_f64() }
+
+fn Walk.start(mut w: Walk, g: Grid, camera: minecraft.phys.Pos) {
+    let at = place(camera.x >> 4, camera.y >> 4, camera.z >> 4)
+    if g.holds(at) {
+        w.add(g, Node { at: at, sources: 0, directions: 0 })
+        return
+    }
+    let below = at.y < g.low
+    let first: Vec<Node> = []
+    for x in -g.radius..=g.radius {
+        for z in -g.radius..=g.radius {
+            let p = place(at.x + x, if below { g.low } else { g.high }, at.z + z)
+            if !g.holds(p) || !g.in_range(p.x, p.z) { continue }
+            let source: u32 = if below { 2 } else { 1 }
+            let sideways: u32 = (if x > 0 { 32u32 } else if x < 0 { 16 } else { 0 }) | if z > 0 { 8 } else if z < 0 { 4 } else { 0 }
+            first.push(Node { at: p, sources: source, directions: source | sideways })
+        }
+    }
+    first.sort_by { a, b =>
+        let da = squared(camera.x - a.at.x * 16 - 8) + squared(camera.y - a.at.y * 16 - 8) + squared(camera.z - a.at.z * 16 - 8)
+        let db = squared(camera.x - b.at.x * 16 - 8) + squared(camera.y - b.at.y * 16 - 8) + squared(camera.z - b.at.z * 16 - 8)
+        da.to_bits().cmp(db.to_bits())
+    }
+    for node in first { w.add(g, node) }
+}
+
+fn squares(x: f64, y: f64, z: f64) -> f64 { x * x + (y * y + z * z) }
+
+fn corner(camera: i32, low: i32, along: bool) -> f64 { (if (if along { camera > low } else { camera < low }) { low + 16 } else { low }).to_f64() }
+
+fn Walk.is_open(w: Walk, g: Grid, camera: minecraft.phys.Vec3, from: Place, side: u64) -> bool {
+    let middle = camera.block()
+    let x = corner((middle.x >> 4) * 16 + 8, from.x * 16, side >= 4)
+    let y = corner((middle.y >> 4) * 16 + 8, from.y * 16, side < 2)
+    let z = corner((middle.z >> 4) * 16 + 8, from.z * 16, side == 2 || side == 3)
+    let dx = camera.x - x
+    let dy = camera.y - y
+    let dz = camera.z - z
+    let inverse = 1.0 / squares(dx, dy, dz).sqrt()
+    dx = dx * inverse * DIAGONAL
+    dy = dy * inverse * DIAGONAL
+    dz = dz * inverse * DIAGONAL
+    while squares(x - camera.x, y - camera.y, z - camera.z) > 3600.0 {
+        x += dx
+        y += dy
+        z += dz
+        if y > (g.high * 16 + 15).to_f64() || y < (g.low * 16).to_f64() { return true }
+        let at = place(minecraft.mth.floor(x) >> 4, minecraft.mth.floor(y) >> 4, minecraft.mth.floor(z) >> 4)
+        if !g.holds(at) || w.known[g.index(at)] == ABSENT { return false }
+    }
+    true
+}
+
+fn passes(sees: u64, sources: u32, side: u64) -> bool {
+    if sources == 0 { return true }
+    for from in 0..6u64 {
+        if sources >> from.to_u32() & 1 != 0 && sees >> ((from ^ 1) * 6 + side).to_u32() & 1 != 0 { return true }
+    }
+    false
+}
+
+pub fn Grid.walk(g: Grid, camera: minecraft.phys.Vec3, culls: bool = true) -> Tree {
+    let tree = Tree.new(g)
+    let w = Walk { nodes: [], known: Vec.filled(g.kinds.len(), ABSENT) }
+    let middle = camera.block()
+    let own = place(middle.x >> 4, middle.y >> 4, middle.z >> 4)
+    w.start(g, middle)
+    let next: u64 = 0
+    while next < w.nodes.len() {
+        let current = next
+        next += 1
+        let at = w.nodes[current].at
+        let index = g.index(at)
+        if g.kinds[index] is .Missing { continue }
+        if g.kinds[index] is .Filled { tree.add(at) }
+        let distant = (at.x - own.x).abs() > FAR || (at.y - own.y).abs() > FAR || (at.z - own.z).abs() > FAR
+        for side in 0..6u64 {
+            let to = step(at, side)
+            if !g.in_range(to.x, to.z) || (own.y - to.y).abs() > g.radius || !g.holds(to) { continue }
+            let node = w.nodes[current]
+            if culls && node.directions >> (side ^ 1).to_u32() & 1 != 0 { continue }
+            if culls && !passes(g.sees[index], node.sources, side) { continue }
+            if culls && distant && !w.is_open(g, camera, at, side) { continue }
+            let bit = 1u32 << side.to_u32()
+            let known = w.known[g.index(to)]
+            if known != ABSENT { w.nodes[known].sources = w.nodes[known].sources | bit } else { w.add(g, Node { at: to, sources: bit, directions: node.directions | bit }) }
+        }
+    }
+    tree
+}
+
+struct Branch { low: Place, size: i32, shifts: [u64; 3], behind: [bool; 3], children: [u64; 8] }
+
+pub struct Tree { branches: Vec<Branch>, leaves: Vec<Place>, camera: Place }
+
+fn shifts(x: i32, y: i32, z: i32) -> [u64; 3] {
+    if x > y && x > z { return if y > z { [4, 2, 1] } else { [4, 1, 2] } }
+    if y > x && y > z { return if x > z { [2, 4, 1] } else { [1, 4, 2] } }
+    if x > y { [2, 1, 4] } else { [1, 2, 4] }
+}
+
+fn Tree.branch(mut t: Tree, low: Place, size: i32) -> u64 {
+    let x = t.camera.x - low.x - size / 2
+    let y = t.camera.y - low.y - size / 2
+    let z = t.camera.z - low.z - size / 2
+    t.branches.push(Branch { low: low, size: size, shifts: shifts(x.abs(), y.abs(), z.abs()), behind: [x < 0, y < 0, z < 0], children: [ABSENT; 8] })
+    t.branches.len() - 1
+}
+
+fn Tree.new(g: Grid) -> Tree {
+    let size: i32 = 1
+    while size < g.radius * 2 + 1 { size = size * 2 }
+    let reach = g.radius * 16
+    let low = place(g.center.x * 16 - reach, if size >= g.high - g.low + 1 { g.low * 16 } else { g.center.y * 16 - reach }, g.center.z * 16 - reach)
+    let t = Tree { branches: [], leaves: [], camera: place(g.center.x * 16 + 8, g.center.y * 16 + 8, g.center.z * 16 + 8) }
+    let _ = t.branch(low, size * 16)
+    t
+}
+
+fn Tree.add(mut t: Tree, section: Place) {
+    let at: u64 = 0
+    loop {
+        let b = t.branches[at]
+        let half = b.size / 2
+        let x = section.x * 16 - b.low.x - half < 0
+        let y = section.y * 16 - b.low.y - half < 0
+        let z = section.z * 16 - b.low.z - half < 0
+        let child: u64 = 0
+        if x != b.behind[0] { child += b.shifts[0] }
+        if y != b.behind[1] { child += b.shifts[1] }
+        if z != b.behind[2] { child += b.shifts[2] }
+        if b.size == 32 {
+            if b.children[child] == ABSENT { t.leaves.push(section) } else { t.leaves[b.children[child]] = section }
+            if b.children[child] == ABSENT { t.branches[at].children[child] = t.leaves.len() - 1 }
+            return
+        }
+        if b.children[child] == ABSENT {
+            let low = place(b.low.x + if x { 0 } else { half }, b.low.y + if y { 0 } else { half }, b.low.z + if z { 0 } else { half })
+            let made = t.branch(low, half)
+            t.branches[at].children[child] = made
+        }
+        at = t.branches[at].children[child]
+    }
+}
+
+pub struct Shown { sections: Vec<Place>, near: Vec<Place> }
+
+fn Tree.is_close(t: Tree, low: Place, size: i32, edge: i32) -> bool {
+    let x = t.camera.x > low.x - 32 && t.camera.x < low.x + size - edge + 32
+    let y = t.camera.y > low.y - 32 && t.camera.y < low.y + size - edge + 32
+    let z = t.camera.z > low.z - 32 && t.camera.z < low.z + size - edge + 32
+    x && y && z
+}
+
+fn Tree.visit(t: Tree, mut out: Shown, f: Frustum, at: u64, inside: bool, close: bool) {
+    let b = t.branches[at]
+    let within = inside
+    if !inside {
+        let seen = f.sees(b.low, b.size)
+        if seen is .Outside { return }
+        within = seen is .Inside
+    }
+    let near = close && t.is_close(b.low, b.size, 1)
+    for child in b.children {
+        if child == ABSENT { continue }
+        if b.size != 32 {
+            t.visit(mut out, f, child, within, near)
+            continue
+        }
+        let section = t.leaves[child]
+        let low = place(section.x * 16, section.y * 16, section.z * 16)
+        if !within && f.sees(low, 16) is .Outside { continue }
+        out.sections.push(section)
+        if near && t.is_close(low, 16, 0) { out.near.push(section) }
+    }
+}
+
+pub fn Tree.shown(t: Tree, f: Frustum) -> Shown {
+    let out = Shown { sections: [], near: [] }
+    t.visit(mut out, f, 0, false, true)
+    out
+}
+
+@derive(Copy)
+pub struct Frustum { planes: [[f32; 4]; 6], forward: [f32; 3], at: minecraft.phys.Vec3 }
+
+@derive(Copy, Eq)
+pub enum Seen { Outside, Cut, Inside }
+
+pub fn Frustum.new(projection: minecraft.matrix4.Matrix4, view: minecraft.matrix4.Matrix4, at: minecraft.phys.Vec3) -> Frustum {
+    let m = projection.times(view).m
+    let f = Frustum { planes: [[0.0; 4]; 6], forward: [m[2], m[6], m[10]], at: at }
+    for axis in 0..3u64 {
+        for i in 0..4u64 {
+            f.planes[axis * 2][i] = m[i * 4 + 3] + m[i * 4 + axis]
+            f.planes[axis * 2 + 1][i] = m[i * 4 + 3] - m[i * 4 + axis]
+        }
+    }
+    for p in mut f.planes {
+        let scale = 1.0f32 / (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).to_f64().sqrt().to_f32()
+        for v in mut p { v = v * scale }
+    }
+    f
+}
+
+fn Frustum.compare(f: Frustum, low: minecraft.phys.Vec3, high: minecraft.phys.Vec3) -> Seen {
+    let a = [(low.x - f.at.x).to_f32(), (low.y - f.at.y).to_f32(), (low.z - f.at.z).to_f32()]
+    let b = [(high.x - f.at.x).to_f32(), (high.y - f.at.y).to_f32(), (high.z - f.at.z).to_f32()]
+    let inside = true
+    for p in f.planes {
+        let most: [f32; 3] = [0.0; 3]
+        let least: [f32; 3] = [0.0; 3]
+        for i in 0..3u64 {
+            most[i] = p[i] * if p[i] < 0.0 { a[i] } else { b[i] }
+            least[i] = p[i] * if p[i] < 0.0 { b[i] } else { a[i] }
+        }
+        if !(most[0] + most[1] + most[2] >= -p[3]) { return .Outside }
+        inside = inside && least[0] + least[1] + least[2] >= -p[3]
+    }
+    if inside { .Inside } else { .Cut }
+}
+
+pub fn Frustum.sees(f: Frustum, low: Place, size: i32) -> Seen {
+    let a = minecraft.phys.Vec3 { x: low.x.to_f64(), y: low.y.to_f64(), z: low.z.to_f64() }
+    f.compare(a, minecraft.phys.Vec3 { x: (low.x + size).to_f64(), y: (low.y + size).to_f64(), z: (low.z + size).to_f64() })
+}
+
+pub fn Frustum.widened(f: Frustum) -> Frustum {
+    let out = f
+    let low = minecraft.phys.Vec3 { x: (f.at.x / 8.0).floor() * 8.0, y: (f.at.y / 8.0).floor() * 8.0, z: (f.at.z / 8.0).floor() * 8.0 }
+    let high = minecraft.phys.Vec3 { x: (f.at.x / 8.0).ceil() * 8.0, y: (f.at.y / 8.0).ceil() * 8.0, z: (f.at.z / 8.0).ceil() * 8.0 }
+    while !(out.compare(low, high) is .Inside) {
+        out.at.x = out.at.x - (f.forward[0] * 4.0).to_f64()
+        out.at.y = out.at.y - (f.forward[1] * 4.0).to_f64()
+        out.at.z = out.at.z - (f.forward[2] * 4.0).to_f64()
+    }
+    out
+}

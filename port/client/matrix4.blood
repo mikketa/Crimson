@@ -1,0 +1,122 @@
+// Matrices and rotations of the camera with the arithmetic of JOML. Entry `column * 4 + row` is JOML's m[column][row].
+// `times` is only right when the second matrix is affine, which holds for every view of the game.
+// JOML has shorter products for matrices it knows more about. They round the same way, zeros apart from their sign.
+namespace minecraft.matrix4
+
+@derive(Copy)
+pub struct Matrix4 { m: [f32; 16] }
+
+@derive(Copy)
+pub struct Quaternion { x: f32, y: f32, z: f32, w: f32 }
+
+pub const IDENTITY: Matrix4 = Matrix4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+const PI: f32 = 3.141592653589793
+const TWO_PI: f32 = 6.283185307179586
+const HALF_PI: f32 = 1.5707963267948966
+
+fn sine(angle: f32) -> f32 { angle.to_f64().sin().to_f32() }
+
+fn cosine(sin: f32, angle: f32) -> f32 {
+    let cos = (1.0f32 - sin * sin).to_f64().sqrt().to_f32()
+    let a = angle + HALF_PI
+    let b = a - (a / TWO_PI).to_i32().to_f32() * TWO_PI
+    if b < 0.0 { b += TWO_PI }
+    if b >= PI { -cos } else { cos }
+}
+
+pub fn turn(y: f32, x: f32) -> Quaternion {
+    let sx = sine(x * 0.5)
+    let cx = cosine(sx, x * 0.5)
+    let sy = sine(y * 0.5)
+    let cy = cosine(sy, y * 0.5)
+    Quaternion { x: cy * sx, y: sy * cx, z: -(sy * sx), w: cy * cx }
+}
+
+pub fn Quaternion.conjugate(q: Quaternion) -> Quaternion { Quaternion { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+pub fn Quaternion.transform(q: Quaternion, v: minecraft.matrix.Vector) -> minecraft.matrix.Vector {
+    let xx = q.x * q.x
+    let yy = q.y * q.y
+    let zz = q.z * q.z
+    let ww = q.w * q.w
+    let xy = q.x * q.y
+    let xz = q.x * q.z
+    let yz = q.y * q.z
+    let xw = q.x * q.w
+    let zw = q.z * q.w
+    let yw = q.y * q.w
+    let k = 1.0f32 / (xx + yy + zz + ww)
+    minecraft.matrix.vector(
+        (xx - yy - zz + ww) * k * v.x + (2.0f32 * (xy - zw) * k * v.y + 2.0f32 * (xz + yw) * k * v.z)
+        2.0f32 * (xy + zw) * k * v.x + ((yy - xx - zz + ww) * k * v.y + 2.0f32 * (yz - xw) * k * v.z)
+        2.0f32 * (xz - yw) * k * v.x + (2.0f32 * (yz + xw) * k * v.y + (zz - xx - yy + ww) * k * v.z)
+    )
+}
+
+pub fn Quaternion.matrix(q: Quaternion) -> Matrix4 {
+    let w2 = q.w * q.w
+    let x2 = q.x * q.x
+    let y2 = q.y * q.y
+    let z2 = q.z * q.z
+    let zw = q.z * q.w + q.z * q.w
+    let xy = q.x * q.y + q.x * q.y
+    let xz = q.x * q.z + q.x * q.z
+    let yw = q.y * q.w + q.y * q.w
+    let yz = q.y * q.z + q.y * q.z
+    let xw = q.x * q.w + q.x * q.w
+    Matrix4 {
+        m: [
+            w2 + x2 - z2 - y2, xy + zw, xz - yw, 0.0, -zw + xy, y2 - z2 + w2 - x2, yz + xw, 0.0
+            yw + xz, yz - xw, z2 - y2 - x2 + w2, 0.0, 0.0, 0.0, 0.0, 1.0
+        ]
+    }
+}
+
+pub fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Matrix4 {
+    let h = (fov * 0.5).to_f64().tan().to_f32()
+    let out = Matrix4 { m: [0.0; 16] }
+    out.m[0] = 1.0f32 / (h * aspect)
+    out.m[5] = 1.0f32 / h
+    out.m[10] = far / (near - far)
+    out.m[11] = -1.0
+    out.m[14] = far * near / (near - far)
+    out
+}
+
+pub fn around(axis: u64, angle: f32) -> Matrix4 {
+    let s = sine(angle)
+    let c = cosine(s, angle)
+    let out = IDENTITY
+    let a = (axis + 1) % 3
+    let b = (axis + 2) % 3
+    out.m[a * 5] = c
+    out.m[b * 5] = c
+    out.m[a * 4 + b] = s
+    out.m[b * 4 + a] = -s
+    out
+}
+
+pub fn Matrix4.times(a: Matrix4, b: Matrix4) -> Matrix4 {
+    let out = a
+    for r in 0..4u64 {
+        for c in 0..3u64 { out.m[c * 4 + r] = a.m[r] * b.m[c * 4] + (a.m[4 + r] * b.m[c * 4 + 1] + a.m[8 + r] * b.m[c * 4 + 2]) }
+        out.m[12 + r] = a.m[r] * b.m[12] + (a.m[4 + r] * b.m[13] + (a.m[8 + r] * b.m[14] + a.m[12 + r]))
+    }
+    out
+}
+
+pub fn Matrix4.moved(a: Matrix4, x: f32, y: f32, z: f32) -> Matrix4 {
+    let out = a
+    for r in 0..4u64 { out.m[12 + r] = a.m[r] * x + (a.m[4 + r] * y + (a.m[8 + r] * z + a.m[12 + r])) }
+    out
+}
+
+pub fn Matrix4.scaled(a: Matrix4, x: f32, y: f32, z: f32) -> Matrix4 {
+    let out = a
+    for r in 0..4u64 {
+        out.m[r] = a.m[r] * x
+        out.m[4 + r] = a.m[4 + r] * y
+        out.m[8 + r] = a.m[8 + r] * z
+    }
+    out
+}

@@ -1,0 +1,127 @@
+// The shapes of the sky and where they turn: port of SkyRenderer. The order to draw them is the sky, the sunrise, the sun, the moon,
+// the stars, then the dark disc that hides the void. Vertices are x, y and z, then u and v for the sun, the moon and the End.
+// Fans share their first corner, and quads have four corners in a row. Every matrix still has to be multiplied by the view.
+// The sun and the moon use whole pictures where the game has an atlas. The flashes of the End aren't ported.
+namespace minecraft.sky
+
+const HORIZON: f64 = 63.0
+const TURN: f32 = (3.141592653589793f64 / 180.0).to_f32()
+const STARS: u64 = 10842
+
+fn push(mut out: Vec<f32>, values: [f32]) { for v in values { out.push(v) } }
+
+pub fn disc(y: f32) -> Vec<f32> {
+    let out: Vec<f32> = [0.0, y, 0.0]
+    let reach: f32 = if y < 0.0 { -512.0 } else { 512.0 }
+    for i in 0..9i32 {
+        let angle = ((i * 45 - 180).to_f32() * TURN).to_f64()
+        push(mut out, [reach * minecraft.mth.cos(angle), y, 512.0f32 * minecraft.mth.sin(angle)])
+    }
+    out
+}
+
+pub fn sunrise() -> Vec<f32> {
+    let out: Vec<f32> = [0.0, 100.0, 0.0]
+    for i in 0..17u64 {
+        let angle = (i.to_f32() * 6.283185307179586 / 16.0).to_f64()
+        let cos = minecraft.mth.cos(angle)
+        push(mut out, [minecraft.mth.sin(angle) * 120.0, cos * 120.0, -cos * 40.0])
+    }
+    out
+}
+
+pub fn body(moon: bool) -> Vec<f32> {
+    let near: f32 = if moon { 1.0 } else { 0.0 }
+    let far = 1.0f32 - near
+    [-1.0, 0.0, -1.0, near, near, 1.0, 0.0, -1.0, far, near, 1.0, 0.0, 1.0, far, far, -1.0, 0.0, 1.0, near, far]
+}
+
+pub fn end() -> Vec<f32> {
+    let half = 1.5707963267948966f32
+    let turns = [
+        minecraft.matrix4.IDENTITY, minecraft.matrix4.around(0, half), minecraft.matrix4.around(0, -half), minecraft.matrix4.around(0, 3.141592653589793)
+        minecraft.matrix4.around(2, half), minecraft.matrix4.around(2, -half),
+    ]
+    let out: Vec<f32> = []
+    for t in turns {
+        for (x, z, u, v) in [(-100.0f32, -100.0f32, 0.0f32, 0.0f32), (-100.0, 100.0, 0.0, 16.0), (100.0, 100.0, 16.0, 16.0), (100.0, -100.0, 16.0, 0.0)] {
+            for r in 0..3u64 { out.push(t.m[r] * x + (t.m[4 + r] * -100.0 + (t.m[8 + r] * z + t.m[12 + r]))) }
+            push(mut out, [u, v])
+        }
+    }
+    out
+}
+
+fn inverse_length(x: f32, y: f32, z: f32) -> f32 { 1.0f32 / (x * x + y * y + z * z).to_f64().sqrt().to_f32() }
+
+pub fn stars() -> Vec<f32> {
+    let r = minecraft.random.RandomSource.legacy(STARS.to_i64())
+    let out: Vec<f32> = []
+    for _ in 0..1500u64 {
+        let x = r.next_float() * 2.0 - 1.0
+        let y = r.next_float() * 2.0 - 1.0
+        let z = r.next_float() * 2.0 - 1.0
+        let size = 0.15f32 + r.next_float() * 0.1
+        let length = x * x + y * y + z * z
+        if length <= 0.010000001 || length >= 1.0 { continue }
+        let scale = 1.0f32 / (x * x + (y * y + z * z)).to_f64().sqrt().to_f32() * 100.0
+        x = x * scale
+        y = y * scale
+        z = z * scale
+        let roll = -(r.next_double() * 3.1415927410125732 * 2.0).to_f32()
+        let n = inverse_length(-x, -y, -z)
+        let front: [f32; 3] = [-x * n, -y * n, -z * n]
+        let left: [f32; 3] = [front[2], 0.0, -front[0]]
+        let m = inverse_length(left[0], left[1], left[2])
+        left = [left[0] * m, left[1] * m, left[2] * m]
+        let up = [front[1] * left[2] - front[2] * left[1], front[2] * left[0] - front[0] * left[2], front[0] * left[1] - front[1] * left[0]]
+        let turn = minecraft.matrix4.around(2, roll)
+        for (across, along) in [(size, -size), (size, size), (-size, size), (-size, -size)] {
+            let center = [x, y, z]
+            for i in 0..3u64 {
+                let a = left[i] * turn.m[0] + up[i] * turn.m[1]
+                let b = left[i] * -turn.m[1] + up[i] * turn.m[0]
+                out.push(a * across + (b * along + front[i] * 0.0) + center[i])
+            }
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Disc, Sunrise, Sun, Moon, Stars, Void, End }
+
+@derive(Copy)
+pub struct Draw { shape: Shape, matrix: minecraft.matrix4.Matrix4, color: [f32; 4] }
+
+fn hides_void(p: minecraft.player.Player, partial: f32) -> bool {
+    let eyes = p.before.y + partial.to_f64() * (p.at.y - p.before.y) + p.pose.eyes().to_f64()
+    eyes - HORIZON < 0.0 && !p.under_water
+}
+
+pub fn draws(skybox: minecraft.environment.Skybox, view: minecraft.matrix4.Matrix4, mut p: minecraft.environment.Probe, player: minecraft.player.Player, partial: f32) -> Vec<Draw> {
+    let out: Vec<Draw> = []
+    if skybox is .Nothing { return out }
+    if skybox is .End {
+        out.push(Draw { shape: .End, matrix: view, color: [1.0; 4] })
+        return out
+    }
+    let sun = p.value(minecraft.environment.SUN_ANGLE, partial)[0] * TURN
+    let moon = p.value(minecraft.environment.MOON_ANGLE, partial)[0] * TURN
+    let stars = p.value(minecraft.environment.STAR_ANGLE, partial)[0] * TURN
+    let shine = p.value(minecraft.environment.STAR_BRIGHTNESS, partial)[0]
+    let glow = p.value(minecraft.environment.SUNRISE_COLOR, partial)
+    let blue = p.value(minecraft.environment.SKY_COLOR, partial)
+    out.push(Draw { shape: .Disc, matrix: view, color: [blue[0], blue[1], blue[2], 1.0] })
+    if glow[3] > 0.001 {
+        let side: f32 = if minecraft.mth.sin(sun.to_f64()) < 0.0 { 180.0 } else { 0.0 }
+        let turn = minecraft.matrix4.around(0, 90.0f32 * TURN).times(minecraft.matrix4.around(2, (side + 90.0) * TURN))
+        out.push(Draw { shape: .Sunrise, matrix: view.times(turn).scaled(1.0, 1.0, glow[3]), color: glow })
+    }
+    let west = minecraft.matrix4.around(1, -90.0f32 * TURN)
+    out.push(Draw { shape: .Sun, matrix: view.times(west.times(minecraft.matrix4.around(0, sun))).moved(0.0, 100.0, 0.0).scaled(30.0, 1.0, 30.0), color: [1.0; 4] })
+    out.push(Draw { shape: .Moon, matrix: view.times(west.times(minecraft.matrix4.around(0, moon))).moved(0.0, 100.0, 0.0).scaled(20.0, 1.0, 20.0), color: [1.0; 4] })
+    if shine > 0.0 { out.push(Draw { shape: .Stars, matrix: view.times(west.times(minecraft.matrix4.around(0, stars))), color: [shine; 4] }) }
+    if hides_void(player, partial) { out.push(Draw { shape: .Void, matrix: view.moved(0.0, 12.0, 0.0), color: [0.0, 0.0, 0.0, 1.0] }) }
+    out
+}

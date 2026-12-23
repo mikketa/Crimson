@@ -1,0 +1,373 @@
+// What the sky, the fog and the light look like at a place and a time: port of EnvironmentAttributeSystem, EnvironmentAttributeProbe,
+// SpatialAttributeInterpolator, GaussianSampler and KeyframeTrackSampler, for the attributes that terrain and sky use.
+// Values come from the dimension, then the biomes around the camera, then the timelines of the dimension, all read from the player's data.
+// `Probe.tick` goes with the tick of the camera and takes the weights of the biomes around it, from `weigh`. Then set `ticks` to the time of the clock.
+// As in the game, `value` only computes a value when a frame asks for it, and blends it with the one of the tick before if it was asked for too.
+// A value holds up to four numbers. Colors are red, green, blue then alpha.
+// Not ported: weather, End flashes, and the modifiers and easings that the game's own data doesn't use here.
+namespace minecraft.environment
+
+pub const FOG_COLOR: u64 = 0
+pub const FOG_START: u64 = 1
+pub const FOG_END: u64 = 2
+pub const SKY_FOG_END: u64 = 3
+pub const WATER_FOG_COLOR: u64 = 4
+pub const WATER_FOG_START: u64 = 5
+pub const WATER_FOG_END: u64 = 6
+pub const SKY_COLOR: u64 = 7
+pub const SUNRISE_COLOR: u64 = 8
+pub const SUN_ANGLE: u64 = 9
+pub const MOON_ANGLE: u64 = 10
+pub const STAR_ANGLE: u64 = 11
+pub const MOON_PHASE: u64 = 12
+pub const STAR_BRIGHTNESS: u64 = 13
+pub const BLOCK_LIGHT_TINT: u64 = 14
+pub const SKY_LIGHT_COLOR: u64 = 15
+pub const SKY_LIGHT_FACTOR: u64 = 16
+pub const AMBIENT_LIGHT: u64 = 17
+pub const COUNT: u64 = 18
+
+const NAMES: [str; 18] = [
+    "fog_color", "fog_start_distance", "fog_end_distance", "sky_fog_end_distance", "water_fog_color", "water_fog_start_distance"
+    "water_fog_end_distance", "sky_color", "sunrise_sunset_color", "sun_angle", "moon_angle", "star_angle", "moon_phase", "star_brightness"
+    "block_light_tint", "sky_light_color", "sky_light_factor", "ambient_light_color",
+]
+pub const PHASES: [str; 8] = [
+    "full_moon", "waning_gibbous", "third_quarter", "waning_crescent", "new_moon", "waxing_crescent", "first_quarter", "waxing_gibbous",
+]
+const KERNEL: [f64; 7] = [0.0, 1.0, 4.0, 6.0, 4.0, 1.0, 0.0]
+
+@derive(Copy, Eq)
+enum Kind { Rgb, Argb, Number, Angle, Step }
+
+@derive(Copy, Eq)
+enum Modifier { Override, Multiply, Maximum }
+
+@derive(Copy, Eq)
+pub enum Skybox { Overworld, Nothing, End }
+
+@derive(Copy)
+struct Change { attribute: u64, modifier: Modifier, value: [f32; 4] }
+
+struct Track { attribute: u64, modifier: Modifier, period: i64, steps: bool, curve: Option<[f32; 4]>, ticks: Vec<i64>, values: Vec<[f32; 4]> }
+
+@derive(Copy)
+pub struct Weight { biome: u64, weight: f64 }
+
+pub struct Environment { skybox: Skybox, base: [[f32; 4]; 18], biomes: Vec<Vec<Change>>, tracks: Vec<Track> }
+
+fn kind_of(attribute: u64) -> Kind {
+    match attribute {
+        0 | 4 | 7 | 14 | 15 | 17 => .Rgb,
+        8 => .Argb,
+        9 | 10 | 11 => .Angle,
+        12 => .Step,
+        _ => .Number,
+    }
+}
+
+fn color(argb: u32) -> [f32; 4] {
+    [(argb >> 16 & 255).to_f32() / 255.0, (argb >> 8 & 255).to_f32() / 255.0, (argb & 255).to_f32() / 255.0, (argb >> 24).to_f32() / 255.0]
+}
+
+fn defaults() -> [[f32; 4]; 18] {
+    let out: [[f32; 4]; 18] = [[0.0; 4]; 18]
+    out[FOG_END][0] = 1024.0
+    out[SKY_FOG_END][0] = 512.0
+    out[WATER_FOG_COLOR] = color(0xFF05_0533)
+    out[WATER_FOG_START][0] = -8.0
+    out[WATER_FOG_END][0] = 96.0
+    out[BLOCK_LIGHT_TINT] = color(0xFFFF_D88C)
+    out[SKY_LIGHT_COLOR] = color(0xFFFF_FFFF)
+    out[SKY_LIGHT_FACTOR][0] = 1.0
+    out
+}
+
+fn attribute_named(key: str) -> Option<u64> {
+    for i in 0..COUNT {
+        if key == "minecraft:visual/${NAMES[i]}" { return .Some(i) }
+    }
+    .None
+}
+
+fn number(c: std.json.Cursor) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.raw()?)? }
+
+fn read_value(c: std.json.Cursor, attribute: u64) -> [f32; 4] fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    match kind_of(attribute) {
+        .Rgb | .Argb => {
+            let text = c.as_str()?
+            if !text.starts_with("#") { fail minecraft.density_json.Unsupported { what: "color $text" } }
+            let bits = std.num.parse_u64_radix(text[1..text.len()], 16) catch { _ => fail std.Malformed { at: 0 } }
+            color(bits.to_u32())
+        },
+        .Step => {
+            let name = c.as_str()?
+            for i in 0..PHASES.len() {
+                if PHASES[i] == name { return [i.to_f32(), 0.0, 0.0, 0.0] }
+            }
+            fail minecraft.density_json.Unsupported { what: "moon phase $name" }
+        },
+        .Number | .Angle => [number(c)?, 0.0, 0.0, 0.0],
+    }
+}
+
+fn modifier(name: str) -> Modifier fails { minecraft.density_json.Unsupported } {
+    match name {
+        "override" => .Override,
+        "multiply" => .Multiply,
+        "maximum" => .Maximum,
+        _ => fail minecraft.density_json.Unsupported { what: "attribute modifier $name" },
+    }
+}
+
+fn changes(c: std.json.Cursor) -> Vec<Change> fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let out: Vec<Change> = []
+    let .Some(attributes) = c.get_field("attributes")? else { return out }
+    for i in 0..COUNT {
+        let .Some(entry) = attributes.get_field("minecraft:visual/${NAMES[i]}")? else { continue }
+        if entry.kind()? == std.json.Kind.Object {
+            out.push(Change { attribute: i, modifier: modifier(entry.str_or("modifier", "override")?)?, value: read_value(entry.field("argument")?, i)? })
+        } else {
+            out.push(Change { attribute: i, modifier: .Override, value: read_value(entry, i)? })
+        }
+    }
+    out
+}
+
+fn unit(a: [f32; 4], kind: Kind) -> bool { a[0] == 1.0 && a[1] == 1.0 && a[2] == 1.0 && (kind is .Rgb || a[3] == 1.0) }
+
+fn Modifier.apply(m: Modifier, attribute: u64, value: [f32; 4], by: [f32; 4]) -> [f32; 4] {
+    let kind = kind_of(attribute)
+    match m {
+        .Override => by,
+        .Maximum => [minecraft.mth.max(value[0], by[0]), 0.0, 0.0, 0.0],
+        .Multiply => {
+            if (kind is .Rgb | .Argb) && unit(value, kind) { return by }
+            if (kind is .Rgb | .Argb) && unit(by, kind) { return value }
+            [value[0] * by[0], value[1] * by[1], value[2] * by[2], value[3] * by[3]]
+        },
+    }
+}
+
+fn mixed(t: f32, a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]), a[3] + t * (b[3] - a[3])]
+}
+
+fn wrapped(angle: f32) -> f32 {
+    let out = angle % 360.0
+    if out >= 180.0 { out -= 360.0 }
+    if out < -180.0 { out += 360.0 }
+    out
+}
+
+@derive(Copy)
+struct Curve { a: f32, b: f32, c: f32 }
+
+fn Curve.new(first: f32, second: f32) -> Curve { Curve { a: 3.0f32 * first - 3.0f32 * second + 1.0, b: -6.0f32 * first + 3.0f32 * second, c: 3.0f32 * first } }
+
+fn Curve.at(c: Curve, t: f32) -> f32 { ((c.a * t + c.b) * t + c.c) * t }
+
+fn Curve.slope(c: Curve, t: f32) -> f32 { (3.0f32 * c.a * t + 2.0f32 * c.b) * t + c.c }
+
+fn eased(points: [f32; 4], x: f32) -> f32 {
+    let across = Curve.new(points[0], points[2])
+    let up = Curve.new(points[1], points[3])
+    let t = x
+    for _ in 0..4u64 {
+        let error = across.at(t) - x
+        if error.abs() < 1.0e-5 { return up.at(t) }
+        let slope = across.slope(t)
+        if slope < 1.0e-5 { break }
+        t = t - minecraft.mth.clamp(error / slope, -0.25, 0.25)
+    }
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    while low < high {
+        let error = across.at(t) - x
+        if error.abs() < 1.0e-5 { return up.at(t) }
+        if error < 0.0 { low = t } else { high = t }
+        t = (high + low) / 2.0
+    }
+    up.at(t)
+}
+
+fn Track.between(t: Track, now: i64, from: u64, from_ticks: i64, to: u64, to_ticks: i64) -> [f32; 4] {
+    if now <= from_ticks { return t.values[from] }
+    if now >= to_ticks { return t.values[to] }
+    if t.steps { return t.values[from] }
+    let alpha = (now - from_ticks).to_f32() / (to_ticks - from_ticks).to_f32()
+    if t.curve is .Some(points) { alpha = eased(points, alpha) }
+    mixed(alpha, t.values[from], t.values[to])
+}
+
+fn Track.sample(t: Track, ticks: i64) -> [f32; 4] {
+    let last = t.ticks.len() - 1
+    if last == 0 { return t.values[0] }
+    let now = if t.period > 0 { ((ticks % t.period) + t.period) % t.period } else { ticks }
+    if t.period > 0 && now < t.ticks[0] { return t.between(now, last, t.ticks[last] - t.period, 0, t.ticks[0]) }
+    for i in 0..last {
+        if now < t.ticks[i + 1] { return t.between(now, i, t.ticks[i], i + 1, t.ticks[i + 1]) }
+    }
+    if t.period > 0 { t.between(now, last, t.ticks[last], 0, t.ticks[0] + t.period) } else { t.values[last] }
+}
+
+fn path_of(root: str, folder: str, id: str) -> str fails { std.NotFound } {
+    let name = minecraft.density_json.qualified(id)
+    let colon = name.find(":")?
+    "$root/${name[0..colon]}/$folder/${name[colon + 1..name.len()]}.json"
+}
+
+fn gather(root: str, id: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    if !id.starts_with("#") {
+        let name = minecraft.density_json.qualified(id)
+        if !out.contains(name) { out.push(name) }
+        return
+    }
+    let text = std.sys.Fs.read_text(path_of(root, "tags/timeline", id[1..id.len()])?)?
+    let bytes = std.bytes.of_str(text)
+    let values = std.json.Cursor.new(bytes).field("values")?
+    while values.next_elem()? is .Some(entry) { gather(root, entry.as_str()?, mut out)? }
+}
+
+fn read_track(c: std.json.Cursor, attribute: u64, period: i64) -> Track fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let t = Track { attribute: attribute, modifier: modifier(c.str_or("modifier", "override")?)?, period: period, steps: kind_of(attribute) is .Step, curve: .None, ticks: [], values: [] }
+    if c.get_field("ease")? is .Some(ease) {
+        if ease.kind()? == std.json.Kind.Str {
+            let name = ease.as_str()?
+            if name == "constant" { t.steps = true } else if name != "linear" { fail minecraft.density_json.Unsupported { what: "easing $name" } }
+        } else {
+            let points = ease.field("cubic_bezier")?
+            t.curve = .Some([number(points.index(0)?)?, number(points.index(1)?)?, number(points.index(2)?)?, number(points.index(3)?)?])
+        }
+    }
+    let frames = c.field("keyframes")?
+    while frames.next_elem()? is .Some(frame) {
+        t.ticks.push(frame.field("ticks")?.as_i64()?)
+        t.values.push(read_value(frame.field("value")?, attribute)?)
+    }
+    t
+}
+
+pub fn Environment.load(root: str, dimension: str, biomes: Vec<str>) -> Environment
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = std.sys.Fs.read_text(path_of(root, "dimension_type", dimension)?)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let e = Environment { skybox: .Overworld, base: defaults(), biomes: [], tracks: [] }
+    let sky = c.str_or("skybox", "overworld")?
+    if sky == "none" { e.skybox = .Nothing } else if sky == "end" { e.skybox = .End }
+    for change in changes(c)? { e.base[change.attribute] = change.modifier.apply(change.attribute, e.base[change.attribute], change.value) }
+    for biome in biomes {
+        let own = std.sys.Fs.read_text(path_of(root, "worldgen/biome", biome)?)?
+        let own_bytes = std.bytes.of_str(own)
+        e.biomes.push(changes(std.json.Cursor.new(own_bytes))?)
+    }
+    let names: Vec<str> = []
+    if c.get_field("timelines")? is .Some(timelines) {
+        if timelines.kind()? == std.json.Kind.Str { gather(root, timelines.as_str()?, mut names)? } else {
+            let list = timelines
+            while list.next_elem()? is .Some(entry) { gather(root, entry.as_str()?, mut names)? }
+        }
+    }
+    for name in names {
+        let own = std.sys.Fs.read_text(path_of(root, "timeline", name)?)?
+        let own_bytes = std.bytes.of_str(own)
+        let timeline = std.json.Cursor.new(own_bytes)
+        let period = timeline.i64_or("period_ticks", 0)?
+        let .Some(tracks) = timeline.get_field("tracks")? else { continue }
+        for i in 0..COUNT {
+            if tracks.get_field("minecraft:visual/${NAMES[i]}")? is .Some(track) { e.tracks.push(read_track(track, i, period)?) }
+        }
+    }
+    e
+}
+
+fn slid(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
+
+pub fn weigh(at: minecraft.phys.Vec3, biome: |i32, i32, i32| -> u64 from {}) -> Vec<Weight> {
+    let x = at.x * 0.25 - 0.5
+    let y = at.y * 0.25 - 0.5
+    let z = at.z * 0.25 - 0.5
+    let bx = minecraft.mth.floor(x)
+    let by = minecraft.mth.floor(y)
+    let bz = minecraft.mth.floor(z)
+    let out: Vec<Weight> = []
+    for k in 0..6u64 {
+        let wz = slid(z - bz.to_f64(), KERNEL[k + 1], KERNEL[k])
+        for i in 0..6u64 {
+            let wx = slid(x - bx.to_f64(), KERNEL[i + 1], KERNEL[i])
+            for j in 0..6u64 {
+                let wy = slid(y - by.to_f64(), KERNEL[j + 1], KERNEL[j])
+                let found = biome(bx - 2 + i.to_i32(), by - 2 + j.to_i32(), bz - 2 + k.to_i32())
+                let weight = wx * wy * wz
+                let known = false
+                for w in mut out {
+                    if w.biome == found {
+                        w.weight = w.weight + weight
+                        known = true
+                    }
+                }
+                if !known { out.push(Weight { biome: found, weight: weight }) }
+            }
+        }
+    }
+    out
+}
+
+fn Environment.changed(e: Environment, biome: u64, attribute: u64, value: [f32; 4]) -> [f32; 4] {
+    for change in e.biomes[biome] {
+        if change.attribute == attribute { return change.modifier.apply(attribute, value, change.value) }
+    }
+    value
+}
+
+pub fn Environment.at(e: Environment, attribute: u64, weights: Vec<Weight>, ticks: i64) -> [f32; 4] {
+    let value = e.base[attribute]
+    let total: f64 = 0.0
+    for i in 0..weights.len() {
+        let own = e.changed(weights[i].biome, attribute, e.base[attribute])
+        total += weights[i].weight
+        value = if i == 0 { own } else { mixed((weights[i].weight / total).to_f32(), value, own) }
+    }
+    for t in e.tracks {
+        if t.attribute == attribute { value = t.modifier.apply(attribute, value, t.sample(ticks)) }
+    }
+    match attribute {
+        2 | 3 | 6 => [minecraft.mth.max(value[0], 0.0), 0.0, 0.0, 0.0],
+        13 | 16 => [minecraft.mth.clamp(value[0], 0.0, 1.0), 0.0, 0.0, 0.0],
+        _ => value,
+    }
+}
+
+pub struct Probe { environment: Environment, ticks: i64, weights: Vec<Weight>, last: [[f32; 4]; 18], now: [[f32; 4]; 18], known: [bool; 18], kept: [bool; 18] }
+
+pub fn Probe.new(move environment: Environment) -> Probe {
+    Probe {
+        environment: move environment, ticks: 0, weights: [], last: [[0.0; 4]; 18], now: [[0.0; 4]; 18], known: [false; 18], kept: [false; 18]
+    }
+}
+
+pub fn Probe.tick(mut p: Probe, move weights: Vec<Weight>) {
+    p.weights = move weights
+    p.last = p.now
+    p.kept = p.known
+    p.known = [false; 18]
+}
+
+pub fn Probe.value(mut p: Probe, attribute: u64, partial: f32) -> [f32; 4] {
+    if !p.known[attribute] {
+        p.now[attribute] = p.environment.at(attribute, p.weights, p.ticks)
+        if !p.kept[attribute] { p.last[attribute] = p.now[attribute] }
+        p.known[attribute] = true
+    }
+    match kind_of(attribute) {
+        .Step => p.now[attribute],
+        .Angle => {
+            let delta = wrapped(p.now[attribute][0] - p.last[attribute][0])
+            if delta.abs() >= 90.0 { p.now[attribute] } else { [p.last[attribute][0] + partial * delta, 0.0, 0.0, 0.0] }
+        },
+        _ => mixed(partial, p.last[attribute], p.now[attribute]),
+    }
+}

@@ -1,0 +1,142 @@
+// The first-person camera: where it stands between two ticks, its field of view, its matrices, and how the mouse turns it.
+// Port of Camera, Projection, DeltaTracker.Timer, MouseHandler.turnPlayer and GameRenderer.bobView.
+// `tick` goes before the tick of the player, as in the game, and `update` before each frame. Depth is reversed: 1 is near, 0 is far.
+// The game keeps the previous angles of the player too, but it always turns both by the same amount.
+// Not ported: third person, vehicles, sleep, death, items in use, spyglasses, nausea, the tilt of a hurt player, smooth and inverted mouse.
+namespace minecraft.camera
+
+pub const NEAR: f32 = 0.05
+const RADIAN: f32 = (3.141592653589793f64 / 180.0).to_f32()
+const PI: f32 = 3.141592653589793
+
+@derive(Copy, Eq)
+pub enum Medium { Air, Water, Lava, PowderSnow }
+
+@derive(Copy)
+pub struct Settings { fov: i32 = 70, chunks: i32 = 12, clouds: i32 = 128, sensitivity: f64 = 0.5, bobbing: bool = true }
+
+pub struct Camera {
+    at: minecraft.phys.Vec3
+    yaw: f32
+    pitch: f32
+    rotation: minecraft.matrix4.Quaternion
+    forward: minecraft.matrix.Vector
+    up: minecraft.matrix.Vector
+    left: minecraft.matrix.Vector
+    medium: Medium
+    fov: f32
+    far: f32
+    view: minecraft.matrix4.Matrix4
+    projection: minecraft.matrix4.Matrix4
+    culling: minecraft.matrix4.Matrix4
+    eyes: f32
+    old_eyes: f32
+    zoom: f32
+    old_zoom: f32
+    ready: bool
+    snow: minecraft.block.State
+}
+
+pub fn Camera.new(states: minecraft.block.States) -> Camera {
+    Camera {
+        at: minecraft.phys.ZERO, yaw: 0.0, pitch: 0.0, rotation: minecraft.matrix4.turn(PI, 0.0), forward: minecraft.matrix.vector(0.0, 0.0, -1.0)
+        up: minecraft.matrix.vector(0.0, 1.0, 0.0), left: minecraft.matrix.vector(-1.0, 0.0, 0.0), medium: .Air, fov: 0.0, far: 0.0
+        view: minecraft.matrix4.IDENTITY, projection: minecraft.matrix4.IDENTITY, culling: minecraft.matrix4.IDENTITY
+        eyes: 0.0, old_eyes: 0.0, zoom: 0.0, old_zoom: 0.0, ready: false, snow: states.intern("powder_snow")
+    }
+}
+
+fn wanted_zoom(p: minecraft.player.Player) -> f32 {
+    let out: f32 = if p.flying { 1.0f32 * 1.1 } else { 1.0 }
+    minecraft.mth.lerp(1.0, 1.0, out * ((p.speed() / 0.1f32 + 1.0) / 2.0))
+}
+
+pub fn Camera.tick(mut c: Camera, p: minecraft.player.Player) {
+    c.old_eyes = c.eyes
+    c.eyes = c.eyes + (p.pose.eyes() - c.eyes) * 0.5
+    c.old_zoom = c.zoom
+    c.zoom = minecraft.mth.clamp(c.zoom + (wanted_zoom(p) - c.zoom) * 0.5, 0.1, 1.5)
+}
+
+fn between(partial: f32, from: f64, to: f64) -> f64 { from + partial.to_f64() * (to - from) }
+
+fn wide(v: minecraft.matrix.Vector) -> minecraft.phys.Vec3 { minecraft.phys.Vec3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+fn Camera.surrounded<L: minecraft.collision.Level>(c: Camera, level: L, rules: minecraft.movement.Rules, fov: i32, aspect: f64) -> Medium {
+    let block = c.at.block()
+    let fluid = rules.states.fluid(level.block(block))
+    if minecraft.movement.is_water(fluid) && c.at.y < (block.y.to_f32() + minecraft.movement.eye_height(level, rules, block, fluid)).to_f64() { return .Water }
+    let height = ((fov.to_f32() * RADIAN).to_f64() / 2.0).tan() * NEAR.to_f64()
+    let forward = wide(c.forward).scale(NEAR.to_f64())
+    let left = wide(c.left).scale(height * aspect)
+    let up = wide(c.up).scale(height)
+    let above = forward.add(up)
+    let below = forward.minus(up)
+    for point in [forward, above.add(left), above.minus(left), below.add(left), below.minus(left)] {
+        let at = c.at.add(point)
+        let pos = at.block()
+        let state = level.block(pos)
+        let inside = rules.states.fluid(state)
+        if minecraft.movement.is_lava(inside) {
+            if at.y <= (minecraft.movement.eye_height(level, rules, pos, inside) + pos.y.to_f32()).to_f64() { return .Lava }
+        } else if rules.states.same_block(state, c.snow) { return .PowderSnow }
+    }
+    .Air
+}
+
+pub fn Camera.update<L: minecraft.collision.Level>(
+    mut c: Camera, level: L, rules: minecraft.movement.Rules, p: minecraft.player.Player, s: Settings, partial: f32, width: u32, height: u32,
+) {
+    c.far = minecraft.mth.max((s.chunks * 16).to_f32() * 4.0, (s.clouds * 16).to_f32())
+    c.yaw = p.yaw
+    c.pitch = p.pitch
+    c.rotation = minecraft.matrix4.turn(PI - c.yaw * RADIAN, -c.pitch * RADIAN)
+    c.forward = c.rotation.transform(minecraft.matrix.vector(0.0, 0.0, -1.0))
+    c.up = c.rotation.transform(minecraft.matrix.vector(0.0, 1.0, 0.0))
+    c.left = c.rotation.transform(minecraft.matrix.vector(-1.0, 0.0, 0.0))
+    c.at = minecraft.phys.Vec3 {
+        x: between(partial, p.before.x, p.at.x)
+        y: between(partial, p.before.y, p.at.y) + minecraft.mth.lerp(partial, c.old_eyes, c.eyes).to_f64()
+        z: between(partial, p.before.z, p.at.z)
+    }
+    let aspect = width.to_f64() / height.to_f64()
+    let ratio = width.to_f32() / height.to_f32()
+    c.medium = c.surrounded(level, rules, s.fov, aspect)
+    c.fov = s.fov.to_f32() * minecraft.mth.lerp(partial, c.old_zoom, c.zoom)
+    if c.ready && c.medium is .Water | .Lava { c.fov = c.fov * minecraft.mth.lerp(1.0, 1.0, 0.85714287) }
+    c.view = c.rotation.conjugate().matrix()
+    c.culling = minecraft.matrix4.perspective(minecraft.mth.max(c.fov, s.fov.to_f32()) * RADIAN, ratio, NEAR, c.far)
+    c.projection = minecraft.matrix4.perspective(c.fov * RADIAN, ratio, c.far, NEAR)
+    c.ready = true
+}
+
+pub fn Camera.swaying(c: Camera, p: minecraft.player.Player, partial: f32) -> minecraft.matrix4.Matrix4 {
+    let walked = -(p.walked + (p.walked - p.old_walked) * partial)
+    let bob = minecraft.mth.lerp(partial, p.old_bob, p.bob)
+    let sin = minecraft.mth.sin((walked * PI).to_f64())
+    let cos = minecraft.mth.cos((walked * PI).to_f64())
+    let roll = minecraft.matrix4.around(2, sin * bob * 3.0 * RADIAN)
+    let nod = minecraft.matrix4.around(0, (minecraft.mth.cos((walked * PI - 0.2).to_f64()) * bob).abs() * 5.0 * RADIAN)
+    let sway = minecraft.matrix4.IDENTITY.moved(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
+    c.projection.times(sway.times(roll).times(nod))
+}
+
+pub fn look(mut p: minecraft.player.Player, sensitivity: f64, dx: f64, dy: f64) {
+    let scale = sensitivity * 0.6f32.to_f64() + 0.2f32.to_f64()
+    let turn = scale * scale * scale * 8.0
+    p.pitch = minecraft.mth.clamp((p.pitch + (dy * turn).to_f32() * 0.15) % 360.0, -90.0, 90.0)
+    p.yaw = p.yaw + (dx * turn).to_f32() * 0.15
+}
+
+pub struct Timer { last: i64, partial: f32, passed: f32 }
+
+pub fn Timer.new(now: i64) -> Timer { Timer { last: now, partial: 0.0, passed: 0.0 } }
+
+pub fn Timer.advance(mut t: Timer, now: i64) -> i32 {
+    t.passed = (now - t.last).to_f32() / 50.0
+    t.last = now
+    t.partial = t.partial + t.passed
+    let ticks = t.partial.to_i32()
+    t.partial = t.partial - ticks.to_f32()
+    ticks
+}
