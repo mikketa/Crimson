@@ -399,8 +399,8 @@ fn Sprite.still(name: str, move image: minecraft.png.Image) -> Sprite {
     }
 }
 
-fn load(assets: str, name: str) -> Option<Sprite> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let path = "$assets/minecraft/textures/$name.png"
+fn load(assets: str, name: str, file: str) -> Option<Sprite> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = "$assets/minecraft/textures/$file.png"
     if !std.sys.Fs.exists(path)? { return .None }
     let s = Sprite.still(name, minecraft.png.read(path)?)
     if std.sys.Fs.exists("$path.mcmeta")? {
@@ -478,8 +478,12 @@ pub fn Atlas.new(assets: str, max_level: u64, list: str = "blocks") -> Atlas
     while sources.next_elem()? is .Some(source) {
         let kind = plain(source.field("type")?.as_str()?)
         let names: Vec<str> = []
+        let folder = ""
+        let prefix = ""
         if kind == "directory" {
-            collect("$assets/minecraft/textures/${source.field("source")?.as_str()?}", source.field("prefix")?.as_str()?, mut names)?
+            folder = "${source.field("source")?.as_str()?}/"
+            prefix = source.field("prefix")?.as_str()?
+            collect("$assets/minecraft/textures/$folder", "", mut names)?
         } else if kind == "single" {
             names.push(plain(source.field("resource")?.as_str()?))
         } else if kind == "paletted_permutations" {
@@ -488,7 +492,7 @@ pub fn Atlas.new(assets: str, max_level: u64, list: str = "blocks") -> Atlas
             fail std.Malformed { at: 0 }
         }
         for name in names {
-            if load(assets, name)? is .Some(s) { a.add(move s) }
+            if load(assets, "$prefix$name", "$folder$name")? is .Some(s) { a.add(move s) }
         }
     }
     for s in a.sprites {

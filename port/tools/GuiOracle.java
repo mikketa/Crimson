@@ -60,6 +60,7 @@ public class GuiOracle {
 
         @Override public void register(Identifier id, AbstractTexture texture) {}
         @Override public void release(Identifier id) {}
+        @Override public AbstractTexture getTexture(Identifier id) { return ScreensOracle.texture(id); }
     }
 
     static <T> T stub(Class<T> type, Map<String, Answer> answers) {
@@ -340,6 +341,7 @@ public class GuiOracle {
             }
             options(false, false);
             fonts.updateOptions(client.options);
+            if (seed == 0) ScreensOracle.dump(words);
             seed++;
         }
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[2])))) { out.print(Oracle.OUT); }

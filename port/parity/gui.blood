@@ -175,19 +175,22 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let fonts = minecraft.font.Fonts.load(files)?
     dump_glyphs(mut b, fonts)
     let seed: i64 = 0
+    let art = minecraft.canvas.Art.load(args[0])?
+    let look = minecraft.canvas.Look { art: move art, fonts: move fonts, words: minecraft.language.Language.load(files, "en_us")? }
     for code in LANGUAGES {
-        let language = minecraft.language.Language.load(files, code)?
-        dump_language(mut b, language)
+        look.words = minecraft.language.Language.load(files, code)?
+        dump_language(mut b, look.words)
         let words: Vec<str> = []
-        let keys = language.words.keys()
+        let keys = look.words.words.keys()
         keys.sort()
-        for k in keys { words.push(language.word(k)) }
+        for k in keys { words.push(look.words.word(k)) }
         for mode in 0..4u64 {
             if mode > 0 && seed % 3 == 0 { continue }
-            fonts.choose(mode == 1, mode == 2)
-            dump_text(mut b, fonts, words, seed * 10 + mode.to_i64())
+            look.fonts.choose(mode == 1, mode == 2)
+            dump_text(mut b, look.fonts, words, seed * 10 + mode.to_i64())
         }
-        fonts.choose(false, false)
+        look.fonts.choose(false, false)
+        if code == "en_us" { minecraft.screens_parity.dump(mut b, look, words) }
         seed += 1
     }
     std.sys.Stdio.write_out(b)?

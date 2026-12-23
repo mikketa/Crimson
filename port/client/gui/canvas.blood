@@ -1,0 +1,411 @@
+// What a frame of the interface draws, as a list that knows neither the window nor the GPU: GuiGraphicsExtractor and the order of GuiRenderState.
+// Pieces are in the order they are asked for: a later one covers an earlier one. Coordinates are in pixels of the interface, and `pose` still has to be applied.
+// `texture` is empty for a plain colour, `gui` for the atlas of sprites, or a path under `textures`. Textures repeat outside of 0 to 1.
+// After 11 hours, the angle that scrolls a long text is brought back into the range of our cosine, so its last bits may differ from Java.
+// A `Stratum` starts a new layer over everything before it, and `Blur` asks to blur what lies under the current layer.
+namespace minecraft.canvas
+
+pub const ATLAS: str = "gui"
+pub const IDENTITY: Pose = Pose {}
+
+@derive(Copy)
+pub enum Scaling {
+    Stretch
+    Tile { w: i32, h: i32 }
+    Nine { w: i32, h: i32, left: i32, top: i32, right: i32, bottom: i32, stretched: bool }
+}
+
+pub struct Art { atlas: minecraft.atlas.Atlas, scalings: Vec<Scaling> }
+
+pub struct Look { art: Art, fonts: minecraft.font.Fonts, words: minecraft.language.Language }
+
+@derive(Copy, Eq)
+pub enum Kind { Fill, Blit, Tiled, Text, Item, Stratum, Blur, Panorama }
+
+@derive(Copy, Eq)
+pub enum Paint { Plain, Textured, Invert, Highlight, Crosshair, Overlay }
+
+@derive(Copy, Eq)
+pub enum Cursor { Arrow, Beam, Hand, Refused, Vertical, Horizontal }
+
+@derive(Copy)
+pub struct Pose { xx: f32 = 1.0, xy: f32 = 0.0, yx: f32 = 0.0, yy: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0 }
+
+pub struct Piece {
+    kind: Kind
+    paint: Paint = .Plain
+    texture: str = ""
+    pose: Pose = IDENTITY
+    x0: i32 = 0
+    y0: i32 = 0
+    x1: i32 = 0
+    y1: i32 = 0
+    u0: f32 = 0.0
+    u1: f32 = 0.0
+    v0: f32 = 0.0
+    v1: f32 = 0.0
+    color: u32 = 0
+    color2: u32 = 0
+    tile_w: i32 = 0
+    tile_h: i32 = 0
+    shadowed: bool = false
+    clip: Option<minecraft.font.Rect> = .None
+    letters: Vec<minecraft.text.Letter> = []
+}
+
+@derive(Copy)
+pub enum Place { Beside, Menu { r: minecraft.font.Rect }, Widget { r: minecraft.font.Rect } }
+
+pub struct Tip { lines: Vec<Vec<minecraft.text.Letter>>, x: i32, y: i32, place: Place, gap: bool, style: str }
+
+pub struct Canvas {
+    width: i32
+    height: i32
+    mouse_x: i32
+    mouse_y: i32
+    pieces: Vec<Piece> = []
+    clips: Vec<minecraft.font.Rect> = []
+    pose: Pose = IDENTITY
+    poses: Vec<Pose> = []
+    cursor: Cursor = .Arrow
+    tip: Option<Tip> = .None
+}
+
+pub fn gui_scale(width: i32, height: i32, wanted: i32, uniform: bool) -> i32 {
+    let scale: i32 = 1
+    while scale != wanted && scale < width && scale < height && width / (scale + 1) >= 320 && height / (scale + 1) >= 240 { scale += 1 }
+    if uniform && scale % 2 != 0 { scale + 1 } else { scale }
+}
+
+pub fn scaled_size(pixels: i32, scale: i32) -> i32 { (pixels.to_f64() / scale.to_f64()).ceil().to_i32() }
+
+fn scaling_of(assets: str, name: str) -> Scaling needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let path = "$assets/minecraft/textures/gui/sprites/$name.png.mcmeta"
+    if !std.sys.Fs.exists(path)? { return .Stretch }
+    let bytes = std.sys.Fs.read(path)?
+    let .Some(gui) = std.json.Cursor.new(bytes).get_field("gui")? else { return .Stretch }
+    let .Some(s) = gui.get_field("scaling")? else { return .Stretch }
+    let kind = s.str_or("type", "stretch")?
+    if kind == "stretch" { return .Stretch }
+    let w = s.field("width")?.as_i64()?.to_i32()
+    let h = s.field("height")?.as_i64()?.to_i32()
+    if kind == "tile" { return .Tile { w: w, h: h } }
+    let border = s.field("border")?
+    let sides: [i32; 4] = [0; 4]
+    if border.kind()? == std.json.Kind.Object {
+        let names = ["left", "top", "right", "bottom"]
+        for i in 0..4u64 { sides[i] = border.field(names[i])?.as_i64()?.to_i32() }
+    } else {
+        sides = [border.as_i64()?.to_i32(); 4]
+    }
+    .Nine { w: w, h: h, left: sides[0], top: sides[1], right: sides[2], bottom: sides[3], stretched: s.bool_or("stretch_inner", false)? }
+}
+
+pub fn Art.load(assets: str) -> Art needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad } {
+    let a = Art { atlas: minecraft.atlas.Atlas.new(assets, 0, "gui")?, scalings: [] }
+    for s in a.atlas.sprites { a.scalings.push(scaling_of(assets, s.name)?) }
+    a
+}
+
+pub fn Rect.right(r: minecraft.font.Rect) -> i32 { r.x + r.w }
+
+pub fn Rect.bottom(r: minecraft.font.Rect) -> i32 { r.y + r.h }
+
+pub fn holds(r: minecraft.font.Rect, x: i32, y: i32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+pub fn overlap(a: minecraft.font.Rect, b: minecraft.font.Rect) -> minecraft.font.Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.x + a.w, b.x + b.w) - x
+    let h = std.num.min(a.y + a.h, b.y + b.h) - y
+    if w > 0 && h > 0 { minecraft.font.Rect { x: x, y: y, w: w, h: h } } else { minecraft.font.Rect { x: 0, y: 0, w: 0, h: 0 } }
+}
+
+pub fn Pose.moved(p: Pose, x: f32, y: f32) -> Pose { Pose { x: p.xx * x + p.yx * y + p.x, y: p.xy * x + p.yy * y + p.y, ..p } }
+
+pub fn Pose.scaled(p: Pose, x: f32, y: f32) -> Pose { Pose { xx: p.xx * x, xy: p.xy * x, yx: p.yx * y, yy: p.yy * y, ..p } }
+
+pub fn Pose.turned(p: Pose, angle: f32) -> Pose {
+    let s = minecraft.libm.sin(angle.to_f64()).to_f32()
+    let c = minecraft.libm.cos(angle.to_f64()).to_f32()
+    Pose { xx: p.xx * c + p.yx * s, xy: p.xy * c + p.yy * s, yx: p.yx * c - p.xx * s, yy: p.yy * c - p.xy * s, ..p }
+}
+
+pub fn Pose.apply(p: Pose, x: f32, y: f32) -> (f32, f32) { (p.xx * x + p.yx * y + p.x, p.xy * x + p.yy * y + p.y) }
+
+pub fn white(alpha: f32) -> u32 { minecraft.font.with_alpha(alpha, 0xFFFFFF) }
+
+pub fn Canvas.new(width: i32, height: i32, mouse_x: i32, mouse_y: i32) -> Canvas { Canvas { width: width, height: height, mouse_x: mouse_x, mouse_y: mouse_y } }
+
+pub fn Canvas.push(mut c: Canvas) { c.poses.push(c.pose) }
+
+pub fn Canvas.pop(mut c: Canvas) { c.pose = c.poses.pop() ?? IDENTITY }
+
+pub fn Canvas.stratum(mut c: Canvas) { c.pieces.push(Piece { kind: .Stratum }) }
+
+pub fn Canvas.blur(mut c: Canvas) { c.pieces.push(Piece { kind: .Blur }) }
+
+pub fn Canvas.panorama(mut c: Canvas) { c.pieces.push(Piece { kind: .Panorama, x1: c.width, y1: c.height }) }
+
+fn Canvas.clip(c: Canvas) -> Option<minecraft.font.Rect> { if c.clips.is_empty() { .None } else { .Some(c.clips[c.clips.len() - 1]) } }
+
+fn Canvas.placed(c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) -> minecraft.font.Rect {
+    let (left, top) = c.pose.apply(x0.to_f32(), y0.to_f32())
+    let (right, bottom) = c.pose.apply(x1.to_f32(), y1.to_f32())
+    let r = minecraft.font.Rect {
+        x: minecraft.mth.floor(left.to_f64()), y: minecraft.mth.floor(top.to_f64())
+        w: minecraft.mth.floor((right - left).to_f64()), h: minecraft.mth.floor((bottom - top).to_f64())
+    }
+    r
+}
+
+pub fn Canvas.scissor(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) {
+    let last = c.clip() ?? minecraft.font.Rect { x: 0, y: 0, w: c.width, h: c.height }
+    c.clips.push(overlap(c.placed(x0, y0, x1, y1), last))
+}
+
+pub fn Canvas.unclip(mut c: Canvas) { if !c.clips.is_empty() { c.clips.truncate(c.clips.len() - 1) } }
+
+pub fn Canvas.reaches(c: Canvas, x: i32, y: i32) -> bool { c.clips.is_empty() || holds(c.clips[0], x, y) }
+
+pub fn Canvas.fill_with(mut c: Canvas, paint: Paint, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+    c.pieces.push(Piece {
+        kind: .Fill, paint: paint, pose: c.pose, x0: std.num.max(x0, x1), x1: std.num.min(x0, x1), y0: std.num.max(y0, y1), y1: std.num.min(y0, y1)
+        color: color, color2: color, clip: c.clip()
+    })
+}
+
+pub fn Canvas.fill(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) { c.fill_with(.Plain, x0, y0, x1, y1, color) }
+
+pub fn Canvas.gradient(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32, top: u32, bottom: u32) {
+    c.pieces.push(Piece { kind: .Fill, pose: c.pose, x0: x0, y0: y0, x1: x1, y1: y1, color: top, color2: bottom, clip: c.clip() })
+}
+
+pub fn Canvas.outline(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, color: u32) {
+    c.fill(x, y, x + w, y + 1, color)
+    c.fill(x, y + h - 1, x + w, y + h, color)
+    c.fill(x, y + 1, x + 1, y + h - 1, color)
+    c.fill(x + w - 1, y + 1, x + w, y + h - 1, color)
+}
+
+pub fn Canvas.highlight(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) {
+    c.fill_with(.Invert, x0, y0, x1, y1, 0xFFFF_FFFF)
+    c.fill_with(.Highlight, x0, y0, x1, y1, 0xFF00_00FF)
+}
+
+pub fn Canvas.letters(mut c: Canvas, letters: [minecraft.text.Letter], x: i32, y: i32, color: u32, shadowed: bool = true) {
+    if color >> 24 == 0 { return }
+    c.pieces.push(Piece { kind: .Text, pose: c.pose, x0: x, y0: y, color: color, shadowed: shadowed, letters: letters.to_vec(), clip: c.clip() })
+}
+
+pub fn Canvas.text(mut c: Canvas, t: minecraft.text.Text, x: i32, y: i32, color: u32, shadowed: bool = true) { c.letters(t.visual(), x, y, color, shadowed) }
+
+pub fn Canvas.centered(mut c: Canvas, look: Look, t: minecraft.text.Text, x: i32, y: i32, color: u32) {
+    let letters = t.visual()
+    c.letters(letters, x - look.fonts.width(letters) / 2, y, color)
+}
+
+pub fn Canvas.paragraph(mut c: Canvas, look: Look, t: minecraft.text.Text, x: i32, y: i32, width: i32, color: u32, shadowed: bool = true) -> i32 {
+    let at = y
+    for line in look.fonts.split(t, width) {
+        c.text(line, x, at, color, shadowed)
+        at += minecraft.font.LINE_HEIGHT
+    }
+    at
+}
+
+pub fn Canvas.scrolling(mut c: Canvas, look: Look, t: minecraft.text.Text, center: i32, left: i32, right: i32, top: i32, bottom: i32, alpha: f32, now: i64) {
+    let letters = t.visual()
+    let width = look.fonts.width(letters)
+    let y = (top + bottom - minecraft.font.LINE_HEIGHT) / 2 + 1
+    let room = right - left
+    if width > room {
+        let over = (width - room).to_f64()
+        let period = std.num.max(over * 0.5, 3.0)
+        let time = now.to_f64() / 1000.0
+        if time > 40000.0 { time -= (time / period).floor() * period }
+        let phase = minecraft.libm.sin(1.5707963267948966 * minecraft.libm.cos(6.283185307179586 * time / period)) / 2.0 + 0.5
+        let at = left - (0.0 + phase * over).to_i32()
+        let clip = c.placed(left, top, right, bottom)
+        if c.clip() is .Some(last) { clip = overlap(last, clip) }
+        c.clips.push(clip)
+        c.letters(letters, at, y, white(alpha))
+        c.unclip()
+    } else {
+        let low = left + width / 2
+        let high = right - width / 2
+        let x = if center < low { low } else { std.num.min(center, high) }
+        c.letters(letters, x - width / 2, y, white(alpha))
+    }
+}
+
+fn Canvas.quad(mut c: Canvas, paint: Paint, texture: str, x0: i32, y0: i32, x1: i32, y1: i32, uv: [f32; 4], color: u32) {
+    c.pieces.push(Piece {
+        kind: .Blit, paint: paint, texture: texture.clone(), pose: c.pose, x0: x0, y0: y0, x1: x1, y1: y1, u0: uv[0], u1: uv[1], v0: uv[2], v1: uv[3]
+        color: color, clip: c.clip()
+    })
+}
+
+@derive(Copy)
+pub struct Cutout { u: f32 = 0.0, v: f32 = 0.0, w: i32, h: i32, whole_w: i32, whole_h: i32 }
+
+pub fn Canvas.blit(mut c: Canvas, texture: str, x: i32, y: i32, w: i32, h: i32, part: Cutout, color: u32 = 0xFFFF_FFFF, paint: Paint = .Textured) {
+    let tw = part.whole_w.to_f32()
+    let th = part.whole_h.to_f32()
+    let uv: [f32; 4] = [(part.u + 0.0) / tw, (part.u + part.w.to_f32()) / tw, (part.v + 0.0) / th, (part.v + part.h.to_f32()) / th]
+    c.quad(paint, texture, x, y, x + w, y + h, uv, color)
+}
+
+@derive(Copy)
+struct Stamp { paint: Paint, color: u32, w: i32, h: i32 }
+
+fn corners(s: minecraft.atlas.Sprite, tx: i32, ty: i32, tw: i32, th: i32, w: i32, h: i32) -> [f32; 4] {
+    [
+        s.u(tx.to_f32() / w.to_f32()), s.u((tx + tw).to_f32() / w.to_f32())
+        s.v(ty.to_f32() / h.to_f32()), s.v((ty + th).to_f32() / h.to_f32())
+    ]
+}
+
+fn Canvas.part(mut c: Canvas, s: minecraft.atlas.Sprite, k: Stamp, tx: i32, ty: i32, x: i32, y: i32, w: i32, h: i32) {
+    if w != 0 && h != 0 { c.quad(k.paint, ATLAS, x, y, x + w, y + h, corners(s, tx, ty, w, h, k.w, k.h), k.color) }
+}
+
+fn Canvas.tiled(mut c: Canvas, s: minecraft.atlas.Sprite, k: Stamp, x: i32, y: i32, w: i32, h: i32, tx: i32, ty: i32, tw: i32, th: i32) {
+    if w <= 0 || h <= 0 || tw <= 0 || th <= 0 { return }
+    let uv = corners(s, tx, ty, tw, th, k.w, k.h)
+    c.pieces.push(Piece {
+        kind: .Tiled, paint: k.paint, texture: ATLAS.clone(), pose: c.pose, x0: x, y0: y, x1: x + w, y1: y + h, u0: uv[0], u1: uv[1], v0: uv[2], v1: uv[3]
+        color: k.color, tile_w: tw, tile_h: th, clip: c.clip()
+    })
+}
+
+fn Canvas.inner(mut c: Canvas, s: minecraft.atlas.Sprite, k: Stamp, stretched: bool, x: i32, y: i32, w: i32, h: i32, tx: i32, ty: i32, tw: i32, th: i32) {
+    if w <= 0 || h <= 0 { return }
+    if stretched { c.quad(k.paint, ATLAS, x, y, x + w, y + h, corners(s, tx, ty, tw, th, k.w, k.h), k.color) } else { c.tiled(s, k, x, y, w, h, tx, ty, tw, th) }
+}
+
+pub fn Canvas.sprite(mut c: Canvas, look: Look, name: str, x: i32, y: i32, w: i32, h: i32, color: u32 = 0xFFFF_FFFF, paint: Paint = .Textured) {
+    let found = look.art.atlas.find(name)
+    let index: u64 = found ?? 0
+    let s: view minecraft.atlas.Sprite = look.art.atlas.sprites[index]
+    match look.art.scalings[index] {
+        .Stretch => { if w != 0 && h != 0 { c.quad(paint, ATLAS, x, y, x + w, y + h, [s.u0, s.u1, s.v0, s.v1], color) } },
+        .Tile { w: tw, h: th } => c.tiled(s, Stamp { paint: paint, color: color, w: tw, h: th }, x, y, w, h, 0, 0, tw, th),
+        .Nine { w: sw, h: sh, left: l, top: t, right: r, bottom: b, stretched } => {
+            let k = Stamp { paint: paint, color: color, w: sw, h: sh }
+            let left = std.num.min(l, w / 2)
+            let right = std.num.min(r, w / 2)
+            let top = std.num.min(t, h / 2)
+            let bottom = std.num.min(b, h / 2)
+            let wide = w - right - left
+            let high = h - bottom - top
+            let inner_w = sw - right - left
+            let inner_h = sh - bottom - top
+            if w == sw && h == sh {
+                c.part(s, k, 0, 0, x, y, w, h)
+            } else if h == sh {
+                c.part(s, k, 0, 0, x, y, left, h)
+                c.inner(s, k, stretched, x + left, y, wide, h, left, 0, inner_w, sh)
+                c.part(s, k, sw - right, 0, x + w - right, y, right, h)
+            } else if w == sw {
+                c.part(s, k, 0, 0, x, y, w, top)
+                c.inner(s, k, stretched, x, y + top, w, high, 0, top, sw, inner_h)
+                c.part(s, k, 0, sh - bottom, x, y + h - bottom, w, bottom)
+            } else {
+                c.part(s, k, 0, 0, x, y, left, top)
+                c.inner(s, k, stretched, x + left, y, wide, top, left, 0, inner_w, top)
+                c.part(s, k, sw - right, 0, x + w - right, y, right, top)
+                c.part(s, k, 0, sh - bottom, x, y + h - bottom, left, bottom)
+                c.inner(s, k, stretched, x + left, y + h - bottom, wide, bottom, left, sh - bottom, inner_w, bottom)
+                c.part(s, k, sw - right, sh - bottom, x + w - right, y + h - bottom, right, bottom)
+                c.inner(s, k, stretched, x, y + top, left, high, 0, top, left, inner_h)
+                c.inner(s, k, stretched, x + left, y + top, wide, high, left, top, inner_w, inner_h)
+                c.inner(s, k, stretched, x + w - right, y + top, right, high, sw - right, top, right, inner_h)
+            }
+        },
+    }
+}
+
+pub fn Canvas.sprite_part(mut c: Canvas, look: Look, name: str, whole_w: i32, whole_h: i32, tx: i32, ty: i32, x: i32, y: i32, w: i32, h: i32) {
+    let found = look.art.atlas.find(name)
+    let index: u64 = found ?? 0
+    if look.art.scalings[index] is .Stretch {
+        c.part(look.art.atlas.sprites[index], Stamp { paint: .Textured, color: 0xFFFF_FFFF, w: whole_w, h: whole_h }, tx, ty, x, y, w, h)
+    } else {
+        c.scissor(x, y, x + w, y + h)
+        c.sprite(look, name, x - tx, y - ty, whole_w, whole_h)
+        c.unclip()
+    }
+}
+
+pub fn Canvas.tooltip(mut c: Canvas, move lines: Vec<Vec<minecraft.text.Letter>>, x: i32, y: i32, place: Place = .Beside, gap: bool = false, replace: bool = false) {
+    if lines.is_empty() || c.tip is .Some(_) && !replace { return }
+    c.tip = .Some(Tip { lines: move lines, x: x, y: y, place: place, gap: gap, style: "" })
+}
+
+fn slide(mouse: i32, widget: i32, height: i32) -> i32 {
+    let distance = std.num.min((mouse - widget).abs(), height)
+    minecraft.mth.round(minecraft.mth.lerp(distance.to_f32() / height.to_f32(), (height - 3).to_f32(), 5.0))
+}
+
+fn Place.find(p: Place, width: i32, height: i32, mx: i32, my: i32, w: i32, h: i32) -> (i32, i32) {
+    match p {
+        .Beside => {
+            let x = mx + 12
+            let y = my - 12
+            if x + w > width { x = std.num.max(x - 24 - w, 4) }
+            if y + h + 3 > height { y = height - (h + 3) }
+            (x, y)
+        },
+        .Menu { r } => {
+            let x = mx + 12
+            if x + w > width - 5 { x = std.num.max(mx - 12 - w, 9) }
+            let y = my + 3
+            let full = h + 6
+            if r.y + r.h + 3 + slide(0, 0, r.h) + full <= height - 5 { y += slide(y, r.y, r.h) } else { y -= full + slide(y, r.y + r.h, r.h) }
+            (x, y)
+        },
+        .Widget { r } => {
+            let x = r.x + 3
+            let y = r.y + r.h + 4
+            if y + h + 3 > height { y = r.y - h - 4 }
+            if x + w > width { x = std.num.max(r.x + r.w - w - 3, 4) }
+            (x, y)
+        },
+    }
+}
+
+fn Canvas.draw_tip(mut c: Canvas, look: Look, t: Tip) {
+    let w: i32 = 0
+    let gap = t.gap && t.lines.len() != 1
+    let h: i32 = if gap { 0 } else { -2 }
+    for line in t.lines {
+        w = std.num.max(w, look.fonts.width(line))
+        h += 10
+    }
+    let (x, y) = t.place.find(c.width, c.height, t.x, t.y, w, h)
+    let kind = if t.style.is_empty() { "" } else { "${t.style}_" }
+    c.sprite(look, "tooltip/${kind}background", x - 12, y - 12, w + 24, h + 24)
+    c.sprite(look, "tooltip/${kind}frame", x - 12, y - 12, w + 24, h + 24)
+    let at = y
+    for i in 0..t.lines.len() {
+        c.letters(t.lines[i], x, at, 0xFFFF_FFFF)
+        at += if t.gap && i == 0 { 12 } else { 10 }
+    }
+}
+
+pub fn Canvas.finish(mut c: Canvas, look: Look) {
+    let tip: Option<Tip> = .None
+    std.mem.swap(mut tip, mut c.tip)
+    if tip is .Some(t) {
+        c.stratum()
+        c.draw_tip(look, t)
+    }
+}
+
+test "the scale stops before the window holds less than 320 by 240" {
+    assert gui_scale(1920, 1080, 0, false) == 4
+    assert gui_scale(1920, 1080, 2, false) == 2
+    assert gui_scale(854, 480, 0, true) == 2
+    assert scaled_size(855, 2) == 428
+}

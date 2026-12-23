@@ -1,0 +1,146 @@
+// Drawing calls, widgets and screens, in the same order as tools/ScreensOracle.java.
+namespace minecraft.screens_parity
+
+fn mix(h: u64, v: i32) -> u64 { minecraft.gui_parity.mix(h, v) }
+
+fn mix_f(h: u64, v: f32) -> u64 { minecraft.gui_parity.mix_f(h, v) }
+
+fn mix_rect(h: u64, r: minecraft.font.Rect) -> u64 { mix(mix(mix(mix(h, r.x), r.y), r.w), r.h) }
+
+fn mix_letters(h: u64, letters: [minecraft.text.Letter]) -> u64 {
+    let out = h
+    for l in letters {
+        out = mix(mix(mix(out, l.at), l.code.to_i32()), l.style.color)
+        let flags: i32 = 0
+        for f in [l.style.bold, l.style.italic, l.style.underlined, l.style.struck] { flags = flags * 2 + (if f == .On { 1 } else { 0 }) }
+        out = mix(out, flags)
+    }
+    out
+}
+
+fn mix_piece(h: u64, p: minecraft.canvas.Piece) -> u64 {
+    let out = mix(h, match p.kind {
+        .Fill => 1,
+        .Blit => 2,
+        .Tiled => 3,
+        .Text => 4,
+        .Item => 5,
+        .Stratum => 6,
+        .Blur => 7,
+        .Panorama => 8,
+    })
+    if p.kind == .Stratum || p.kind == .Blur || p.kind == .Panorama { return out }
+    for v in [p.pose.xx, p.pose.xy, p.pose.yx, p.pose.yy, p.pose.x, p.pose.y] { out = mix_f(out, v) }
+    out = mix(mix(out, p.x0), p.y0)
+    if p.clip is .Some(r) { out = mix_rect(out, r) }
+    if p.kind == .Text { return mix_letters(mix(minecraft.parity.mix(out, p.color.to_u64()), if p.shadowed { 1 } else { 0 }), p.letters) }
+    out = mix(mix(out, p.x1), p.y1)
+    out = mix(out, match p.paint {
+        .Plain => 0,
+        .Textured => 1,
+        .Invert => 2,
+        .Highlight => 3,
+        .Crosshair => 4,
+        .Overlay => 5,
+    })
+    out = minecraft.parity.mix(out, p.color.to_u64())
+    if p.kind == .Fill { return minecraft.parity.mix(out, p.color2.to_u64()) }
+    out = minecraft.gui_parity.mix_str(out, p.texture)
+    for v in [p.u0, p.u1, p.v0, p.v1] { out = mix_f(out, v) }
+    mix(mix(out, p.tile_w), p.tile_h)
+}
+
+pub fn mix_canvas(h: u64, c: minecraft.canvas.Canvas) -> u64 {
+    let out = h
+    for p in c.pieces { out = mix_piece(out, p) }
+    out
+}
+
+fn some_draw(mut c: minecraft.canvas.Canvas, mut r: minecraft.random.RandomSource, look: minecraft.canvas.Look, names: [str], words: [str]) {
+    let kind = r.next_int_bounded(16)
+    let x = r.next_int_bounded(500) - 50
+    let y = r.next_int_bounded(400) - 50
+    let w = r.next_int_bounded(260)
+    let h = r.next_int_bounded(if kind % 2 == 0 { 40 } else { 300 })
+    let color = r.next_int().to_u32()
+    let name: view str = names[r.next_int_bounded(names.len().to_i32()).to_u64()]
+    let t = minecraft.gui_parity.some_text(mut r, words)
+    let more = r.next_int_bounded(60) - 20
+    match kind {
+        0 | 1 | 2 | 3 => c.sprite(look, name, x, y, w, h, color),
+        4 => c.sprite_part(look, name, w + 1, h + 1, more, y / 8, x, y, w / 2, h / 2),
+        5 => c.blit("gui/footer_separator", x, y, w, h, minecraft.canvas.Cutout { u: r.next_float() * 50.0, v: more.to_f32(), w: w / 2, h: h, whole_w: 32, whole_h: 2 }, color),
+        6 => {
+            c.fill(x, y, x + more, y + h, color)
+            c.gradient(x, y, x + w, y + more, color, color / 2)
+            c.outline(x, y, w, h, color)
+            c.highlight(x, y, x + more, y + h)
+        },
+        7 => c.scrolling(look, t, x + w / 2 + more, x, x + w, y, y + h, 1.0, (color % 40000000).to_i64()),
+        8 => {
+            c.text(t, x, y, color, more % 2 == 0)
+            c.centered(look, t, x, y, color)
+        },
+        9 => mix_nothing(c.paragraph(look, t, x, y, w, color, more % 2 == 0)),
+        10 | 11 => c.scissor(x, y, x + w, y + h),
+        12 => { if !c.clips.is_empty() { c.unclip() } },
+        13 => {
+            c.push()
+            c.pose = c.pose.moved(x.to_f32() / 7.0, y.to_f32())
+            c.pose = if more % 2 == 0 { c.pose.scaled(w.to_f32() / 100.0, 1.5) } else { c.pose.turned(more.to_f32() / 9.0) }
+        },
+        14 => { if !c.poses.is_empty() { c.pop() } },
+        _ => {
+            let lines: Vec<Vec<minecraft.text.Letter>> = []
+            for line in look.fonts.split(t, w + 20) { lines.push(line.visual()) }
+            let widget = minecraft.font.Rect { x: x, y: y, w: w + 1, h: h / 8 + 1 }
+            let place: minecraft.canvas.Place = match more.abs() % 3 {
+                0 => .Beside,
+                1 => .Menu { r: widget },
+                _ => .Widget { r: widget },
+            }
+            let gap = more.abs() % 3 == 0 && more % 2 == 0
+            c.tooltip(move lines, x + more, y + more, place, gap, !gap && color % 2 == 0)
+        },
+    }
+}
+
+fn mix_nothing(_: i32) {}
+
+fn dump_drawing(mut b: std.bytes.Bytes, look: minecraft.canvas.Look, words: [str]) {
+    let names = look.art.atlas.names.keys()
+    names.sort()
+    dump_sprites(mut b, look, names)
+    let r = minecraft.parity.source(false, 77)
+    for _ in 0..4000u64 {
+        let c = minecraft.canvas.Canvas.new(320 + r.next_int_bounded(400), 240 + r.next_int_bounded(300), 0, 0)
+        for _ in 0..8u64 { some_draw(mut c, mut r, look, names, words) }
+        c.finish(look)
+        minecraft.parity.line(mut b, "drawn", mix(mix_canvas(0, c), if c.reaches(100, 100) { 1 } else { 0 }))
+    }
+}
+
+fn dump_sprites(mut b: std.bytes.Bytes, look: minecraft.canvas.Look, names: [str]) {
+    for name in names {
+        let h = minecraft.gui_parity.mix_str(0, name)
+        let index = look.art.atlas.find(name) ?? 0
+        let s: view minecraft.atlas.Sprite = look.art.atlas.sprites[index]
+        for v in [s.u0, s.u1, s.v0, s.v1] { h = mix_f(h, v) }
+        minecraft.parity.line(mut b, "gui_sprite", h)
+    }
+}
+
+fn dump_scales(mut b: std.bytes.Bytes) {
+    let r = minecraft.parity.source(false, 78)
+    for _ in 0..2000u64 {
+        let w = 1 + r.next_int_bounded(5000)
+        let h = 1 + r.next_int_bounded(3000)
+        let scale = minecraft.canvas.gui_scale(w, h, r.next_int_bounded(9), minecraft.gui_parity.chance(mut r, 30))
+        minecraft.parity.line(mut b, "scale", mix(mix(mix(0, scale), minecraft.canvas.scaled_size(w, scale)), minecraft.canvas.scaled_size(h, scale)))
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, look: minecraft.canvas.Look, words: [str]) {
+    dump_scales(mut b)
+    dump_drawing(mut b, look, words)
+}
