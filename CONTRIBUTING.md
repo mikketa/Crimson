@@ -18,6 +18,12 @@ blood build minecraft.main -o crimson
 ./crimson slice path/to/data 42 nether.bmp --dimension nether
 ```
 
+To see the terrain from inside, extract `assets/minecraft` from the same jar too. A small software renderer draws it, without the game's shaders:
+
+```sh
+./crimson render path/to/assets path/to/data 42 view.bmp
+```
+
 To save a world that the game can open, in a new folder:
 
 ```sh

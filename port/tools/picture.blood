@@ -1,0 +1,255 @@
+// Draws generated terrain seen by a camera as a BMP picture, with a small software renderer: a way to look at what render/ builds.
+// It does not replace the game's shaders, which are still to be ported. Its sky, fog and light levels are only close to those of a clear noon,
+// and so are the choice of a mipmap level and the smoothing of edges. Block entities, clouds and plants are missing.
+// Arguments: the assets folder, the data folder, the seed, the output file, then optionally x, z, y (0 for just above the ground),
+// yaw, pitch, the distance in chunks, the width and the height. --dimension and --preset choose the terrain, as in minecraft.options.
+namespace minecraft.picture
+
+const NEAR: f32 = 0.05
+const SAMPLES: u64 = 2
+const EYES: i32 = 6
+
+struct Canvas { width: u64, height: u64, colors: Vec<[f32; 3]>, depths: Vec<f32>, sky: [f32; 3], fog: f32 }
+
+@derive(Copy)
+struct Eye { at: [f64; 3], right: minecraft.matrix.Vector, up: minecraft.matrix.Vector, forward: minecraft.matrix.Vector, scale: f32 }
+
+@derive(Copy)
+struct Point { x: f32, y: f32, z: f32, u: f32, v: f32, color: [f32; 4] }
+
+struct Built { section: minecraft.mesh.Section, offset: minecraft.matrix.Vector, distance: f32 }
+
+fn level_brightness(level: f32) -> f32 { level / (4.0 - 3.0 * level) }
+
+fn lit(light: u32, ambient: f32) -> [f32; 3] {
+    let block = level_brightness((light & 255).to_f32() / 240.0) * 1.4
+    let sky = level_brightness((light >> 16 & 255).to_f32() / 240.0)
+    let out: [f32; 3] = [0.0; 3]
+    let warm: [f32; 3] = [1.0, 0.85, 0.65]
+    for i in 0..3u64 { out[i] = minecraft.mth.min(ambient + sky + block * warm[i], 1.0) }
+    out
+}
+
+fn Eye.new(at: [f64; 3], yaw: f32, pitch: f32, height: u64) -> Eye {
+    let turn = 3.1415927f32 / 180.0
+    let (sy, cy) = (minecraft.mth.sin((yaw * turn).to_f64()), minecraft.mth.cos((yaw * turn).to_f64()))
+    let (sp, cp) = (minecraft.mth.sin((pitch * turn).to_f64()), minecraft.mth.cos((pitch * turn).to_f64()))
+    Eye {
+        at: at, right: minecraft.matrix.vector(-cy, 0.0, -sy), up: minecraft.matrix.vector(-sy * sp, cp, cy * sp)
+        forward: minecraft.matrix.vector(-sy * cp, -sp, cy * cp), scale: height.to_f32() * 0.5 / 0.7002075
+    }
+}
+
+fn Eye.sees(e: Eye, low: minecraft.matrix.Vector, width: u64, height: u64) -> bool {
+    let out: [bool; 5] = [true; 5]
+    let slope_x = width.to_f32() * 0.5 / e.scale
+    let slope_y = height.to_f32() * 0.5 / e.scale
+    for i in 0..8u64 {
+        let p = low.plus(minecraft.matrix.vector((i & 1).to_f32() * 16.0, (i >> 1 & 1).to_f32() * 16.0, (i >> 2).to_f32() * 16.0))
+        let x = p.dot(e.right)
+        let y = p.dot(e.up)
+        let z = p.dot(e.forward)
+        for (j, outside) in [(0u64, z < NEAR), (1, x > z * slope_x), (2, -x > z * slope_x), (3, y > z * slope_y), (4, -y > z * slope_y)] { out[j] = out[j] && outside }
+    }
+    !(out[0] || out[1] || out[2] || out[3] || out[4])
+}
+
+fn between(a: Point, b: Point, t: f32) -> Point {
+    let c = Point {
+        x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, u: a.u + (b.u - a.u) * t, v: a.v + (b.v - a.v) * t, color: a.color
+    }
+    for i in 0..4u64 { c.color[i] = a.color[i] + (b.color[i] - a.color[i]) * t }
+    c
+}
+
+fn clipped(corners: [Point; 4]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for i in 0..4u64 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 4]
+        if a.z >= NEAR { out.push(a) }
+        if (a.z >= NEAR) != (b.z >= NEAR) { out.push(between(a, b, (NEAR - a.z) / (b.z - a.z))) }
+    }
+    out
+}
+
+fn mip(points: Vec<Point>, texture: minecraft.png.Image, levels: u64) -> u64 {
+    let screen: f32 = 0.0
+    let texels: f32 = 0.0
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i + 1) % points.len()]
+        screen += a.x * b.y - b.x * a.y
+        texels += a.u * b.v - b.u * a.v
+    }
+    let ratio = (texels * texture.width.to_f32() * texture.height.to_f32() / screen).abs() / 2.0
+    let level: u64 = 0
+    while level < levels && ratio > 1.0 {
+        ratio = ratio * 0.25
+        level += 1
+    }
+    level
+}
+
+fn Canvas.triangle(mut c: Canvas, a: Point, b: Point, d: Point, texture: minecraft.png.Image, layer: u64) {
+    let area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x)
+    if area >= 0.0 { return }
+    let left = minecraft.mth.max(minecraft.mth.min(minecraft.mth.min(a.x, b.x), d.x), 0.0).to_u64()
+    let top = minecraft.mth.max(minecraft.mth.min(minecraft.mth.min(a.y, b.y), d.y), 0.0).to_u64()
+    let right = minecraft.mth.min(minecraft.mth.max(minecraft.mth.max(a.x, b.x), d.x) + 1.0, c.width.to_f32())
+    let bottom = minecraft.mth.min(minecraft.mth.max(minecraft.mth.max(a.y, b.y), d.y) + 1.0, c.height.to_f32())
+    if right <= 0.0 || bottom <= 0.0 { return }
+    for y in top..bottom.to_u64() {
+        for x in left..right.to_u64() {
+            let px = x.to_f32() + 0.5
+            let py = y.to_f32() + 0.5
+            let wa = ((b.x - px) * (d.y - py) - (b.y - py) * (d.x - px)) / area
+            let wb = ((d.x - px) * (a.y - py) - (d.y - py) * (a.x - px)) / area
+            let wd = 1.0 - wa - wb
+            if wa < 0.0 || wb < 0.0 || wd < 0.0 { continue }
+            let near = wa * a.z + wb * b.z + wd * d.z
+            let at = x + y * c.width
+            if near <= c.depths[at] { continue }
+            let u = (wa * a.u + wb * b.u + wd * d.u) / near
+            let v = (wa * a.v + wb * b.v + wd * d.v) / near
+            let texel = texture.at(
+                std.num.min((u * texture.width.to_f32()).to_u64(), texture.width - 1), std.num.min((v * texture.height.to_f32()).to_u64(), texture.height - 1)
+            )
+            let alpha = (texel >> 24).to_f32() / 255.0
+            if layer == 1 && alpha < 0.5 || alpha < 0.01 { continue }
+            let far = 1.0 / near / c.fog
+            let mist = minecraft.mth.clamp(far * far * far * far, 0.0, 1.0)
+            let cover = if layer == 2 { alpha } else { 1.0 }
+            for i in 0..3u64 {
+                let shine = (wa * a.color[i] + wb * b.color[i] + wd * d.color[i]) / near
+                let paint = (texel >> (16 - i.to_u32() * 8) & 255).to_f32() / 255.0 * shine
+                c.colors[at][i] = c.colors[at][i] * (1.0 - cover) + (paint * (1.0 - mist) + c.sky[i] * mist) * cover
+            }
+            if layer != 2 { c.depths[at] = near }
+        }
+    }
+}
+
+fn Canvas.quad(mut c: Canvas, e: Eye, vertices: Vec<u32>, first: u64, offset: minecraft.matrix.Vector, textures: Vec<minecraft.png.Image>, layer: u64, ambient: f32) {
+    let empty = Point { x: 0.0, y: 0.0, z: 0.0, u: 0.0, v: 0.0, color: [0.0; 4] }
+    let corners: [Point; 4] = [empty; 4]
+    for i in 0..4u64 {
+        let at = first + i * 7
+        let p = minecraft.matrix.vector(std.f32.from_bits(vertices[at]), std.f32.from_bits(vertices[at + 1]), std.f32.from_bits(vertices[at + 2])).plus(offset)
+        let light = lit(vertices[at + 6], ambient)
+        let q = Point { x: p.dot(e.right), y: p.dot(e.up), z: p.dot(e.forward), u: std.f32.from_bits(vertices[at + 4]), v: std.f32.from_bits(vertices[at + 5]), color: [1.0; 4] }
+        for j in 0..3u64 { q.color[j] = (vertices[at + 3] >> (j.to_u32() * 8) & 255).to_f32() / 255.0 * light[j] }
+        corners[i] = q
+    }
+    let points = clipped(corners)
+    if points.len() < 3 { return }
+    let flat = points.clone()
+    for i in 0..points.len() {
+        let p = points[i]
+        let inverse = 1.0 / p.z
+        p.x = c.width.to_f32() * 0.5 + p.x * inverse * e.scale
+        p.y = c.height.to_f32() * 0.5 - p.y * inverse * e.scale
+        flat[i].x = p.x
+        flat[i].y = p.y
+        p.z = inverse
+        p.u = p.u * inverse
+        p.v = p.v * inverse
+        for j in 0..3u64 { p.color[j] = p.color[j] * inverse }
+        points[i] = p
+    }
+    let level = mip(flat, textures[0], textures.len() - 1)
+    for i in 1..points.len() - 1 { c.triangle(points[0], points[i], points[i + 1], textures[level], layer) }
+}
+
+fn Canvas.bmp(c: Canvas) -> std.bytes.Bytes {
+    let width = c.width / SAMPLES
+    let height = c.height / SAMPLES
+    let row = (width * 3 + 3) / 4 * 4
+    let b = minecraft.slice.header(width.to_i32(), height.to_i32(), (row * height).to_u32())
+    for y in 0..height {
+        for x in 0..width {
+            for i in 0..3u64 {
+                let sum: f32 = 0.0
+                for s in 0..SAMPLES * SAMPLES {
+                    sum += c.colors[x * SAMPLES + s % SAMPLES + ((height - 1 - y) * SAMPLES + s / SAMPLES) * c.width][2 - i]
+                }
+                b.push_byte(minecraft.mth.clamp(sum / (SAMPLES * SAMPLES).to_f32() * 255.0, 0.0, 255.0).to_u8())
+            }
+        }
+        for _ in width * 3..row { b.push_byte(0) }
+    }
+    b
+}
+
+fn ground(a: minecraft.surroundings.Area, x: i32, z: i32) -> i32 {
+    let chunk: view minecraft.chunk.Chunk = a.columns[((x >> 4) - a.x + ((z >> 4) - a.z) * a.width).to_u64()].chunk
+    chunk.surface(x & 15, z & 15)
+}
+
+pub fn run(all: Vec<str>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let minecraft.options.Options { plain: args, dimensions, preset } = minecraft.options.Options.read(all)?
+    if args.len() < 4 || args.len() > 12 { fail std.Malformed { at: args.len() } }
+    if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions in one picture" } }
+    let seed = minecraft.slice.option(args, 2, 0)?
+    let x = minecraft.slice.option(args, 4, 8)?.to_i32()
+    let z = minecraft.slice.option(args, 5, 8)?.to_i32()
+    let y = minecraft.slice.option(args, 6, 0)?.to_i32()
+    let yaw = minecraft.slice.option(args, 7, 0)?.to_f32()
+    let pitch = minecraft.slice.option(args, 8, 15)?.to_f32()
+    let radius = minecraft.slice.option(args, 9, 6)?.to_i32()
+    let width = minecraft.slice.option(args, 10, 854)?.to_u64() * SAMPLES
+    let height = minecraft.slice.option(args, 11, 480)?.to_u64() * SAMPLES
+    let id = if dimensions.is_empty() { "minecraft:overworld" } else { dimensions[0].clone() }
+    let bright = id == "minecraft:overworld"
+    let terrain = minecraft.terrain.Terrain.open(args[1], minecraft.dimension.Dimension.read(args[1], preset, id)?, seed)?
+    let names: Vec<str> = []
+    for biome in terrain.biomes.list { names.push(biome.name.clone()) }
+    let states = minecraft.block.States.new()
+    let mesher = minecraft.mesh.Mesher.load(args[0], args[1], states, names)?
+    let textures: Vec<minecraft.png.Image> = []
+    for level in 0..=mesher.atlas.mip_level { textures.push(mesher.atlas.pixels(level)) }
+    let area = minecraft.surroundings.Area.generate(mut terrain, states, (x >> 4) - radius - 1, (z >> 4) - radius - 1, radius * 2 + 3, bright)
+    let eye_y = if y != 0 { y } else { ground(area, x, z) + EYES }
+    let eye = Eye.new([x.to_f64() + 0.5, eye_y.to_f64() + 0.62, z.to_f64() + 0.5], yaw, pitch, height)
+    let canvas = Canvas {
+        width: width, height: height, colors: [], depths: [], fog: radius.to_f32() * 16.0
+        sky: if bright { [0.62, 0.76, 1.0] } else if id == "minecraft:the_nether" { [0.2, 0.03, 0.03] } else { [0.05, 0.04, 0.07] }
+    }
+    for _ in 0..width * height {
+        canvas.colors.push(canvas.sky)
+        canvas.depths.push(0.0)
+    }
+    let first: view minecraft.chunk.Chunk = area.columns[0].chunk
+    let built: Vec<Built> = []
+    for chunk_z in (z >> 4) - radius..=(z >> 4) + radius {
+        for chunk_x in (x >> 4) - radius..=(x >> 4) + radius {
+            for section in first.min_y >> 4..(first.min_y + first.height) >> 4 {
+                let offset = minecraft.matrix.vector(
+                    ((chunk_x * 16).to_f64() - eye.at[0]).to_f32(), ((section * 16).to_f64() - eye.at[1]).to_f32(), ((chunk_z * 16).to_f64() - eye.at[2]).to_f32()
+                )
+                if !eye.sees(offset, width, height) { continue }
+                let around = area.surroundings(chunk_x, section, chunk_z, minecraft.biome.obfuscate_seed(seed))
+                if around.is_empty() { continue }
+                around.dim_sky = id == "minecraft:the_nether"
+                let middle = offset.plus(minecraft.matrix.vector(8.0, 8.0, 8.0))
+                let made = mesher.build(around, minecraft.matrix.vector(-offset.x, -offset.y, -offset.z))
+                built.push(Built { section: move made, offset: offset, distance: middle.dot(middle) })
+            }
+        }
+    }
+    built.sort_by { a, b => b.distance.to_bits().cmp(a.distance.to_bits()) }
+    let ambient: f32 = if bright { 0.04 } else { 0.25 }
+    for layer in 0..2u64 {
+        for i in 0..built.len() {
+            let b: view Built = built[built.len() - 1 - i]
+            for q in 0..b.section.layers[layer].len() / 28 { canvas.quad(eye, b.section.layers[layer], q * 28, b.offset, textures, layer, ambient) }
+        }
+    }
+    for b in built {
+        for q in b.section.order { canvas.quad(eye, b.section.layers[2], q.to_u64() * 28, b.offset, textures, 2, ambient) }
+    }
+    std.sys.Fs.write_atomic(args[3], canvas.bmp())?
+}
