@@ -74,6 +74,9 @@ if [ -n "$why" ]; then
     echo "SKIPPED: decoding, choice, music, ambience and mixing of sounds ($why)"
     exit 0
 fi
+ask hall "$assets" "$index" &
+hall=$!
+trap 'kill "$hall" 2> /dev/null || true' EXIT
 mapfile -t biomes < <(find "$out/data/minecraft/worldgen/biome" -name '*.json' -printf '%f\n' | sed 's/\.json$//' | LC_ALL=C sort)
 ask decode "$assets/objects" "$work/ogg.txt"
 same decode "$assets/objects" "$work/ogg.txt"
@@ -86,18 +89,7 @@ same places "$assets" "$index" "$out/data" "${biomes[@]}"
 ask mixer "$assets" "$index"
 "$out/crimson" parity-sound mixer "$assets" "$index" "$work/mixer.java" | tee "$work/mixer.blood"
 if grep -q DIFFERENT "$work/mixer.blood" || [ ! -s "$work/mixer.blood" ]; then exit 1; fi
-"$out/crimson" parity-sound hall "$assets" "$index" "$out/data" | sed 's/[0-9]*$//' > "$work/hall.blood"
-if ! diff - "$work/hall.blood" << 'END'
-hurt 
-damage/fallsmall
-step/stone
-step/stone
-dig/stone
-block/wooden_door/open
-dig/stone
-heard true true
-END
-then
-    echo "a player who falls, walks, places, opens a door and breaks isn't heard as expected"
-    exit 1
-fi
+"$out/crimson" parity-sound apart "$assets" "$index" | tee "$work/apart.blood"
+if grep -q DIFFERENT "$work/apart.blood" || [ ! -s "$work/apart.blood" ]; then exit 1; fi
+wait "$hall"
+same hall "$assets" "$index" "$out/data"
