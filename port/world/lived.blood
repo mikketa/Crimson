@@ -63,18 +63,35 @@ pub fn Reopened.life(mut r: Reopened, x: i32, z: i32) -> Option<Life> needs { st
     let slot: view minecraft.level.Slot = r.decorator.level.slots[place]
     let states: view minecraft.block.States = r.decorator.level.terrain.generator.states
     for mob in slot.entities { animals.push(minecraft.mob_save.loaded(mob.clone())) }
-    let entities: Vec<minecraft.nbt.Compound> = []
-    let places = slot.block_entities.keys()
-    places.sort()
-    for at in places { if slot.block_entities.get_view(at) is .Some(c) { entities.push(minecraft.block_entity.promoted(c, slot.chunk, states)) } }
     .Some(Life {
         stored: minecraft.stored_chunk.Stored {
             read: minecraft.nbt.Compound.new(), x: x, z: z, status: minecraft.stored_chunk.FULL, lit: true, sections: [], blocks: [], biomes: [], maps: []
             block_ticks: dues(states, slot.ticks, false), fluid_ticks: dues(states, slot.ticks, true), updates: updates_of(slot.chunk)
-            block_entities: move entities, entities: []
+            block_entities: entities_of(slot, states), entities: []
         }
         animals: move animals
     })
+}
+
+pub fn holdings(level: minecraft.level.Level, x: i32, z: i32) -> Option<Life> {
+    let at = level.slot(x, z)
+    if at == minecraft.level.UNLOADED { return .None }
+    let slot: view minecraft.level.Slot = level.slots[at]
+    .Some(Life {
+        stored: minecraft.stored_chunk.Stored {
+            read: minecraft.nbt.Compound.new(), x: x, z: z, status: minecraft.stored_chunk.FULL, lit: true, sections: [], blocks: [], biomes: [], maps: []
+            block_ticks: [], fluid_ticks: [], updates: [], block_entities: entities_of(slot, level.terrain.generator.states), entities: []
+        }
+        animals: []
+    })
+}
+
+fn entities_of(slot: minecraft.level.Slot, states: minecraft.block.States) -> Vec<minecraft.nbt.Compound> {
+    let out: Vec<minecraft.nbt.Compound> = []
+    let places = slot.block_entities.keys()
+    places.sort()
+    for at in places { if slot.block_entities.get_view(at) is .Some(c) { out.push(minecraft.block_entity.promoted(c, slot.chunk, states)) } }
+    out
 }
 
 fn Reopened.fix(mut r: Reopened, x: i32, z: i32) needs { std.sys.Fs } fails { std.sys.IoError, minecraft.world_folder.Refused } {

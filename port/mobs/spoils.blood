@@ -103,7 +103,7 @@ fn Entity.spoils_table(e: Entity) -> str { if e.kind is .Mob(mob) { "entities/${
 @derive(Copy)
 struct Haul { item: u32, count: i32 }
 
-fn World.leave(mut w: World, haul: Haul, at: minecraft.phys.Vec3) { w.throw_item(minecraft.items.Stack { item: haul.item, count: haul.count }, at) }
+fn World.leave(mut w: World, haul: Haul, at: minecraft.phys.Vec3) { w.throw_item(minecraft.item_stack.plain(haul.item, haul.count), at) }
 
 fn World.spoils(mut w: World, e: Entity, name: str) -> Vec<Haul> {
     let found: Vec<Haul> = []

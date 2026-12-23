@@ -1,7 +1,7 @@
 // The blocks that hold items, alive: chests, barrels, shulker boxes, ender chests, furnaces, hoppers, dispensers and droppers, each with its Store.
 // Port of their block entities: read from NBT and written back, filled from a loot table the first time that something looks inside, emptied into the
 // world when the block goes away, and ticked in the order in which they came, after the entities.
-// Give what a chunk was saved with to `receive`, right after `add`, and take the chunk back with `leave`: its slot holds everything as NBT again.
+// Give what a chunk was saved with to `receive`, right after `add`, and take the chunk back with `let_go`: its slot holds everything as NBT again.
 // `stirred` lists the chunks where contents changed. `fullness` is what a comparator reads, and `tell_comparators` wakes those around.
 // Not ported: the other blocks that hold items, minecarts and boats with a chest, and the shape of an open shulker box,
 // which stays a full block that carries what hangs on it and pushes nobody.
@@ -51,6 +51,8 @@ pub fn Crates.new(root: str, terrain: minecraft.terrain.Terrain, k: minecraft.ki
         atlas: minecraft.treasure_map.Atlas.new(root, terrain.dimension, terrain.biomes)?
     }
 }
+
+pub fn is_crate(id: str) -> bool { sort_of(if id.starts_with("minecraft:") { id[10..id.len()].clone() } else { id.clone() }) != .Other }
 
 fn sort_of(name: str) -> Sort {
     match name {
@@ -158,7 +160,7 @@ pub fn World.pack_crates(mut w: World, x: i32, z: i32) {
     }
 }
 
-pub fn World.leave(mut w: World, x: i32, z: i32) -> Option<minecraft.level.Slot> {
+pub fn World.let_go(mut w: World, x: i32, z: i32) -> Option<minecraft.level.Slot> {
     w.pack_crates(x, z)
     for i in 0..w.crates.all.len() {
         let at = w.crates.all[i].at

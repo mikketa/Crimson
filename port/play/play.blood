@@ -225,11 +225,9 @@ fn Play.show_player(mut g: Play, player: minecraft.player.Player) {
     if g.world.viewer is .Some(v) { g.world.viewer = .Some(minecraft.living.Viewer { ids: v.ids.clone(), box: player.box(), reach: g.reach() }) }
     g.world.bodies.near = .Some(minecraft.living.Someone {
         at: player.at, box: player.box(), eyes: player.pose.eyes(), yaw: player.yaw, pitch: player.pitch
-        hands: [item_in(g.inventory.held()), item_in(g.inventory.get(minecraft.inventory.OFFHAND))], sneaks: player.keys.sneak
+        hands: [g.inventory.held().kind(), g.inventory.get(minecraft.store.OFFHAND).kind()], sneaks: player.keys.sneak
     })
 }
-
-fn item_in(stack: minecraft.items.Stack) -> u32 { if stack.is_empty() { 0 } else { stack.item } }
 
 pub fn Play.collect(mut g: Play, player: minecraft.player.Player) {
     if g.orb_pause > 0 { g.orb_pause -= 1 }

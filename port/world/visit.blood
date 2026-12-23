@@ -1,12 +1,13 @@
 // The one who plays in a saved world: where they stood, what they carried, and the time it was. `Visit.open` reads it from the tags of the game,
 // `Visit.leave` gives the files to write, where every field that isn't known here stays.
 // The player is the last one who played alone there, by `singleplayer_uuid`, or else the one that an offline server calls "Player".
-// minecraft.items knows no components. A stack that has more than a damage gets an item of its own, which acts like the plain one and is saved
-// with all it had. A block that holds things, such as a full shulker box, can't be placed: its contents would be lost.
+// What the player carries, wears and keeps in ender chests is read whole. A stack that can't be read, such as one of an unknown item, isn't shown
+// and is saved as it was unless something else took its slot.
 namespace minecraft.visit
 
 pub const SOMEONE: [i32; 4] = [-1608632253, -450807400, -1786055591, -2146546415]
-const OFFHAND: str = "offhand"
+const WORN: [str; 5] = ["feet", "legs", "chest", "head", "offhand"]
+const MAIN: u64 = 36
 const CREATIVE: i32 = 1
 
 pub struct Visit {
@@ -22,7 +23,6 @@ pub struct Visit {
     id: Vec<i32>
     tag: Option<minecraft.nbt.Compound>
     mode: i32
-    own: Map<u32, minecraft.nbt.Compound>
 }
 
 fn hex(v: i32) -> str {
@@ -79,7 +79,7 @@ pub fn Visit.open(folder: str, dimension: Option<str>) -> Visit needs { std.sys.
     if saved_data(folder, "game_rules")? is .Some(rules) && rules.inside("data") is .Some(all) && all.whole("minecraft:advance_time") == .Some(0) { flows = false }
     Visit {
         world: move world, seed: seed, structures: structures, time: time, clock: clock, clocks: move clocks, flows: flows, dimension: where, path: path
-        id: move id, tag: move tag, mode: mode, own: Map.new()
+        id: move id, tag: move tag, mode: mode
     }
 }
 
@@ -143,56 +143,46 @@ pub fn Visit.stand(v: Visit, mut p: minecraft.player.Player) -> bool {
     true
 }
 
-fn plain(name: str) -> str { if name.contains(":") { name.clone() } else { "minecraft:$name" } }
-
-pub fn Visit.stack(mut v: Visit, mut items: minecraft.items.Items, c: minecraft.nbt.Compound) -> minecraft.items.Stack {
-    let .Some(name) = c.string("id") else { return minecraft.items.NONE }
-    let base = items.intern(plain(name))
-    let count = (c.whole("count") ?? 1).to_i32()
-    if base == 0 || count <= 0 { return minecraft.items.NONE }
-    let damage = 0i32
-    let simple = true
-    let more = c.clone()
-    for e in ["Slot", "id", "count", "components"] { more.drop(e) }
-    if !more.entries.is_empty() { simple = false }
-    if c.inside("components") is .Some(all) {
-        damage = (all.whole("minecraft:damage") ?? 0).to_i32()
-        for e in all.entries { if e.name != "minecraft:damage" { simple = false } }
+fn strangers(k: minecraft.kinds.Kinds, from: minecraft.nbt.Compound, name: str, now: Vec<minecraft.item_stack.ItemStack>) -> Vec<minecraft.nbt.Tag> {
+    let out: Vec<minecraft.nbt.Tag> = []
+    from.each(name) { t =>
+        if t is .Compound(c) && minecraft.item_stack.ItemStack.read(k, c).is_none() {
+            let slot = c.whole("Slot") ?? 0
+            if slot < 0 || slot >= now.len().to_i64() || now[slot.to_u64()].is_empty() { out.push(t.clone()) }
+        }
     }
-    if damage != 0 && !items.is_tool(minecraft.items.Stack { item: base, count: 1 }) { simple = false }
-    if simple { return minecraft.items.Stack { item: base, count: count, damage: damage } }
-    let id = items.names.len().to_u32()
-    items.names.push(items.names[base.to_u64()].clone())
-    items.limits.push(items.limits[base.to_u64()])
-    items.places.push(items.places[base.to_u64()])
-    if items.tools.lookup(base) is .Some(tool) { let _ = items.tools.insert(id, tool) }
-    let kept = c.clone()
-    kept.drop("Slot")
-    if minecraft.block_entity.kind_of(plain(name)).is_some() { items.places[id.to_u64()] = .None }
-    v.own.insert(id, move kept)
-    minecraft.items.Stack { item: id, count: count, damage: damage }
+    out
 }
 
-pub fn Visit.stack_tag(v: Visit, items: minecraft.items.Items, s: minecraft.items.Stack) -> minecraft.nbt.Compound {
-    let kept = v.own.get_view(s.item)
-    let c = if kept is .Some(own) { own.to_owned() } else { minecraft.nbt.Compound.new() }
-    let components = if c.inside("components") is .Some(all) { all.to_owned() } else { minecraft.nbt.Compound.new() }
-    c.put("id", minecraft.nbt.Tag.text(plain(items.name(s.item))))
-    c.put("count", .Int(s.count))
-    if s.damage != 0 { components.put("minecraft:damage", .Int(s.damage)) }
-    if !components.entries.is_empty() { c.put("components", .Compound(move components)) }
-    c
+fn put_slots(k: minecraft.kinds.Kinds, mut into: minecraft.nbt.Compound, name: str, now: Vec<minecraft.item_stack.ItemStack>) {
+    let all = strangers(k, into, name, now)
+    if minecraft.item_stack.write_slots(k, now) is .List(own) { for t in own { all.push(t.clone()) } }
+    into.put(name, .List(move all))
 }
 
-pub fn Visit.unpack(mut v: Visit, mut items: minecraft.items.Items, mut inventory: minecraft.inventory.Inventory) {
-    let .Some(tag) = v.tag.clone() else { return }
-    let all: Vec<minecraft.nbt.Compound> = []
-    tag.each("Inventory") { t => if t is .Compound(c) { all.push(c.clone()) } }
-    for c in all {
-        let slot = c.whole("Slot") ?? 0
-        if slot >= 0 && slot < inventory.slots.len().to_i64() { inventory.put(slot.to_u64(), v.stack(mut items, c)) }
+pub fn fill_pockets(k: minecraft.kinds.Kinds, tag: minecraft.nbt.Compound, mut inventory: minecraft.store.Owner, mut ender: minecraft.store.Store) {
+    let all = minecraft.item_stack.read_slots(k, tag, "Inventory", MAIN)
+    for i in 0..MAIN { inventory.put(i, all[i].clone()) }
+    if tag.inside("equipment") is .Some(worn) {
+        for i in 0..WORN.len() { if worn.inside(WORN[i]) is .Some(c) { inventory.put(MAIN + i, minecraft.item_stack.ItemStack.read(k, c) ?? minecraft.item_stack.nothing()) } }
     }
-    if tag.inside("equipment") is .Some(worn) && worn.inside(OFFHAND) is .Some(c) { inventory.put(minecraft.inventory.OFFHAND, v.stack(mut items, c.to_owned())) }
+    ender.slots = minecraft.item_stack.read_slots(k, tag, "EnderItems", ender.slots.len())
+}
+
+pub fn empty_pockets(k: minecraft.kinds.Kinds, inventory: minecraft.store.Owner, ender: minecraft.store.Store, mut t: minecraft.nbt.Compound) {
+    put_slots(k, mut t, "Inventory", inventory.slots.slice(0, MAIN))
+    put_slots(k, mut t, "EnderItems", ender.slots)
+    let worn = if t.inside("equipment") is .Some(c) { c.to_owned() } else { minecraft.nbt.Compound.new() }
+    for i in 0..WORN.len() {
+        let stack = inventory.get(MAIN + i)
+        if !stack.is_empty() { worn.put(WORN[i], .Compound(stack.write(k))) } else if worn.inside(WORN[i]) is .Some(c) && minecraft.item_stack.ItemStack.read(k, c).is_some() { worn.drop(WORN[i]) }
+    }
+    if worn.entries.is_empty() && inventory.held().is_empty() { t.drop("equipment") } else { t.put("equipment", .Compound(move worn)) }
+}
+
+pub fn Visit.unpack(v: Visit, k: minecraft.kinds.Kinds, mut inventory: minecraft.store.Owner, mut ender: minecraft.store.Store) {
+    let .Some(tag) = v.tag else { return }
+    fill_pockets(k, tag, mut inventory, mut ender)
     inventory.select((tag.whole("SelectedItemSlot") ?? 0).to_u64())
 }
 
@@ -212,7 +202,7 @@ fn abilities(old: minecraft.nbt.Compound, p: minecraft.player.Player, mode: i32,
     own
 }
 
-fn Visit.player(v: Visit, items: minecraft.items.Items, inventory: minecraft.inventory.Inventory, p: minecraft.player.Player, creative: bool) -> minecraft.nbt.Compound {
+fn Visit.player(v: Visit, k: minecraft.kinds.Kinds, inventory: minecraft.store.Owner, ender: minecraft.store.Store, p: minecraft.player.Player) -> minecraft.nbt.Compound {
     let t = v.tag.clone() ?? minecraft.nbt.Compound.new()
     if v.tag.is_none() {
         t.put("Health", .Float(20.0))
@@ -221,7 +211,7 @@ fn Visit.player(v: Visit, items: minecraft.items.Items, inventory: minecraft.inv
         flag(mut t, "Invulnerable", false)
         t.put("PortalCooldown", .Int(0))
     }
-    let mode = if creative { CREATIVE } else if v.mode == CREATIVE { 0 } else { v.mode }
+    let mode = if inventory.creative { CREATIVE } else if v.mode == CREATIVE { 0 } else { v.mode }
     t.put("DataVersion", .Int(minecraft.save.DATA_VERSION))
     t.put("UUID", .IntArray(v.id.clone()))
     t.put("Dimension", minecraft.nbt.Tag.text(v.dimension))
@@ -234,18 +224,7 @@ fn Visit.player(v: Visit, items: minecraft.items.Items, inventory: minecraft.inv
     let own = abilities(t, p, mode, v.tag.is_none() || mode != v.mode)
     t.put("abilities", .Compound(move own))
     t.put("SelectedItemSlot", .Int(inventory.selected.to_i32()))
-    let all: Vec<minecraft.nbt.Tag> = []
-    for i in 0..inventory.slots.len() {
-        if inventory.slots[i].is_empty() { continue }
-        let c = v.stack_tag(items, inventory.slots[i])
-        c.put("Slot", .Byte(i.to_i8()))
-        all.push(.Compound(move c))
-    }
-    t.put("Inventory", .List(move all))
-    let worn = if t.inside("equipment") is .Some(c) { c.to_owned() } else { minecraft.nbt.Compound.new() }
-    worn.drop(OFFHAND)
-    if !inventory.other_hand.is_empty() { worn.put(OFFHAND, .Compound(v.stack_tag(items, inventory.other_hand))) }
-    if worn.entries.is_empty() && inventory.held().is_empty() { t.drop("equipment") } else { t.put("equipment", .Compound(move worn)) }
+    empty_pockets(k, inventory, ender, mut t)
     t
 }
 
@@ -264,18 +243,18 @@ fn later(old: minecraft.nbt.Compound, passed: i64, now: i64, dimension: str) -> 
 }
 
 pub fn Visit.leave(
-    v: Visit, items: minecraft.items.Items, inventory: minecraft.inventory.Inventory, p: minecraft.player.Player, creative: bool, time: i64, clock: i64, millis: i64,
+    v: Visit, k: minecraft.kinds.Kinds, inventory: minecraft.store.Owner, ender: minecraft.store.Store, p: minecraft.player.Player, time: i64, clock: i64, millis: i64,
 ) -> Vec<(str, minecraft.nbt.Compound)> {
     let level = v.world.level.clone()
     let data = if level.inside("Data") is .Some(c) { c.to_owned() } else { minecraft.nbt.Compound.new() }
     data.put("Time", .Long(time))
     data.put("LastPlayed", .Long(millis))
-    if v.world.players.is_empty() { data.put("GameType", .Int(if creative { CREATIVE } else { 0 })) }
+    if v.world.players.is_empty() { data.put("GameType", .Int(if inventory.creative { CREATIVE } else { 0 })) }
     if data.find("singleplayer_uuid") is .None { data.put("singleplayer_uuid", .IntArray(v.id.clone())) }
     level.put("Data", .Compound(move data))
     let folder = v.world.folder
     [
-        (v.path.clone(), v.player(items, inventory, p, creative))
+        (v.path.clone(), v.player(k, inventory, ender, p))
         (std.path.join(folder, "data/minecraft/world_clocks.dat"), later(v.clocks, if v.flows { time - v.time } else { 0 }, clock, v.dimension))
         (std.path.join(folder, "level.dat"), move level),
     ]

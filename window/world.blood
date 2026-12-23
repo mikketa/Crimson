@@ -15,7 +15,7 @@ pub struct Hands { attacks: i32 = 0, uses: i32 = 0, picks: i32 = 0, attacking: b
 
 struct Guest { column: minecraft.terrain.Column, life: Option<minecraft.reopened.Life> }
 
-struct Kept { chunk: minecraft.chunk.Chunk, biomes: Vec<u32>, blocks: Vec<minecraft.ticks.Due>, fluids: Vec<minecraft.ticks.Due>, left: i64 }
+struct Kept { chunk: minecraft.chunk.Chunk, biomes: Vec<u32>, blocks: Vec<minecraft.ticks.Due>, fluids: Vec<minecraft.ticks.Due>, holdings: Vec<minecraft.nbt.Compound>, left: i64 }
 
 pub struct Herd { x: i32, z: i32, animals: Vec<minecraft.nbt.Compound> }
 
@@ -89,9 +89,10 @@ fn World.enter(mut w: World, move guest: Guest) {
         }
         return
     }
-    let Kept { chunk, biomes, blocks, fluids, left } = move kept
+    let Kept { chunk, biomes, blocks, fluids, holdings, left } = move kept
     w.play.world.add(move chunk, move biomes)
     w.play.world.unlit.clear()
+    w.play.world.receive(holdings)
     let late = w.play.world.time - left
     for due in blocks { let _ = w.play.world.blocks.ask(minecraft.ticks.Due { when: due.when + late, ..due }) }
     for due in fluids { let _ = w.play.world.fluids.ask(minecraft.ticks.Due { when: due.when + late, ..due }) }
@@ -120,6 +121,7 @@ fn World.wake(mut w: World) {
         let .Some(own) = w.asleep.remove(k) else { continue }
         let shape = minecraft.stored_chunk.Shape { min_y: w.low, height: w.play.world.level.terrain.generator.world_height }
         let saved = minecraft.waking.wake(shape, own, w.play.world.time)
+        w.play.world.rouse(saved, own.x, own.z)
         if saved.updates.is_empty() && saved.block_ticks.is_empty() && saved.fluid_ticks.is_empty() { continue }
         w.edited.insert(k, true)
         w.play.world.light.watch(true)
@@ -132,6 +134,7 @@ fn World.wake(mut w: World) {
 
 pub fn World.unsaved(mut w: World) -> Vec<minecraft.reopened.Lived> {
     let out: Vec<minecraft.reopened.Lived> = []
+    w.notice()
     for i in 0..w.play.world.level.slots.len() {
         let x = w.play.world.level.slots[i].chunk.x
         let z = w.play.world.level.slots[i].chunk.z
@@ -139,6 +142,7 @@ pub fn World.unsaved(mut w: World) -> Vec<minecraft.reopened.Lived> {
         let blocks = w.play.world.blocks.leave(x, z)
         let fluids = w.play.world.fluids.leave(x, z)
         if w.edited.contains(k) || !blocks.is_empty() || !fluids.is_empty() {
+            w.play.world.pack_crates(x, z)
             out.push(w.play.world.pack(w.play.world.level.slots[i], blocks, fluids, w.asleep.lookup(k)))
         }
         for due in blocks { let _ = w.play.world.blocks.ask(due) }
@@ -153,7 +157,7 @@ pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) -> 
     let gone: Vec<(i32, i32)> = []
     for s in w.play.world.level.slots { if window.builder.far(center, s.chunk.x, s.chunk.z, reach) { gone.push((s.chunk.x, s.chunk.z)) } }
     for (x, z) in gone {
-        let slot = w.play.world.level.take(x, z) ?? continue
+        let slot = w.play.world.let_go(x, z) ?? continue
         let k = window.builder.key(x, z)
         w.play.world.light.unload(x, z)
         let _ = w.unlit.remove(k)
@@ -165,8 +169,12 @@ pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) -> 
             left.push(w.play.world.pack(slot, blocks, fluids, asleep))
             let _ = w.edited.remove(k)
         } else {
+            let holdings: Vec<minecraft.nbt.Compound> = []
+            let places = slot.block_entities.keys()
+            places.sort()
+            for at in places { if slot.block_entities.lookup(at) is .Some(c) { holdings.push(c) } }
             let minecraft.level.Slot { chunk, biomes, .. } = move slot
-            w.kept.insert(k, Kept { chunk: move chunk, biomes: move biomes, blocks: move blocks, fluids: move fluids, left: w.play.world.time })
+            w.kept.insert(k, Kept { chunk: move chunk, biomes: move biomes, blocks: move blocks, fluids: move fluids, holdings: move holdings, left: w.play.world.time })
         }
     }
     w.waiting.retain { c => !window.builder.far(center, c.column.chunk.x, c.column.chunk.z, reach) }
@@ -231,16 +239,16 @@ fn World.attack(mut w: World, player: minecraft.player.Player) {
 }
 
 fn World.use_once(mut w: World, player: minecraft.player.Player) {
-    let before = [w.thing(w.play.inventory.selected), w.thing(minecraft.inventory.OFFHAND)]
+    let before = [w.thing(w.play.inventory.selected), w.thing(minecraft.store.OFFHAND)]
     w.play.use_once(player)
     let used = w.play.used ?? return
     if !used.outcome.consumes() { return }
-    let off = used.slot == minecraft.inventory.OFFHAND
+    let off = used.slot == minecraft.store.OFFHAND
     let from: view minecraft.hand.Thing = before[if off { 1 } else { 0u64 }]
     let left = w.thing(used.slot)
     if used.outcome == .Done { w.shown.swing(off, "") }
     if left.id == from.id { w.shown.spend(off, from, left.count) } else if from.name == "bucket" || left.is_empty() { w.shown.spend(off, from, from.count - 1) }
-    if !used.on_block || !left.is_empty() && left.id == from.id && (left.count != from.count || w.play.creative) { w.shown.used(off) }
+    if !used.on_block || !left.is_empty() && left.id == from.id && (left.count != from.count || w.play.inventory.creative) { w.shown.used(off) }
 }
 
 pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) -> Option<f64> {
@@ -268,7 +276,7 @@ pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) ->
 }
 
 pub fn World.move_hands(mut w: World, player: minecraft.player.Player) {
-    w.shown.tick(w.thing(w.play.inventory.selected), w.thing(minecraft.inventory.OFFHAND), player.yaw, player.pitch)
+    w.shown.tick(w.thing(w.play.inventory.selected), w.thing(minecraft.store.OFFHAND), player.yaw, player.pitch)
 }
 
 pub fn World.light_at(w: World, at: minecraft.phys.Vec3) -> u32 {
@@ -277,6 +285,7 @@ pub fn World.light_at(w: World, at: minecraft.phys.Vec3) -> u32 {
 }
 
 fn World.notice(mut w: World) {
+    for (x, z) in std.mem.replace(mut w.play.world.crates.stirred, []) { w.edited.insert(window.builder.key(x, z), true) }
     for p in std.mem.replace(mut w.play.world.changed, []) {
         w.edited.insert(window.builder.key(p.x >> 4, p.z >> 4), true)
         for y in p.y - 1 >> 4..=p.y + 1 >> 4 { for z in p.z - 1 >> 4..=p.z + 1 >> 4 { for x in p.x - 1 >> 4..=p.x + 1 >> 4 { w.mark(x, y, z) } } }

@@ -136,7 +136,7 @@ fn Builder.ground(mut b: Builder, x: i32, z: i32, news: std.sync.Channel<News>) 
     let life: Option<minecraft.reopened.Life> = .None
     if b.source.is_saved() { life = b.source.life(x, z) }
     let animals: Vec<minecraft.nbt.Compound> = []
-    if life is .Some(own) { animals = own.animals.clone() }
+    if life is .Some(own) { animals = own.animals.clone() } else if !b.source.is_saved() { life = minecraft.reopened.holdings(b.source.level(), x, z) }
     if news.send(News.Ground { x: x, z: z, column: column.clone(), life: move life }).is_err() { return false }
     let slot = Slot { column: move column, lit: false, animals: move animals }
     let at = b.free.pop() ?? b.slots.len()

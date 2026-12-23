@@ -209,7 +209,7 @@ fn Stage.save(mut s: Stage, centers: std.sync.Channel<window.builder.Center>, po
     for own in move s.world.unsaved() { let _ = post.letters.send(.Changed(own)) }
     let millis = std.sys.Clock.wall().ns / 1_000_000
     let play: view minecraft.play.Play = s.world.play
-    let files = s.visits[0].leave(play.world.items, play.inventory, s.player, play.creative, play.world.time, s.clock, millis)
+    let files = s.visits[0].leave(play.world.rules.kinds, play.inventory, play.ender, s.player, play.world.time, s.clock, millis)
     let _ = post.letters.send(.Keep { files: move files, seconds: (millis / 1000).to_u32(), time: play.world.time })
     let _ = centers.send(s.center)
     s.saving += 1
@@ -235,10 +235,11 @@ fn Stage.leave(mut s: Stage, news: std.sync.Channel<window.builder.News>, center
 fn Stage.empty_boxes(mut s: Stage) {
     for box in std.mem.replace(mut s.world.play.world.level.lost, []) {
         let all: Vec<minecraft.nbt.Compound> = []
+        if minecraft.living.is_crate(minecraft.block_entity.id_of(box)) { continue }
         box.each("Items") { t => if t is .Compound(c) { all.push(c.clone()) } }
         for name in HELD_THINGS { if box.inside(name) is .Some(c) { all.push(c.to_owned()) } }
         for c in all {
-            let stack = s.visits[0].stack(mut s.world.play.world.items, c)
+            let stack = minecraft.item_stack.ItemStack.read(s.world.play.world.rules.kinds, c) ?? continue
             let _ = s.world.play.pick_up(stack)
         }
     }
@@ -583,7 +584,7 @@ fn Stage.new(move l: window.launch.Launch, move visits: Vec<minecraft.visit.Visi
     let living = minecraft.living.World.new(l.data, minecraft.level.Level.new(l.data, move ground)?, has_sky(d.id), l.seed)?
     let play = minecraft.play.Play.new(move living, l.creative)
     if !visits.is_empty() {
-        visits[0].unpack(mut play.world.items, mut play.inventory)
+        visits[0].unpack(play.world.rules.kinds, mut play.inventory, mut play.ender)
         play.world.time = visits[0].time
         play.world.level.keeps_lost = true
     }

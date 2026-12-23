@@ -1,5 +1,5 @@
 // The way back of arrival.blood: what a living chunk is when it is saved, with the ticks that still wait and its block entities.
-// `furnish` gives a chunk that entered its block entities, `pack` takes everything again. The delay of a tick is counted from now.
+// `furnish` gives a chunk that entered its block entities, `rouse` starts those that hold items, `pack` takes everything again. The delay of a tick is counted from now.
 // A block entity whose block became another kind starts empty again, like the game's, and one that was never filled is made here.
 // A chunk that didn't wake yet still has all it was saved with, given in `asleep`: its own ticks come before those that others asked for there.
 namespace minecraft.living
@@ -8,6 +8,11 @@ pub fn World.furnish(mut w: World, s: minecraft.stored_chunk.Stored) {
     let slot = w.level.slot(s.x, s.z)
     if slot == minecraft.level.UNLOADED { return }
     for c in s.block_entities { w.level.slots[slot].block_entities.insert(minecraft.level.place_in(minecraft.waking.place(s.x, s.z, c)), c.clone()) }
+}
+
+pub fn World.rouse(mut w: World, saved: minecraft.waking.Waking, x: i32, z: i32) {
+    for c in saved.loaded { let _ = w.crate(minecraft.waking.place(x, z, c)) }
+    for c in saved.pending { let _ = w.crate(minecraft.waking.place(x, z, c)) }
 }
 
 fn World.waiting(w: World, all: Vec<minecraft.ticks.Due>, fluid: bool) -> Vec<minecraft.stored_chunk.Due> {

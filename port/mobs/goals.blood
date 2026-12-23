@@ -139,7 +139,7 @@ fn World.sees_player(w: World, e: Entity, range: f64, straight: bool) -> bool {
 fn World.lures(w: World, e: Entity, aim: Aim) -> bool {
     let .Some(near) = w.bodies.near else { return false }
     for item in near.hands {
-        if item == minecraft.items.NONE.item { continue }
+        if item == 0 { continue }
         if if aim == .TemptStick { w.items.name(item) == "carrot_on_a_stick" } else { w.is_food(e, item) } { return true }
     }
     false
