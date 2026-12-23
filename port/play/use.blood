@@ -132,7 +132,8 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
             .Passed
         } else { w.gap(state) },
         "chiseled_bookshelf" => return if c.hit.side == w.facing(state) { w.gap(state) } else { .Passed },
-        "shelf" => return if c.hit.side == w.facing(state) && !empty { w.gap(state) } else { .Passed },
+        "vault" => return if !empty && w.is(state, "vault_state", "active") { .Done } else { .Passed },
+        "shelf" => return if c.hit.side == w.facing(state) && (!empty || w.on(state, "powered")) { w.gap(state) } else { .Passed },
         "lectern" => return if empty && !w.on(state, "has_book") { .Passed } else { w.gap(state) },
         "command_block" | "structure_block" | "jigsaw" | "test_block" => return if c.gaze.operator { w.gap(state) } else { .Passed },
         "jukebox" => return if w.on(state, "has_record") { w.gap(state) } else { .Passed },

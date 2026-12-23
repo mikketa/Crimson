@@ -44,9 +44,9 @@ fn boxes_of(s: minecraft.block.States) -> Vec<i32> {
 
 fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.block.State) {
     let size = w.boxes[w.block_of(old)]
-    if size == 0 { return }
-    let s = w.level.terrain.generator.states
-    if s.name(old).ends_with("copper_chest") && s.name(state).ends_with("copper_chest") { return }
+    let name = w.level.terrain.generator.states.name(old)
+    if name.ends_with("copper_chest") && w.level.terrain.generator.states.name(state).ends_with("copper_chest") { return }
+    if size > 0 || w.on(old, "has_book") || w.on(old, "has_record") || name.ends_with("shulker_box") { w.note("contents of $name") }
     for _ in 0..size * 3 { let _ = w.level.random.next_double() }
 }
 
