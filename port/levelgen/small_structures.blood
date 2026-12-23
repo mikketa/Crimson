@@ -26,7 +26,32 @@ const BIG_COLD: [i32; 4] = [1, 2, 3, 8]
 pub enum Vertical { OnLand, PartlyBuried, OnOceanFloor, InMountain, Underground, InNether }
 
 @derive(Copy)
-pub struct Setup { vertical: Vertical, air_pocket: f32, weight: f32 }
+pub struct Setup {
+    vertical: Vertical, air_pocket: f32, weight: f32, mossiness: f32, overgrown: bool, vines: bool, freezes: bool, blackstone: bool
+}
+
+@derive(Copy)
+pub struct Worn {
+    vertical: Vertical, airy: bool, cold: bool, mossiness: f32, overgrown: bool, vines: bool, blackstone: bool
+}
+
+@derive(Copy)
+pub struct Scattered { facing: minecraft.block.Side, height: i32 = -1, done: [bool; 4] = [false; 4] }
+
+@derive(Copy)
+pub enum Look {
+    Plain
+    Igloo
+    Wreck { beached: bool, settled: bool }
+    Ruin { warm: bool, large: bool, integrity: f32 }
+    Portal(Worn)
+    Fossil
+    City { whole: bool }
+    Desert(Scattered)
+    Jungle(Scattered)
+    Hut(Scattered)
+    Treasure
+}
 
 pub enum Shape {
     Temple { width: i32, height: i32, depth: i32, above_sea: bool }
@@ -42,7 +67,15 @@ pub enum Shape {
     EndCity
 }
 
-pub struct Part { template: str, box: minecraft.structure_template.Box }
+pub struct Part {
+    template: str
+    box: minecraft.structure_template.Box
+    at: minecraft.structure_template.Pos = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
+    turn: minecraft.structure_template.Rotation = minecraft.structure_template.Rotation.Zero
+    pivot: minecraft.structure_template.Pos = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
+    mirrored: bool = false
+    look: Look = Look.Plain
+}
 
 fn decimal(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.field(key)?.raw()?)? }
 
@@ -57,7 +90,11 @@ fn read_setup(c: std.json.Cursor) -> Setup fails { std.json.Bad, std.Malformed, 
         "in_nether" => Vertical.InNether,
         _ => fail minecraft.density_json.Unsupported { what: "portal placement $name" },
     }
-    Setup { vertical: vertical, air_pocket: decimal(c, "air_pocket_probability")?, weight: decimal(c, "weight")? }
+    Setup {
+        vertical: vertical, air_pocket: decimal(c, "air_pocket_probability")?, weight: decimal(c, "weight")?, mossiness: decimal(c, "mossiness")?
+        overgrown: c.field("overgrown")?.as_bool()?, vines: c.field("vines")?.as_bool()?, freezes: c.field("can_be_cold")?.as_bool()?
+        blackstone: c.field("replace_with_blackstone")?.as_bool()?
+    }
 }
 
 pub fn Shape.read(
@@ -142,9 +179,11 @@ fn template_box(
 
 fn part(
     s: minecraft.structure_template.Store, name: str, at: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
-    pivot: minecraft.structure_template.Pos,
+    pivot: minecraft.structure_template.Pos, look: Look,
 ) -> Part {
-    Part { template: "minecraft:$name", box: template_box(size_of(s, name), at, turn, pivot, false) }
+    Part {
+        template: "minecraft:$name", box: template_box(size_of(s, name), at, turn, pivot, false), at: at, turn: turn, pivot: pivot, look: look
+    }
 }
 
 fn rotation(mut r: minecraft.random.RandomSource) -> minecraft.structure_template.Rotation {
@@ -158,10 +197,10 @@ fn igloo(s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSo
     let out: Vec<Part> = []
     if r.next_double() < 0.5 {
         let depth = r.next_int_bounded(8) + 4
-        out.push(part(s, "igloo/bottom", at(x, GENERATION_Y - 3 - depth * 3, z - 2), turn, at(3, 6, 7)))
-        for i in 0..depth - 1 { out.push(part(s, "igloo/middle", at(x + 2, GENERATION_Y - 3 - i * 3, z + 4), turn, at(1, 3, 1))) }
+        out.push(part(s, "igloo/bottom", at(x, GENERATION_Y - 3 - depth * 3, z - 2), turn, at(3, 6, 7), .Igloo))
+        for i in 0..depth - 1 { out.push(part(s, "igloo/middle", at(x + 2, GENERATION_Y - 3 - i * 3, z + 4), turn, at(1, 3, 1), .Igloo)) }
     }
-    out.push(part(s, "igloo/top", at(x, GENERATION_Y, z), turn, at(3, 5, 5)))
+    out.push(part(s, "igloo/top", at(x, GENERATION_Y, z), turn, at(3, 5, 5), .Igloo))
     out
 }
 
@@ -172,14 +211,20 @@ priv fn push_ruin(
     p: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
 ) {
     let zero = at(0, 0, 0)
+    let whole: f32 = if large { 0.9 } else { 0.8 }
     if warm {
         let i = if large { r.next_int_bounded(4) + 4 } else { r.next_int_bounded(8) + 1 }
-        out.push(part(s, if large { "underwater_ruin/big_warm_$i" } else { "underwater_ruin/warm_$i" }, p, turn, zero))
+        out.push(part(s, if large { "underwater_ruin/big_warm_$i" } else { "underwater_ruin/warm_$i" }, p, turn, zero, .Ruin {
+            warm: true, large: large, integrity: whole
+        }))
         return
     }
     let i = if large { BIG_COLD[r.next_int_bounded(4).to_u64()] } else { r.next_int_bounded(8) + 1 }
     for style in ["brick", "cracked", "mossy"] {
-        out.push(part(s, if large { "underwater_ruin/big_${style}_$i" } else { "underwater_ruin/${style}_$i" }, p, turn, zero))
+        let integrity: f32 = if style == "brick" { whole } else if style == "cracked" { 0.7 } else { 0.5 }
+        out.push(part(s, if large { "underwater_ruin/big_${style}_$i" } else { "underwater_ruin/${style}_$i" }, p, turn, zero, .Ruin {
+            warm: false, large: large, integrity: integrity
+        }))
     }
 }
 
@@ -261,7 +306,16 @@ fn portal(
         if solid >= 3 { break }
         y -= 1
     }
-    Placed { stub: at(x, y, z), parts: [Part { template: "minecraft:$name", box: box.up(y) }] }
+    let stub = at(x, y, z)
+    let c = minecraft.density.Context.new(false)
+    let biome = ground.biomes.sample_quart(ground.generator.graph, mut c, x >> 2, y >> 2, z >> 2)
+    let worn = Worn {
+        vertical: setup.vertical, airy: airy, cold: setup.freezes && !ground.biomes.warm_enough_to_rain(biome, x, y, z, ground.sea_level())
+        mossiness: setup.mossiness, overgrown: setup.overgrown, vines: setup.vines, blackstone: setup.blackstone
+    }
+    Placed { stub: stub, parts: [Part {
+        template: "minecraft:$name", box: box.up(y), at: stub, turn: turn, pivot: pivot, mirrored: mirrored, look: .Portal(worn)
+    }] }
 }
 
 fn fossil(
@@ -282,7 +336,7 @@ fn fossil(
     let stub = at(at_x, y, at_z)
     let turn = rotation(mut r)
     let i = r.next_int_bounded(14) + 1
-    .Some(Placed { stub: stub, parts: [part(s, "nether_fossils/fossil_$i", stub, turn, at(0, 0, 0))] })
+    .Some(Placed { stub: stub, parts: [part(s, "nether_fossils/fossil_$i", stub, turn, at(0, 0, 0), .Fossil)] })
 }
 
 fn end_city(
@@ -358,18 +412,21 @@ pub fn Shape.place(
                     if ground.first_free(x + corner.0, z + corner.1, map) - 1 < ground.sea_level() { return [] }
                 }
             }
-            let turned = r.next_int_bounded(4) % 2 == 1
+            let side = r.next_int_bounded(4)
+            let turned = side % 2 == 1
             let far = at(x + (if turned { depth } else { width }) - 1, 63 + height, z + (if turned { width } else { depth }) - 1)
-            [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x, 64, z), far) }]
+            let placed = Scattered { facing: minecraft.survival.HORIZONTAL[side.to_u64()] }
+            let look: Look = if width == 21 { .Desert(placed) } else if width == 12 { .Jungle(placed) } else { .Hut(placed) }
+            [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x, 64, z), far), look: look }]
         },
         .Igloo => igloo(s, mut r, x, z),
         .Shipwreck { beached } => {
             let turn = rotation(mut r)
             let name = if beached { BEACHED[r.next_int_bounded(11).to_u64()] } else { SUNKEN[r.next_int_bounded(20).to_u64()] }
-            [part(s, "shipwreck/$name", at(x, GENERATION_Y, z), turn, at(4, 0, 15))]
+            [part(s, "shipwreck/$name", at(x, GENERATION_Y, z), turn, at(4, 0, 15), .Wreck { beached: beached, settled: false })]
         },
         .OceanRuin { warm, large, cluster } => ocean_ruin(s, mut r, warm, large, cluster, x, z),
-        .Treasure => [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x + 9, 90, z + 9), at(x + 9, 90, z + 9)) }],
+        .Treasure => [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x + 9, 90, z + 9), at(x + 9, 90, z + 9)), look: .Treasure }],
         .Monument(around) => {
             if !monument_fits(around, ground, x + 9, z + 9) { return [] }
             [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x - 29, 39, z - 29), at(x + 28, 61, z + 28)) }]

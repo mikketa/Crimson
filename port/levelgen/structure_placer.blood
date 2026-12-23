@@ -11,6 +11,7 @@ pub struct Placer {
     chains: Vec<Vec<u64>>
     steps: Vec<Vec<Ranked>>
     features: Map<str, u64>
+    sets: minecraft.template_pieces.Sets
 }
 
 const STEPS: [str; 11] = [
@@ -26,7 +27,10 @@ pub fn Placer.load(root: str, mut l: minecraft.level.Level, mut r: minecraft.rec
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let p = Placer { bodies: Map.new(), all: [], chains: [], steps: [], features: Map.new() }
+    let sets = minecraft.template_pieces.Sets {
+        fixed: l.traits.tag(l.terrain.generator.states, "features_cannot_replace")?, ice: l.traits.tag(l.terrain.generator.states, "ice")?
+    }
+    let p = Placer { bodies: Map.new(), all: [], chains: [], steps: [], features: Map.new(), sets: sets }
     p.all.push(.Jigsaws)
     p.all.push(minecraft.processors.ignoring(l, ["structure_block"]))
     p.all.push(minecraft.processors.ignoring(l, ["air", "structure_block"]))
@@ -129,12 +133,14 @@ pub fn Placer.place_start(
     box: minecraft.structure_template.Box,
 ) {
     let work: Vec<minecraft.jigsaw.Piece> = []
+    let parts: Vec<minecraft.small_structures.Part> = []
     let reference = minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }
     let soaks = true
     if l.terrain.structures.start(set, x, z) is .Some(start) {
+        let first = start.first_box()
+        reference = minecraft.structure_template.Pos { x: first.center().x, y: first.min_y, z: first.center().z }
+        if start.pieces is .Small(small) { parts = small.clone() }
         if start.pieces is .Jigsaw(pieces) {
-            let first = pieces[0].box
-            reference = minecraft.structure_template.Pos { x: first.center().x, y: first.min_y, z: first.center().z }
             for piece in pieces {
                 if piece.box.meets(box) { work.push(piece.clone()) }
             }
@@ -144,6 +150,11 @@ pub fn Placer.place_start(
     for piece in work {
         let _ = p.element(mut l, r, mut random, piece.element, piece.position, reference, piece.rotation, box, soaks)
     }
+    if parts.is_empty() { return }
+    for part in mut parts {
+        if part.box.meets(box) { minecraft.template_pieces.place(mut l, mut random, p.bodies, p.sets, mut part, box, reference) }
+    }
+    l.terrain.structures.keep(set, x, z, .Small(move parts))
 }
 
 pub fn Placer.place(

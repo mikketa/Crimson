@@ -1,0 +1,465 @@
+// Port of the temples of the desert and of the jungle, of the swamp hut and of the buried treasure: their Piece classes, and what
+// DesertPyramidStructure does with its suspicious sand. The steps are those of minecraft.structure_piece.
+namespace minecraft.scattered_pieces
+
+const PYRAMID_BASE: str = """
+    box 0 -4 0 20 0 20 sandstone
+    box 1 1 1 19 1 19 sandstone
+    air 2 1 2 18 1 18
+    box 2 2 2 18 2 18 sandstone
+    air 3 2 3 17 2 17
+    box 3 3 3 17 3 17 sandstone
+    air 4 3 4 16 3 16
+    box 4 4 4 16 4 16 sandstone
+    air 5 4 5 15 4 15
+    box 5 5 5 15 5 15 sandstone
+    air 6 5 6 14 5 14
+    box 6 6 6 14 6 14 sandstone
+    air 7 6 7 13 6 13
+    box 7 7 7 13 7 13 sandstone
+    air 8 7 8 12 7 12
+    box 8 8 8 12 8 12 sandstone
+    air 9 8 9 11 8 11
+    box 9 9 9 11 9 11 sandstone
+    air 10 9 10 10 9 10
+    """
+
+const PYRAMID: str = """
+    box 0 0 0 4 9 4 sandstone air
+    box 1 10 1 3 10 3 sandstone
+    set sandstone_stairs[facing=north] 2,10,0
+    set sandstone_stairs[facing=south] 2,10,4
+    set sandstone_stairs[facing=east] 0,10,2
+    set sandstone_stairs[facing=west] 4,10,2
+    box 16 0 0 20 9 4 sandstone air
+    box 17 10 1 19 10 3 sandstone
+    set sandstone_stairs[facing=north] 18,10,0
+    set sandstone_stairs[facing=south] 18,10,4
+    set sandstone_stairs[facing=east] 16,10,2
+    set sandstone_stairs[facing=west] 20,10,2
+    box 8 0 0 12 4 4 sandstone air
+    air 9 1 0 11 3 4
+    set cut_sandstone 9,1,1 9,2,1 9,3,1 10,3,1 11,3,1 11,2,1 11,1,1
+    box 4 1 1 8 3 3 sandstone air
+    air 4 1 2 8 2 2
+    box 12 1 1 16 3 3 sandstone air
+    air 12 1 2 16 2 2
+    box 5 4 5 15 4 15 sandstone
+    air 9 4 9 11 4 11
+    box 8 1 8 8 3 8 cut_sandstone
+    box 12 1 8 12 3 8 cut_sandstone
+    box 8 1 12 8 3 12 cut_sandstone
+    box 12 1 12 12 3 12 cut_sandstone
+    box 1 1 5 4 4 11 sandstone
+    box 16 1 5 19 4 11 sandstone
+    box 6 7 9 6 7 11 sandstone
+    box 14 7 9 14 7 11 sandstone
+    box 5 5 9 5 7 11 cut_sandstone
+    box 15 5 9 15 7 11 cut_sandstone
+    set air 5,5,10 5,6,10 6,6,10 15,5,10 15,6,10 14,6,10
+    air 2 4 4 2 6 4
+    air 18 4 4 18 6 4
+    set sandstone_stairs[facing=north] 2,4,5 2,3,4 18,4,5 18,3,4
+    box 1 1 3 2 2 3 sandstone
+    box 18 1 3 19 2 3 sandstone
+    set sandstone 1,1,2 19,1,2
+    set sandstone_slab 1,2,2 19,2,2
+    set sandstone_stairs[facing=west] 2,1,2
+    set sandstone_stairs[facing=east] 18,1,2
+    box 4 3 5 4 3 17 sandstone
+    box 16 3 5 16 3 17 sandstone
+    air 3 1 5 4 2 16
+    air 15 1 5 16 2 16
+    set cut_sandstone 4,1,5 16,1,5 4,1,7 16,1,7 4,1,9 16,1,9 4,1,11 16,1,11 4,1,13 16,1,13 4,1,15 16,1,15 4,1,17 16,1,17 0,2,1 0,2,3
+    set cut_sandstone 0,3,1 0,3,3 0,5,1 0,5,3 0,8,1 0,8,2 0,8,3 20,2,1 20,2,3 20,3,1 20,3,3 20,5,1 20,5,3 20,8,1 20,8,2 20,8,3 1,2,0
+    set cut_sandstone 3,2,0 1,3,0 3,3,0 1,5,0 3,5,0 1,8,0 2,8,0 3,8,0 17,2,0 19,2,0 17,3,0 19,3,0 17,5,0 19,5,0 17,8,0 18,8,0 19,8,0
+    set chiseled_sandstone 4,2,5 16,2,5 4,2,7 16,2,7 4,2,9 16,2,9 4,2,11 16,2,11 4,2,13 16,2,13 4,2,15 16,2,15 4,2,17 16,2,17 0,4,2
+    set chiseled_sandstone 0,6,2 20,4,2 20,6,2 2,4,0 2,6,0 18,4,0 18,6,0
+    set orange_terracotta 10,0,7 10,0,8 9,0,9 11,0,9 8,0,10 12,0,10 7,0,10 13,0,10 9,0,11 11,0,11 10,0,12 10,0,13 0,2,2 0,3,2 0,4,1
+    set orange_terracotta 0,4,3 0,5,2 0,6,1 0,6,3 0,7,1 0,7,2 0,7,3 20,2,2 20,3,2 20,4,1 20,4,3 20,5,2 20,6,1 20,6,3 20,7,1 20,7,2
+    set orange_terracotta 20,7,3 2,2,0 2,3,0 1,4,0 3,4,0 2,5,0 1,6,0 3,6,0 1,7,0 2,7,0 3,7,0 18,2,0 18,3,0 17,4,0 19,4,0 18,5,0 17,6,0
+    set orange_terracotta 19,6,0 17,7,0 18,7,0 19,7,0
+    set blue_terracotta 10,0,10
+    box 8 4 0 12 6 0 cut_sandstone
+    set air 8,6,0 12,6,0
+    set orange_terracotta 9,5,0 11,5,0
+    set chiseled_sandstone 10,5,0
+    box 8 -14 8 12 -11 12 cut_sandstone
+    box 8 -10 8 12 -10 12 chiseled_sandstone
+    box 8 -9 8 12 -9 12 cut_sandstone
+    box 8 -8 8 12 -1 12 sandstone
+    air 9 -11 9 11 -1 11
+    set stone_pressure_plate 10,-11,10
+    box 9 -13 9 11 -13 11 tnt air
+    set air 8,-11,10 8,-10,10 12,-11,10 12,-10,10 10,-11,8 10,-10,8 10,-11,12 10,-10,12
+    set chiseled_sandstone 7,-10,10 13,-10,10 10,-10,7 10,-10,13
+    set cut_sandstone 7,-11,10 13,-11,10 10,-11,7 10,-11,13
+    """
+
+const CELLAR_WALLS: str = """
+    solid 13 -3 10 13 -3 15 cut_sandstone
+    solid 19 -3 10 19 -3 15 cut_sandstone
+    solid 13 -3 10 19 -3 11 cut_sandstone
+    solid 13 -3 16 19 -3 16 cut_sandstone
+    solid 13 -2 10 13 -2 15 chiseled_sandstone
+    solid 19 -2 10 19 -2 15 chiseled_sandstone
+    solid 13 -2 10 19 -2 11 chiseled_sandstone
+    solid 13 -2 16 19 -2 16 chiseled_sandstone
+    solid 13 -1 10 13 -1 15 cut_sandstone
+    solid 19 -1 10 19 -1 15 cut_sandstone
+    solid 13 -1 10 19 -1 11 cut_sandstone
+    solid 13 -1 16 19 -1 16 cut_sandstone
+    """
+
+const CELLAR_FLOOR: str = """
+    set blue_terracotta 16,-4,13
+    set orange_terracotta 17,-4,12 17,-4,14 15,-4,12 15,-4,14 18,-4,13 14,-4,13 16,-4,15 16,-4,11 19,-4,13 13,-4,13 16,-4,16 16,-4,10
+    set cut_sandstone 20,-3,13 12,-3,13 16,-3,9
+    set chiseled_sandstone 20,-2,13 12,-2,13 16,-2,9
+    """
+
+const JUNGLE: str = """
+    mix 0 -4 0 11 0 14
+    mix 2 1 2 9 2 2
+    mix 2 1 12 9 2 12
+    mix 2 1 3 2 2 11
+    mix 9 1 3 9 2 11
+    mix 1 3 1 10 6 1
+    mix 1 3 13 10 6 13
+    mix 1 3 2 1 6 12
+    mix 10 3 2 10 6 12
+    mix 2 3 2 9 3 12
+    mix 2 6 2 9 6 12
+    mix 3 7 3 8 7 11
+    mix 4 8 4 7 8 10
+    air 3 1 3 8 2 11
+    air 4 3 6 7 3 9
+    air 2 4 2 9 5 12
+    air 4 6 5 7 6 9
+    air 5 7 6 6 7 8
+    air 5 1 2 6 2 2
+    air 5 2 12 6 2 12
+    air 5 5 1 6 5 1
+    air 5 5 13 6 5 13
+    set air 1,5,5 10,5,5 1,5,9 10,5,9
+    mix 2 4 0 2 5 0
+    mix 4 4 0 4 5 0
+    mix 7 4 0 7 5 0
+    mix 9 4 0 9 5 0
+    mix 2 4 14 2 5 14
+    mix 4 4 14 4 5 14
+    mix 7 4 14 7 5 14
+    mix 9 4 14 9 5 14
+    mix 5 6 0 6 6 0
+    mix 0 4 2 0 5 2
+    mix 0 4 4 0 5 4
+    mix 0 4 6 0 5 6
+    mix 0 4 8 0 5 8
+    mix 0 4 10 0 5 10
+    mix 0 4 12 0 5 12
+    mix 0 6 5 0 6 5
+    mix 0 6 9 0 6 9
+    mix 11 4 2 11 5 2
+    mix 11 4 4 11 5 4
+    mix 11 4 6 11 5 6
+    mix 11 4 8 11 5 8
+    mix 11 4 10 11 5 10
+    mix 11 4 12 11 5 12
+    mix 11 6 5 11 6 5
+    mix 11 6 9 11 6 9
+    mix 2 7 2 2 9 2
+    mix 9 7 2 9 9 2
+    mix 2 7 12 2 9 12
+    mix 9 7 12 9 9 12
+    mix 4 9 4 4 9 4
+    mix 7 9 4 7 9 4
+    mix 4 9 10 4 9 10
+    mix 7 9 10 7 9 10
+    mix 5 9 7 6 9 7
+    set cobblestone_stairs[facing=north] 5,9,6 6,9,6 4,0,0 5,0,0 6,0,0 7,0,0 4,1,8 4,2,9 4,3,10 7,1,8 7,2,9 7,3,10
+    set cobblestone_stairs[facing=south] 5,9,8 6,9,8
+    mix 4 1 9 4 1 9
+    mix 7 1 9 7 1 9
+    mix 4 1 10 7 2 10
+    mix 5 4 5 6 4 5
+    set cobblestone_stairs[facing=east] 4,4,5
+    set cobblestone_stairs[facing=west] 7,4,5
+    set cobblestone_stairs[facing=south] 5,0,6 6,0,6
+    air 5 0 7 6 0 9
+    set cobblestone_stairs[facing=south] 5,-1,7 6,-1,7
+    air 5 -1 8 6 -1 10
+    set cobblestone_stairs[facing=south] 5,-2,8 6,-2,8
+    air 5 -2 9 6 -2 11
+    set cobblestone_stairs[facing=south] 5,-3,9 6,-3,9
+    air 5 -3 10 6 -3 12
+    air 1 -3 12 10 -1 13
+    air 1 -3 1 3 -1 13
+    air 1 -3 1 9 -1 5
+    mix 1 -3 1 1 -2 1
+    mix 1 -3 3 1 -2 3
+    mix 1 -3 5 1 -2 5
+    mix 1 -3 7 1 -2 7
+    mix 1 -3 9 1 -2 9
+    mix 1 -3 11 1 -2 11
+    mix 1 -3 13 1 -2 13
+    mix 1 -1 2 3 -1 2
+    mix 1 -1 4 3 -1 4
+    mix 1 -1 6 3 -1 6
+    mix 1 -1 8 3 -1 8
+    mix 1 -1 10 3 -1 10
+    mix 1 -1 12 3 -1 12
+    mix 2 -2 1 5 -2 1
+    mix 7 -2 1 9 -2 1
+    mix 6 -3 1 6 -3 1
+    mix 6 -1 1 6 -1 1
+    set tripwire_hook[facing=east,attached=true] 1,-3,8
+    set tripwire_hook[facing=west,attached=true] 4,-3,8
+    set tripwire[east=true,west=true,attached=true] 2,-3,8 3,-3,8
+    set redstone_wire[north=side,south=side] 5,-3,7 5,-3,6 5,-3,5 5,-3,4 5,-3,3 5,-3,2
+    set redstone_wire[north=side,west=side] 5,-3,1
+    set redstone_wire[east=side,west=side] 4,-3,1
+    set mossy_cobblestone 3,-3,1
+    """
+
+const JUNGLE_ARROWS: str = """
+    set vine[south=true] 3,-2,2
+    set tripwire_hook[facing=north,attached=true] 7,-3,1
+    set tripwire_hook[facing=south,attached=true] 7,-3,5
+    set tripwire[north=true,south=true,attached=true] 7,-3,2 7,-3,3 7,-3,4
+    set redstone_wire[east=side,west=side] 8,-3,6
+    set redstone_wire[west=side,south=side] 9,-3,6
+    set redstone_wire[north=side,south=up] 9,-3,5
+    set mossy_cobblestone 9,-3,4
+    set redstone_wire[north=side,south=side] 9,-2,4
+    """
+
+const JUNGLE_CHEST: str = """
+    set vine[east=true] 8,-1,3 8,-2,3
+    """
+
+const JUNGLE_LEVERS: str = """
+    set mossy_cobblestone 9,-3,2 8,-3,1 4,-3,5 5,-2,5 5,-1,5 6,-3,5 7,-2,5 7,-1,5 8,-3,5
+    mix 9 -1 1 9 -1 5
+    air 8 -3 8 10 -1 10
+    set chiseled_stone_bricks 8,-2,11 9,-2,11 10,-2,11
+    set lever[facing=north,face=wall] 8,-2,12 9,-2,12 10,-2,12
+    mix 8 -3 8 8 -3 10
+    mix 10 -3 8 10 -3 10
+    set mossy_cobblestone 10,-2,9
+    set redstone_wire[north=side,south=side] 8,-2,9 8,-2,10
+    set redstone_wire[north=side,south=side,east=side,west=side] 10,-1,9
+    set sticky_piston[facing=up] 9,-2,8
+    set sticky_piston[facing=west] 10,-2,8 10,-1,8
+    set repeater[facing=north] 10,-2,10
+    """
+
+const HUT: str = """
+    box 1 1 1 5 1 7 spruce_planks
+    box 1 4 2 5 4 7 spruce_planks
+    box 2 1 0 4 1 0 spruce_planks
+    box 2 2 2 3 3 2 spruce_planks
+    box 1 2 3 1 3 6 spruce_planks
+    box 5 2 3 5 3 6 spruce_planks
+    box 2 2 7 4 3 7 spruce_planks
+    box 1 0 2 1 3 2 oak_log
+    box 5 0 2 5 3 2 oak_log
+    box 1 0 7 1 3 7 oak_log
+    box 5 0 7 5 3 7 oak_log
+    set oak_fence 2,3,2 3,3,7 1,2,1 5,2,1
+    set air 1,3,4 5,3,4 5,3,5
+    set potted_red_mushroom 1,3,5
+    set crafting_table 3,2,6
+    set cauldron 4,2,6
+    box 0 4 1 6 4 1 spruce_stairs[facing=north]
+    box 0 4 2 0 4 7 spruce_stairs[facing=east]
+    box 6 4 2 6 4 7 spruce_stairs[facing=west]
+    box 0 4 8 6 4 8 spruce_stairs[facing=south]
+    set spruce_stairs[facing=north,shape=outer_right] 0,4,1
+    set spruce_stairs[facing=north,shape=outer_left] 6,4,1
+    set spruce_stairs[facing=south,shape=outer_left] 0,4,8
+    set spruce_stairs[facing=south,shape=outer_right] 6,4,8
+    down oak_log 1,-1,2 5,-1,2 1,-1,7 5,-1,7
+    """
+
+fn frame(p: minecraft.small_structures.Part, area: minecraft.structure_template.Box, facing: minecraft.block.Side) -> minecraft.structure_piece.Frame {
+    minecraft.structure_piece.Frame { box: p.box, area: area, facing: .Some(facing), style: .Moss }
+}
+
+fn settle(mut p: minecraft.small_structures.Part, height: i32, offset: i32) { p.box = p.box.up(height - p.box.min_y + offset) }
+
+fn on_lowest(l: minecraft.level.Level, box: minecraft.structure_template.Box) -> i32 {
+    let lowest = l.terrain.generator.world_min_y + l.terrain.generator.world_height
+    for z in box.min_z..=box.max_z {
+        for x in box.min_x..=box.max_x { lowest = std.num.min(lowest, l.height(.MotionBlockingNoLeaves, x, z)) }
+    }
+    lowest
+}
+
+fn on_average(l: minecraft.level.Level, box: minecraft.structure_template.Box, area: minecraft.structure_template.Box) -> Option<i32> {
+    let total: i32 = 0
+    let count: i32 = 0
+    for z in box.min_z..=box.max_z {
+        for x in box.min_x..=box.max_x {
+            if !area.has(minecraft.structure_template.Pos { x: x, y: 64, z: z }) { continue }
+            total += l.height(.MotionBlockingNoLeaves, x, z)
+            count += 1
+        }
+    }
+    if count == 0 { .None } else { .Some(total / count) }
+}
+
+fn seeded(l: minecraft.level.Level, p: minecraft.pos.Pos) -> minecraft.random.RandomSource {
+    let base = minecraft.random.RandomSource.legacy(l.terrain.structures.placements.seed)
+    base.fork_positional().at(p.x, p.y, p.z)
+}
+
+fn packed(p: minecraft.pos.Pos) -> i64 { ((p.x.to_i64() & 0x3FFFFFF) << 38) | ((p.z.to_i64() & 0x3FFFFFF) << 12) | (p.y.to_i64() & 0xFFF) }
+
+fn suspicious(mut l: minecraft.level.Level, area: minecraft.structure_template.Box, p: minecraft.pos.Pos) {
+    if !area.has(minecraft.structure_template.local(p)) { return }
+    let sand = minecraft.structure_piece.state(l, "suspicious_sand")
+    let _ = l.set(p, sand)
+    minecraft.structure_piece.loot_with(mut l, p, "minecraft:archaeology/desert_pyramid", packed(p))
+}
+
+pub fn desert(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut p: minecraft.small_structures.Part,
+    mut s: minecraft.small_structures.Scattered, area: minecraft.structure_template.Box,
+) {
+    let offset = -random.next_int_bounded(3)
+    if s.height < 0 {
+        s.height = on_lowest(l, p.box)
+        settle(mut p, s.height, offset)
+    }
+    let f = frame(p, area, s.facing)
+    let sand = minecraft.structure_piece.state(l, "sand")
+    let sandstone = minecraft.structure_piece.state(l, "sandstone")
+    f.draw(mut l, mut random, PYRAMID_BASE)
+    for x in 0..21i32 {
+        for z in 0..21i32 { f.down(mut l, x, -5, z, sandstone) }
+    }
+    f.draw(mut l, mut random, PYRAMID)
+    for side in minecraft.survival.HORIZONTAL {
+        let i: u64 = match side {
+            .South => 0,
+            .West => 1,
+            .North => 2,
+            _ => 3,
+        }
+        if s.done[i] { continue }
+        let step = minecraft.survival.step(side)
+        s.done[i] = f.chest(mut l, mut random, 10 + step.x * 2, -11, 10 + step.z * 2, "minecraft:chests/desert_pyramid")
+    }
+    f.draw(mut l, mut random, "set sandstone_stairs[facing=west] 13,-1,17 14,-2,17 15,-3,17")
+    let left = l.random.next_boolean()
+    f.draw(mut l, mut random, "set sand 12,0,17 13,0,17 14,0,17 15,0,17 16,0,17 14,-1,17 15,-2,17 16,-3,17")
+    f.set(mut l, 15, -1, 17, if left { sand } else { sandstone })
+    f.set(mut l, 16, -1, 17, if left { sandstone } else { sand })
+    f.set(mut l, 16, -2, 17, sandstone)
+    f.draw(mut l, mut random, CELLAR_WALLS)
+    for x in 14..=18i32 {
+        for z in 11..=15i32 {
+            let fallen = l.random.next_float() < 0.33
+            f.set(mut l, x, 0, z, if fallen { sandstone } else { sand })
+        }
+    }
+    let roof = seeded(l, f.at(14, 0, 11))
+    let roof_x = roof.next_int_between_inclusive(14, 18)
+    let roof_z = roof.next_int_between_inclusive(11, 15)
+    f.draw(mut l, mut random, CELLAR_FLOOR)
+    suspicious(mut l, area, f.at(roof_x, 0, roof_z))
+    let places: Vec<minecraft.pos.Pos> = []
+    for y in -3..=-1i32 {
+        for x in 14..=18i32 {
+            for z in 11..=15i32 { places.push(f.at(x, y, z)) }
+        }
+        if y == -1 { break }
+        for c in [(19i32, 13i32), (13, 13), (16, 16), (16, 10)] { places.push(f.at(c.0, y, c.1)) }
+    }
+    places.sort_by { a, b => if a.y != b.y { a.y.cmp(b.y) } else if a.z != b.z { a.z.cmp(b.z) } else { a.x.cmp(b.x) } }
+    let center = p.box.center().global()
+    let order = seeded(l, center)
+    for left in 0..places.len() - 1 {
+        let i = places.len() - 1 - left
+        let j = order.next_int_bounded((i + 1).to_i32()).to_u64()
+        let taken = places[i]
+        places[i] = places[j]
+        places[j] = taken
+    }
+    let most = (5 + order.next_int_bounded(3)).to_u64()
+    for i in 0..places.len() {
+        if i < most { suspicious(mut l, area, places[i]) } else if f.has(places[i]) { let _ = l.set(places[i], sand) }
+    }
+}
+
+pub fn jungle(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut p: minecraft.small_structures.Part,
+    mut s: minecraft.small_structures.Scattered, area: minecraft.structure_template.Box,
+) {
+    if s.height < 0 {
+        let .Some(height) = on_average(l, p.box, area) else { return }
+        s.height = height
+        settle(mut p, height, 0)
+    }
+    let f = frame(p, area, s.facing)
+    let arrows = "minecraft:chests/jungle_temple_dispenser"
+    let table = "minecraft:chests/jungle_temple"
+    f.draw(mut l, mut random, JUNGLE)
+    if !s.done[2] { s.done[2] = f.dispenser(mut l, mut random, 3, -2, 1, "north", arrows) }
+    f.draw(mut l, mut random, JUNGLE_ARROWS)
+    if !s.done[3] { s.done[3] = f.dispenser(mut l, mut random, 9, -2, 3, "west", arrows) }
+    f.draw(mut l, mut random, JUNGLE_CHEST)
+    if !s.done[0] { s.done[0] = f.chest(mut l, mut random, 8, -3, 3, table) }
+    f.draw(mut l, mut random, JUNGLE_LEVERS)
+    if !s.done[1] { s.done[1] = f.chest(mut l, mut random, 9, -3, 10, table) }
+}
+
+pub fn hut(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut p: minecraft.small_structures.Part,
+    mut s: minecraft.small_structures.Scattered, area: minecraft.structure_template.Box,
+) {
+    if s.height < 0 {
+        let .Some(height) = on_average(l, p.box, area) else { return }
+        s.height = height
+        settle(mut p, height, 0)
+    }
+    let f = frame(p, area, s.facing)
+    f.draw(mut l, mut random, HUT)
+    let inside = f.at(2, 2, 5)
+    if !f.has(inside) { return }
+    for i in 0..2u64 {
+        if s.done[i] { continue }
+        s.done[i] = true
+        minecraft.structure_piece.spawn(mut l, if i == 0 { "witch" } else { "cat" }, inside)
+    }
+}
+
+fn is_liquid(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    minecraft.structure_piece.named(l, p, "water") || minecraft.structure_piece.named(l, p, "lava")
+}
+
+pub fn treasure(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, mut p: minecraft.small_structures.Part, area: minecraft.structure_template.Box,
+) {
+    let at = minecraft.pos.at(p.box.min_x, l.height(.OceanFloorWg, p.box.min_x, p.box.min_z), p.box.min_z)
+    while at.y > l.terrain.generator.world_min_y {
+        let below = l.get(at.below())
+        let ground = false
+        for name in ["sandstone", "stone", "andesite", "granite", "diorite"] { ground = ground || minecraft.structure_piece.named(l, at.below(), name) }
+        if !ground {
+            at = at.below()
+            continue
+        }
+        let own = l.get(at)
+        let soft = if own.is_air() || is_liquid(l, at) { minecraft.structure_piece.state(l, "sand") } else { own }
+        for side in minecraft.structure_piece.SIDES {
+            let q = at.plus(minecraft.survival.step(side))
+            if !l.is_air(q) && !is_liquid(l, q) { continue }
+            let hollow = l.is_air(q.below()) || is_liquid(l, q.below())
+            let _ = l.set(q, if hollow && side != .Up { below } else { soft })
+        }
+        p.box = minecraft.structure_template.Box.of_corners(minecraft.structure_template.local(at), minecraft.structure_template.local(at))
+        let _ = minecraft.structure_piece.chest_at(mut l, mut random, area, at, "minecraft:chests/buried_treasure")
+        return
+    }
+}

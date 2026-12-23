@@ -226,6 +226,21 @@ pub fn Structures.start(s: Structures, set: u64, x: i32, z: i32) -> Option<view 
     if known is .Some(v) { .Some(v) } else { .None }
 }
 
+pub fn Structures.keep(mut s: Structures, set: u64, x: i32, z: i32, move pieces: Pieces) {
+    let kept = s.starts[set].remove(chunk_key(x, z)) ?? .None
+    if kept is .Some(start) {
+        s.starts[set].insert(chunk_key(x, z), .Some(Start { structure: start.structure, x: x, z: z, box: start.box, pieces: move pieces }))
+    }
+}
+
+pub fn Start.first_box(s: Start) -> minecraft.structure_template.Box {
+    match s.pieces {
+        .Jigsaw(pieces) => pieces[0].box,
+        .Stronghold(pieces) => pieces[0].box,
+        .Small(parts) => parts[0].box,
+    }
+}
+
 pub fn Structures.adapts(s: Structures, set: u64) -> bool {
     for c in s.placements.sets[set].choices {
         if s.list[c.structure].kind is .Other(_) { continue }

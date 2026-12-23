@@ -11,6 +11,8 @@ pub const TEMPLATES: [str; 19] = [
     "bridge_steep_stairs", "bridge_gentle_stairs", "ship",
 ]
 
+const KEEPING: Vec<str> = ["second_floor_1", "third_floor_1", "second_floor_2", "third_floor_2", "second_roof"]
+
 @derive(Copy, Eq)
 enum Section { House, Tower, Bridge, FatTower }
 
@@ -163,6 +165,9 @@ pub fn generate(
     last = c.add(mut pieces, last, at(-1, 8, -1), "third_roof", turn)
     let _ = c.recurse(mut r, .Tower, 1, last, at(0, 0, 0), mut pieces)
     let out: Vec<minecraft.small_structures.Part> = []
-    for p in pieces { out.push(minecraft.small_structures.Part { template: p.name.clone(), box: p.box }) }
+    for p in pieces { out.push(minecraft.small_structures.Part {
+        template: p.name.clone(), box: p.box, at: p.at, turn: minecraft.structure_template.ROTATIONS[p.turn.to_u64()]
+        look: .City { whole: !KEEPING.contains(p.name) }
+    }) }
     out
 }

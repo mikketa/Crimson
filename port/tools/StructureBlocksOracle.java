@@ -109,7 +109,7 @@ class StructureBlocksOracle {
         for (int x = box.minX() >> 4; x <= box.maxX() >> 4; x++) for (int z = box.minZ() >> 4; z <= box.maxZ() >> 4; z++) {
             if (done++ >= most) continue;
             ChunkPos pos = new ChunkPos(x, z);
-            WorldGenRegion region = new WorldGenRegion(level, StaticCache2D.create(x, z, 1, (cx, cz) -> new Held(new ChunkPos(cx, cz))), step, CHUNKS.get(pos.pack()));
+            WorldGenRegion region = new WorldGenRegion(level, StaticCache2D.create(x, z, 2, (cx, cz) -> new Held(new ChunkPos(cx, cz))), step, CHUNKS.get(pos.pack()));
             random.setFeatureSeed(x * 341873128712L + z * 132897987541L, 3, 4);
             BoundingBox area = new BoundingBox(x * 16, level.getMinY() + 1, z * 16, x * 16 + 15, level.getMaxY(), z * 16 + 15);
             s.placeInChunk(region, world, world.generator, random, area, pos);

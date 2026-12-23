@@ -1,0 +1,351 @@
+// Port of the pieces made of one structure file: IglooPieces, ShipwreckPieces, OceanRuinPieces, RuinedPortalPiece, NetherFossilPieces and
+// EndCityPieces, on top of TemplateStructurePiece. What a piece learns about the ground stays with it for the next chunks.
+namespace minecraft.template_pieces
+
+@derive(Copy)
+pub struct Sets { fixed: u64, ice: u64 }
+
+const DRY: f32 = 0.07
+const SPREAD: [f32; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2]
+
+struct Marker { at: minecraft.pos.Pos, text: str }
+
+fn settings(p: minecraft.small_structures.Part, area: minecraft.structure_template.Box) -> minecraft.structure_template.Settings {
+    minecraft.structure_template.Settings {
+        turn: p.turn, box: area, mirror: if p.mirrored { .FrontBack } else { .None }, pivot: p.pivot, soaks: !(p.look is .Igloo)
+        guests: !(p.look is .City { .. })
+    }
+}
+
+fn swap(
+    s: minecraft.block.States, from: str, to: str, chance: f32 = 2.0,
+) -> minecraft.processors.Rule {
+    let block = s.block(s.intern(from))
+    let input: minecraft.processors.Check = if chance > 1.0 { .Block(block) } else { .Chance { block: block, chance: chance } }
+    minecraft.processors.Rule { input: move input, place: .Always, line: .None, output: s.intern(to), loot: "" }
+}
+
+fn processors(l: minecraft.level.Level, look: minecraft.small_structures.Look, sets: Sets) -> Vec<minecraft.processors.Processor> {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let bare = minecraft.processors.ignoring(l, ["air", "structure_block"])
+    let full = minecraft.processors.ignoring(l, ["structure_block"])
+    match look {
+        .Igloo => [move full],
+        .City { whole } => [if whole { move full } else { move bare }],
+        .Ruin { warm, integrity, .. } => {
+            let found = if warm { swap(s, "sand", "suspicious_sand") } else { swap(s, "gravel", "suspicious_gravel") }
+            found.loot = if warm { "minecraft:archaeology/ocean_ruin_warm" } else { "minecraft:archaeology/ocean_ruin_cold" }
+            [.Rot { set: .None, integrity: integrity }, move bare, .Capped { inner: [.Rules([move found])], limit: .Constant(5) }]
+        },
+        .Portal(w) => {
+            let rules: Vec<minecraft.processors.Rule> = [swap(s, "gold_block", "air", 0.3)]
+            rules.push(if w.vertical == .OnOceanFloor { swap(s, "lava", "magma_block") } else if w.cold { swap(s, "lava", "netherrack") } else {
+                swap(s, "lava", "magma_block", 0.2)
+            })
+            if !w.cold { rules.push(swap(s, "netherrack", "magma_block", DRY)) }
+            let out: Vec<minecraft.processors.Processor> = [
+                if w.airy { move full } else { move bare }, .Rules(move rules), .Age(w.mossiness), .Protected(sets.fixed), .Lava,
+            ]
+            if w.blackstone { out.push(.Blackstone) }
+            out
+        },
+        _ => [move bare],
+    }
+}
+
+fn markers(b: minecraft.structure_template.Body, l: minecraft.level.Level, at: minecraft.structure_template.Pos, s: minecraft.structure_template.Settings) -> Vec<Marker> {
+    let out: Vec<Marker> = []
+    for c in b.palettes[b.palette(at)] {
+        if c.nbt == 0 || l.terrain.generator.states.name(c.state) != "minecraft:structure_block" { continue }
+        let p = s.moved(c.pos).plus(at)
+        let data: view minecraft.nbt.Compound = b.nbts[(c.nbt - 1).to_u64()]
+        if !s.box.has(p) || minecraft.structure_template.text_of(data, "mode", "") != "DATA" { continue }
+        out.push(Marker { at: p.global(), text: minecraft.structure_template.text_of(data, "metadata", "") })
+    }
+    out
+}
+
+fn mark(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.small_structures.Part, area: minecraft.structure_template.Box,
+    m: Marker,
+) {
+    match p.look {
+        .Igloo => {
+            if m.text != "chest" { return }
+            let _ = l.set(m.at, minecraft.block.AIR)
+            if minecraft.structure_piece.named(l, m.at.below(), "chest") {
+                minecraft.structure_piece.loot(mut l, mut random, m.at.below(), "minecraft:chests/igloo_chest")
+            }
+        },
+        .Wreck { .. } => {
+            if !m.text.ends_with("_chest") { return }
+            let kind = m.text[0..m.text.len() - 6]
+            minecraft.structure_piece.loot(mut l, mut random, m.at.below(), "minecraft:chests/shipwreck_$kind")
+        },
+        .Ruin { large, .. } => {
+            let water = l.terrain.generator.states.fluid(l.get(m.at)).kind
+            if m.text == "chest" {
+                let wet = water == .Water || water == .FlowingWater
+                let chest = minecraft.structure_piece.state(l, "chest[waterlogged=$wet]")
+                let _ = l.set(m.at, chest)
+                minecraft.structure_piece.loot(mut l, mut random, m.at, if large { "minecraft:chests/underwater_ruin_big" } else {
+                    "minecraft:chests/underwater_ruin_small"
+                })
+            } else if m.text == "drowned" {
+                minecraft.structure_piece.spawn(mut l, "drowned", m.at)
+                let _ = l.set(m.at, if m.at.y > l.world.sea_level { minecraft.block.AIR } else { minecraft.block.WATER })
+            }
+        },
+        .City { .. } => {
+            if m.text.starts_with("Chest") {
+                if area.has(minecraft.structure_template.local(m.at.below())) {
+                    minecraft.structure_piece.loot(mut l, mut random, m.at.below(), "minecraft:chests/end_city_treasure")
+                }
+            } else if m.text.starts_with("Sentry") {
+                minecraft.structure_piece.spawn(mut l, "shulker", m.at)
+            } else if m.text.starts_with("Elytra") {
+                minecraft.structure_piece.spawn(mut l, "item_frame", m.at)
+            }
+        },
+        _ => {},
+    }
+}
+
+fn lay(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, bodies: Map<str, minecraft.structure_template.Body>, sets: Sets,
+    mut p: minecraft.small_structures.Part, area: minecraft.structure_template.Box, reference: minecraft.structure_template.Pos,
+) {
+    let name = if p.look is .City { .. } { "minecraft:end_city/${p.template}" } else { p.template.clone() }
+    let .Some(body) = bodies.get_view(name) else { return }
+    let s = settings(p, area)
+    p.box = minecraft.small_structures.template_box(body.size, p.at, p.turn, p.pivot, p.mirrored)
+    let all = processors(l, p.look, sets)
+    let chain: Vec<u64> = []
+    for i in 0..all.len() { chain.push(i) }
+    if !body.place(mut l, mut random, p.at, reference, s, all, chain) { return }
+    for m in markers(body, l, p.at, s) { mark(mut l, mut random, p, area, m) }
+    for c in body.palettes[body.palette(p.at)] {
+        if c.nbt == 0 || l.terrain.generator.states.name(c.state) != "minecraft:jigsaw" { continue }
+        let at = s.moved(c.pos).plus(p.at)
+        if !area.has(at) { continue }
+        let data: view minecraft.nbt.Compound = body.nbts[(c.nbt - 1).to_u64()]
+        let state = minecraft.structure_piece.state(l, minecraft.structure_template.text_of(data, "final_state", "minecraft:air"))
+        let _ = l.set(at.global(), state)
+    }
+}
+
+fn wreck_height(
+    l: minecraft.level.Level, mut random: minecraft.random.RandomSource, at: minecraft.structure_template.Pos, size: minecraft.structure_template.Pos,
+    beached: bool,
+) -> i32 {
+    let map: minecraft.level.Heightmap = if beached { .WorldSurfaceWg } else { .OceanFloorWg }
+    let lowest = l.terrain.generator.world_min_y + l.terrain.generator.world_height
+    let total: i32 = 0
+    for z in at.z..at.z + size.z {
+        for x in at.x..at.x + size.x {
+            let found = l.height(map, x, z)
+            total += found
+            lowest = std.num.min(lowest, found)
+        }
+    }
+    if beached { lowest - size.y / 2 - random.next_int_bounded(3) } else { total / (size.x * size.z) }
+}
+
+fn ruin_height(l: minecraft.level.Level, sets: Sets, at: minecraft.structure_template.Pos, corner: minecraft.structure_template.Pos) -> i32 {
+    let lowest: i32 = 512
+    let hollow: i32 = 0
+    let b = minecraft.structure_template.Box.of_corners(at, corner)
+    for z in b.min_z..=b.max_z {
+        for x in b.min_x..=b.max_x {
+            let p = minecraft.pos.at(x, at.y - 1, z)
+            while p.y > l.terrain.generator.world_min_y + 1 {
+                let state = l.get(p)
+                let fluid = l.terrain.generator.states.fluid(state).kind
+                if !state.is_air() && fluid != .Water && fluid != .FlowingWater && !l.traits.has(sets.ice, state) { break }
+                p = p.below()
+            }
+            lowest = std.num.min(lowest, p.y)
+            if p.y < at.y - 3 { hollow += 1 }
+        }
+    }
+    let width = b.max_x - b.min_x
+    if at.y - 1 - lowest > 2 && hollow > width - 2 { lowest + 1 } else { at.y }
+}
+
+fn yields(l: minecraft.level.Level, sets: Sets, w: minecraft.small_structures.Worn, p: minecraft.pos.Pos) -> bool {
+    let state = l.get(p)
+    state != minecraft.block.AIR && !minecraft.structure_piece.named(l, p, "obsidian") && !l.traits.has(sets.fixed, state)
+        && (w.vertical == .InNether || !minecraft.structure_piece.named(l, p, "lava"))
+}
+
+fn burn(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, sets: Sets, w: minecraft.small_structures.Worn, p: minecraft.pos.Pos,
+) {
+    if !yields(l, sets, w, p) { return }
+    let state = minecraft.structure_piece.state(l, if !w.cold && random.next_float() < DRY { "magma_block" } else { "netherrack" })
+    let _ = l.set(p, state)
+}
+
+fn drip(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, sets: Sets, w: minecraft.small_structures.Worn, from: minecraft.pos.Pos,
+) {
+    let p = from
+    burn(mut l, mut random, sets, w, p)
+    for _ in 0..8i32 {
+        if random.next_float() >= 0.5 { break }
+        p = p.below()
+        burn(mut l, mut random, sets, w, p)
+    }
+}
+
+fn grow_leaves(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos) {
+    if random.next_float() >= 0.5 || !minecraft.structure_piece.named(l, p, "netherrack") || !l.is_air(p.above()) { return }
+    let leaves = minecraft.structure_piece.state(l, "jungle_leaves[persistent=true]")
+    let _ = l.set(p.above(), leaves)
+}
+
+fn is_face_full(l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
+    let state = l.get(p)
+    let s: view minecraft.block.States = l.terrain.generator.states
+    if s.full_collision(state) { return true }
+    !minecraft.structure_piece.named(l, p, "mud") && !minecraft.structure_piece.named(l, p, "soul_sand") && s.sturdy(state, side, .Full)
+}
+
+fn grow_vine(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos) {
+    if l.is_air(p) || minecraft.structure_piece.named(l, p, "vine") { return }
+    let side = minecraft.survival.HORIZONTAL[random.next_int_bounded(4).to_u64()]
+    let beside = p.plus(minecraft.survival.step(side))
+    if !l.is_air(beside) || !is_face_full(l, p, side) { return }
+    let vine = minecraft.structure_piece.state(l, "vine[${minecraft.survival.side_name(minecraft.survival.opposite(side))}=true]")
+    let _ = l.set(beside, vine)
+}
+
+fn spread(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, sets: Sets, w: minecraft.small_structures.Worn,
+    box: minecraft.structure_template.Box,
+) {
+    let follows = w.vertical == .OnLand || w.vertical == .OnOceanFloor
+    let center = box.center()
+    let width = (box.max_x - box.min_x + 1 + box.max_z - box.min_z + 1) / 2
+    let shift = random.next_int_bounded(std.num.max(1, 8 - width / 2))
+    let map: minecraft.level.Heightmap = if w.vertical == .OnOceanFloor { .OceanFloorWg } else { .WorldSurfaceWg }
+    for x in center.x - 14..=center.x + 14 {
+        for z in center.z - 14..=center.z + 14 {
+            let away = (x - center.x).abs() + (z - center.z).abs() + shift
+            if away >= 14 || random.next_double() >= SPREAD[away.to_u64()].to_f64() { continue }
+            let surface = l.height(map, x, z) - 1
+            let p = minecraft.pos.at(x, if follows { surface } else { std.num.min(box.min_y, surface) }, z)
+            if (p.y - box.min_y).abs() > 3 || !yields(l, sets, w, p) { continue }
+            burn(mut l, mut random, sets, w, p)
+            if w.overgrown { grow_leaves(mut l, mut random, p) }
+            drip(mut l, mut random, sets, w, p.below())
+        }
+    }
+}
+
+fn portal(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, bodies: Map<str, minecraft.structure_template.Body>, sets: Sets,
+    mut p: minecraft.small_structures.Part, area: minecraft.structure_template.Box, reference: minecraft.structure_template.Pos,
+    w: minecraft.small_structures.Worn,
+) {
+    let box = p.box
+    if !area.has(box.center()) { return }
+    lay(mut l, mut random, bodies, sets, mut p, area.union(box), reference)
+    spread(mut l, mut random, sets, w, box)
+    for x in box.min_x + 1..box.max_x {
+        for z in box.min_z + 1..box.max_z {
+            let at = minecraft.pos.at(x, box.min_y, z)
+            if minecraft.structure_piece.named(l, at, "netherrack") { drip(mut l, mut random, sets, w, at.below()) }
+        }
+    }
+    if !w.vines && !w.overgrown { return }
+    for z in box.min_z..=box.max_z {
+        for y in box.min_y..=box.max_y {
+            for x in box.min_x..=box.max_x {
+                let at = minecraft.pos.at(x, y, z)
+                if w.vines { grow_vine(mut l, mut random, at) }
+                if w.overgrown { grow_leaves(mut l, mut random, at) }
+            }
+        }
+    }
+}
+
+fn dry_ghast(mut l: minecraft.level.Level, box: minecraft.structure_template.Box, area: minecraft.structure_template.Box) {
+    let base = minecraft.random.RandomSource.legacy(l.terrain.structures.placements.seed)
+    let c = box.center()
+    let random = base.fork_positional().at(c.x, c.y, c.z)
+    if random.next_float() >= 0.5 { return }
+    let x = box.min_x + random.next_int_bounded(box.max_x - box.min_x + 1)
+    let z = box.min_z + random.next_int_bounded(box.max_z - box.min_z + 1)
+    let p = minecraft.pos.at(x, box.min_y, z)
+    if !l.is_air(p) || !area.union(box).has(minecraft.structure_template.local(p)) { return }
+    let turn = minecraft.small_structures.rotation(mut random)
+    let ghast = l.terrain.generator.states.turned(minecraft.structure_piece.state(l, "dried_ghast"), turn)
+    let _ = l.set(p, ghast)
+}
+
+pub fn place(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, bodies: Map<str, minecraft.structure_template.Body>, sets: Sets,
+    mut p: minecraft.small_structures.Part, area: minecraft.structure_template.Box, reference: minecraft.structure_template.Pos,
+) {
+    let look = p.look
+    match look {
+        .Plain => {},
+        .Desert(kept) => {
+            let s = kept
+            minecraft.scattered_pieces.desert(mut l, mut random, mut p, mut s, area)
+            p.look = .Desert(s)
+        },
+        .Jungle(kept) => {
+            let s = kept
+            minecraft.scattered_pieces.jungle(mut l, mut random, mut p, mut s, area)
+            p.look = .Jungle(s)
+        },
+        .Hut(kept) => {
+            let s = kept
+            minecraft.scattered_pieces.hut(mut l, mut random, mut p, mut s, area)
+            p.look = .Hut(s)
+        },
+        .Treasure => minecraft.scattered_pieces.treasure(mut l, mut random, mut p, area),
+        .Igloo => {
+            let kept = p.at
+            let s = settings(p, area)
+            let shift = if p.template.ends_with("middle") { minecraft.structure_template.Pos { x: 1, y: 0, z: -4 } } else if p.template.ends_with("bottom") {
+                minecraft.structure_template.Pos { x: 3, y: 0, z: 2 }
+            } else { minecraft.structure_template.Pos { x: 3, y: 0, z: 0 } }
+            let entrance = kept.plus(s.moved(shift))
+            p.at = kept.up(l.height(.WorldSurfaceWg, entrance.x, entrance.z) - 91)
+            lay(mut l, mut random, bodies, sets, mut p, area, reference)
+            if p.template.ends_with("top") {
+                let door = p.at.plus(s.moved(minecraft.structure_template.Pos { x: 3, y: 0, z: 5 })).global()
+                if !l.is_air(door.below()) && !minecraft.structure_piece.named(l, door.below(), "ladder") {
+                    let snow = minecraft.structure_piece.state(l, "snow_block")
+                    let _ = l.set(door, snow)
+                }
+            }
+            p.at = kept
+        },
+        .Wreck { beached, settled } => {
+            if !settled {
+                let .Some(body) = bodies.get_view(p.template) else { return }
+                p.at.y = wreck_height(l, mut random, p.at, body.size, beached)
+                p.look = .Wreck { beached: beached, settled: true }
+            }
+            lay(mut l, mut random, bodies, sets, mut p, area, reference)
+        },
+        .Ruin { .. } => {
+            let .Some(body) = bodies.get_view(p.template) else { return }
+            p.at.y = l.height(.OceanFloorWg, p.at.x, p.at.z)
+            let corner = p.turn.move_pos(minecraft.structure_template.Pos { x: body.size.x - 1, y: 0, z: body.size.z - 1 }).plus(p.at)
+            p.at.y = ruin_height(l, sets, p.at, corner)
+            lay(mut l, mut random, bodies, sets, mut p, area, reference)
+        },
+        .Portal(w) => portal(mut l, mut random, bodies, sets, mut p, area, reference, w),
+        .Fossil => {
+            let box = p.box
+            lay(mut l, mut random, bodies, sets, mut p, area.union(box), reference)
+            dry_ghast(mut l, box, area)
+        },
+        .City { .. } => lay(mut l, mut random, bodies, sets, mut p, area, reference),
+    }
+}

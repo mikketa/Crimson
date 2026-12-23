@@ -1,0 +1,262 @@
+// Port of net.minecraft.world.level.levelgen.structure.StructurePiece: blocks placed in the turned space of a piece, inside the chunk being made.
+// draw() reads a list of steps, one per line:
+//   box | solid <x0 y0 z0 x1 y1 z1> <edge> [inside], where solid leaves air alone
+//   air | mix <x0 y0 z0 x1 y1 z1>, where mix picks blocks with the style of the piece
+//   set | down <block> <x,y,z>...
+namespace minecraft.structure_piece
+
+@derive(Copy, Eq)
+pub enum Style { Plain, Moss, Bricks }
+
+pub struct Frame {
+    box: minecraft.structure_template.Box
+    area: minecraft.structure_template.Box
+    facing: Option<minecraft.block.Side>
+    style: Style = Style.Plain
+    keeps: Vec<str> = []
+}
+
+pub const SIDES: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.Down, minecraft.block.Side.Up, minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West,
+    minecraft.block.Side.East,
+]
+
+const JOINED: [str; 12] = [
+    "nether_brick_fence", "torch", "wall_torch", "oak_fence", "spruce_fence", "dark_oak_fence", "pale_oak_fence", "acacia_fence", "birch_fence",
+    "jungle_fence", "ladder", "iron_bars",
+]
+
+pub fn state(l: minecraft.level.Level, text: str) -> minecraft.block.State {
+    minecraft.structure_template.parse_state(l.terrain.generator.states, text) ?? minecraft.block.AIR
+}
+
+pub fn named(l: minecraft.level.Level, p: minecraft.pos.Pos, name: str) -> bool {
+    let own = l.terrain.generator.states.name(l.get(p))
+    own[10..own.len()] == name
+}
+
+pub fn Frame.at(f: Frame, x: i32, y: i32, z: i32) -> minecraft.pos.Pos {
+    let .Some(facing) = f.facing else { return minecraft.pos.at(x, y, z) }
+    match facing {
+        .North => minecraft.pos.at(f.box.min_x + x, f.box.min_y + y, f.box.max_z - z),
+        .South => minecraft.pos.at(f.box.min_x + x, f.box.min_y + y, f.box.min_z + z),
+        .West => minecraft.pos.at(f.box.max_x - z, f.box.min_y + y, f.box.min_z + x),
+        .East => minecraft.pos.at(f.box.min_x + z, f.box.min_y + y, f.box.min_z + x),
+        _ => minecraft.pos.at(x, f.box.min_y + y, z),
+    }
+}
+
+pub fn Frame.has(f: Frame, p: minecraft.pos.Pos) -> bool { f.area.has(minecraft.structure_template.local(p)) }
+
+pub fn Frame.turned(f: Frame, s: minecraft.block.States, state: minecraft.block.State) -> minecraft.block.State {
+    let .Some(facing) = f.facing else { return state }
+    let faced = if facing == .South || facing == .West { s.mirrored(state, .LeftRight) } else { state }
+    if facing == .West || facing == .East { s.turned(faced, .Clockwise90) } else { faced }
+}
+
+pub fn Frame.set(f: Frame, mut l: minecraft.level.Level, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let p = f.at(x, y, z)
+    if !f.has(p) { return }
+    if !f.keeps.is_empty() {
+        let own = l.terrain.generator.states.name(l.get(p))
+        if f.keeps.contains(own[10..own.len()].clone()) { return }
+    }
+    let turned = f.turned(l.terrain.generator.states, state)
+    let _ = l.set(p, turned)
+    let found = l.get(p)
+    if l.terrain.generator.states.fluid(found).kind != .Empty { l.schedule(p, found, true) }
+    let name = l.terrain.generator.states.name(turned)
+    for joined in JOINED {
+        if name[10..name.len()] == joined { l.mark(p) }
+    }
+}
+
+pub fn Frame.get(f: Frame, l: minecraft.level.Level, x: i32, y: i32, z: i32) -> minecraft.block.State {
+    let p = f.at(x, y, z)
+    if f.has(p) { l.get(p) } else { minecraft.block.AIR }
+}
+
+pub fn Frame.is_inside(f: Frame, l: minecraft.level.Level, x: i32, y: i32, z: i32) -> bool {
+    let p = f.at(x, y + 1, z)
+    f.has(p) && p.y < l.height(.OceanFloorWg, p.x, p.z)
+}
+
+fn on_edge(c: [i32; 6], x: i32, y: i32, z: i32) -> bool { y == c[1] || y == c[4] || x == c[0] || x == c[3] || z == c[2] || z == c[5] }
+
+pub fn Frame.fill(
+    f: Frame, mut l: minecraft.level.Level, c: [i32; 6], edge: minecraft.block.State, inside: minecraft.block.State, solid: bool = false,
+) {
+    for y in c[1]..=c[4] {
+        for x in c[0]..=c[3] {
+            for z in c[2]..=c[5] {
+                if solid && f.get(l, x, y, z).is_air() { continue }
+                f.set(mut l, x, y, z, if on_edge(c, x, y, z) { edge } else { inside })
+            }
+        }
+    }
+}
+
+fn Style.pick(s: Style, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, edge: bool) -> minecraft.block.State {
+    if s == .Moss { return state(l, if random.next_float() < 0.4 { "cobblestone" } else { "mossy_cobblestone" }) }
+    if !edge { return state(l, "cave_air") }
+    let at = random.next_float()
+    state(l, if at < 0.2 { "cracked_stone_bricks" } else if at < 0.5 { "mossy_stone_bricks" } else if at < 0.55 { "infested_stone_bricks" } else {
+        "stone_bricks"
+    })
+}
+
+pub fn Frame.mix(f: Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, c: [i32; 6], solid: bool = false) {
+    for y in c[1]..=c[4] {
+        for x in c[0]..=c[3] {
+            for z in c[2]..=c[5] {
+                if solid && f.get(l, x, y, z).is_air() { continue }
+                let picked = f.style.pick(l, mut random, on_edge(c, x, y, z))
+                f.set(mut l, x, y, z, picked)
+            }
+        }
+    }
+}
+
+pub fn Frame.scatter(
+    f: Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, chance: f32, c: [i32; 6], edge: minecraft.block.State,
+    inside: minecraft.block.State, solid: bool, indoors: bool,
+) {
+    for y in c[1]..=c[4] {
+        for x in c[0]..=c[3] {
+            for z in c[2]..=c[5] {
+                if random.next_float() > chance || (solid && f.get(l, x, y, z).is_air()) || (indoors && !f.is_inside(l, x, y, z)) { continue }
+                f.set(mut l, x, y, z, if on_edge(c, x, y, z) { edge } else { inside })
+            }
+        }
+    }
+}
+
+pub fn Frame.dome(f: Frame, mut l: minecraft.level.Level, c: [i32; 6], inside: minecraft.block.State, solid: bool) {
+    let wide = (c[3] - c[0] + 1).to_f32()
+    let high = (c[4] - c[1] + 1).to_f32()
+    let deep = (c[5] - c[2] + 1).to_f32()
+    let middle_x = c[0].to_f32() + wide / 2.0
+    let middle_z = c[2].to_f32() + deep / 2.0
+    for y in c[1]..=c[4] {
+        let dy = (y - c[1]).to_f32() / high
+        for x in c[0]..=c[3] {
+            let dx = (x.to_f32() - middle_x) / (wide * 0.5)
+            for z in c[2]..=c[5] {
+                let dz = (z.to_f32() - middle_z) / (deep * 0.5)
+                if solid && f.get(l, x, y, z).is_air() { continue }
+                if dx * dx + dy * dy + dz * dz <= 1.05 { f.set(mut l, x, y, z, inside) }
+            }
+        }
+    }
+}
+
+fn gives_way(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let found = l.get(p)
+    if found.is_air() { return true }
+    let own = l.terrain.generator.states.name(found)
+    match own[10..own.len()] {
+        "water" | "lava" | "bubble_column" | "glow_lichen" | "seagrass" | "tall_seagrass" => true,
+        _ => false,
+    }
+}
+
+pub fn Frame.down(f: Frame, mut l: minecraft.level.Level, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let p = f.at(x, y, z)
+    if !f.has(p) { return }
+    while gives_way(l, p) && p.y > l.terrain.generator.world_min_y + 1 {
+        let _ = l.set(p, state)
+        p = p.below()
+    }
+}
+
+pub fn reorient(l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft.block.State) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let beside: Option<minecraft.block.Side> = .None
+    for side in minecraft.survival.HORIZONTAL {
+        let q = p.plus(minecraft.survival.step(side))
+        if named(l, q, "chest") { return state }
+        if !s.solid_render(l.get(q)) { continue }
+        if beside.is_some() {
+            beside = .None
+            break
+        }
+        beside = .Some(side)
+    }
+    if beside is .Some(side) { return s.with(state, "facing", minecraft.survival.side_name(minecraft.survival.opposite(side))) }
+    let facing = minecraft.survival.side_in(s, state)
+    for turn in 0..3i32 {
+        if !s.solid_render(l.get(p.plus(minecraft.survival.step(facing)))) { break }
+        facing = if turn == 1 { minecraft.shapes.clockwise(facing) } else { minecraft.survival.opposite(facing) }
+    }
+    s.with(state, "facing", minecraft.survival.side_name(facing))
+}
+
+pub fn loot_with(mut l: minecraft.level.Level, p: minecraft.pos.Pos, table: str, seed: i64) {}
+
+pub fn loot(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, table: str) {
+    if minecraft.structure_template.holds_items(l.terrain.generator.states.name(l.get(p))) { loot_with(mut l, p, table, random.next_long()) }
+}
+
+pub fn chest_at(
+    mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box, p: minecraft.pos.Pos, table: str,
+    given: Option<minecraft.block.State> = .None,
+) -> bool {
+    if !area.has(minecraft.structure_template.local(p)) || named(l, p, "chest") { return false }
+    let placed = given ?? reorient(l, p, state(l, "chest"))
+    let _ = l.set(p, placed)
+    loot(mut l, mut random, p, table)
+    true
+}
+
+pub fn Frame.chest(
+    f: Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, x: i32, y: i32, z: i32, table: str,
+) -> bool {
+    chest_at(mut l, mut random, f.area, f.at(x, y, z), table)
+}
+
+pub fn Frame.dispenser(
+    f: Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, x: i32, y: i32, z: i32, facing: str, table: str,
+) -> bool {
+    let p = f.at(x, y, z)
+    if !f.has(p) || named(l, p, "dispenser") { return false }
+    f.set(mut l, x, y, z, state(l, "dispenser[facing=$facing]"))
+    loot(mut l, mut random, p, table)
+    true
+}
+
+pub fn spawner(mut l: minecraft.level.Level, p: minecraft.pos.Pos, mob: str) {
+    let placed = state(l, "spawner")
+    let _ = l.set(p, placed)
+}
+
+pub fn spawn(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) {}
+
+fn number(text: str) -> i32 { (std.text.parse_i64(text) ?? 0).to_i32() }
+
+fn six(words: Vec<str>) -> [i32; 6] {
+    let c: [i32; 6] = [0; 6]
+    for i in 0..6u64 { c[i] = number(words[i + 1]) }
+    c
+}
+
+pub fn Frame.draw(f: Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, steps: str) {
+    for line in steps.lines() {
+        let words: Vec<str> = []
+        for word in line.trim().split(" ") { if word != "" { words.push(word.clone()) } }
+        if words.is_empty() { continue }
+        match words[0] {
+            "box" | "solid" => f.fill(mut l, six(words), state(l, words[7]), state(l, words[words.len() - 1]), words[0] == "solid"),
+            "air" => f.fill(mut l, six(words), minecraft.block.AIR, minecraft.block.AIR),
+            "mix" => f.mix(mut l, mut random, six(words)),
+            _ => {
+                let placed = state(l, words[1])
+                for i in 2..words.len() {
+                    let c = words[i].split(",")
+                    if words[0] == "down" { f.down(mut l, number(c[0]), number(c[1]), number(c[2]), placed) } else {
+                        f.set(mut l, number(c[0]), number(c[1]), number(c[2]), placed)
+                    }
+                }
+            },
+        }
+    }
+}
