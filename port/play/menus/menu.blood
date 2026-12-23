@@ -1,0 +1,579 @@
+// Clicking in a menu: port of net.minecraft.world.inventory's AbstractContainerMenu, its slots, and the menus of the player, the crafting table, chests,
+// barrels, shulker boxes and furnaces, with what a bundle does when it is clicked. A stack is written back at once where the game changes it in place,
+// and only a slot that is set or taken from makes the crafting result again.
+// The recipe book, statistics and what a finished map becomes aren't ported.
+namespace minecraft.menu
+
+pub const OUTSIDE: i32 = -999
+const CLOSED: u64 = std.u64.MAX
+
+@derive(Copy, Eq)
+pub enum Input { Pickup, QuickMove, Swap, Clone, Throw, QuickCraft, PickupAll }
+
+@derive(Copy, Eq)
+pub enum Shape { Own, Crafting, Chest, Boxes, Oven }
+
+@derive(Copy, Eq)
+enum Role { Bag, Armor, Grid, Result, Stored, Boxed, Fuel, Baked }
+
+@derive(Copy)
+struct Place { role: Role, at: u64 }
+
+pub struct Menu {
+    shape: Shape
+    places: Vec<Place>
+    width: u64
+    grid: Vec<minecraft.item_stack.ItemStack>
+    result: minecraft.item_stack.ItemStack
+    carried: minecraft.item_stack.ItemStack
+    step: i32 = 0
+    way: i32 = 0
+    dragged: Vec<u64> = []
+    noisy: bool = false
+}
+
+fn Menu.new(shape: Shape, width: u64) -> Menu {
+    Menu {
+        shape: shape, places: [], width: width, grid: Vec.filled(width * width, minecraft.item_stack.nothing()), result: minecraft.item_stack.nothing()
+        carried: minecraft.item_stack.nothing()
+    }
+}
+
+fn Menu.add_places(mut m: Menu, role: Role, from: u64, to: u64) { for i in from..to { m.places.push(Place { role: role, at: i }) } }
+
+fn Menu.add_bag(mut m: Menu) {
+    m.add_places(Role.Bag, 9, 36)
+    m.add_places(Role.Bag, 0, 9)
+}
+
+pub fn Menu.own() -> Menu {
+    let m = Menu.new(Shape.Own, 2)
+    m.add_places(Role.Result, 0, 1)
+    m.add_places(Role.Grid, 0, 4)
+    for i in 0..4u64 { m.places.push(Place { role: Role.Armor, at: 39 - i }) }
+    m.add_bag()
+    m.add_places(Role.Bag, minecraft.store.OFFHAND, minecraft.store.OFFHAND + 1)
+    m
+}
+
+pub fn Menu.crafting() -> Menu {
+    let m = Menu.new(Shape.Crafting, 3)
+    m.add_places(Role.Result, 0, 1)
+    m.add_places(Role.Grid, 0, 9)
+    m.add_bag()
+    m
+}
+
+pub fn Menu.chest(size: u64) -> Menu {
+    let m = Menu.new(Shape.Chest, 0)
+    m.add_places(Role.Stored, 0, size)
+    m.add_bag()
+    m
+}
+
+pub fn Menu.shulker_box() -> Menu {
+    let m = Menu.new(Shape.Boxes, 0)
+    m.add_places(Role.Boxed, 0, 27)
+    m.add_bag()
+    m
+}
+
+pub fn Menu.furnace() -> Menu {
+    let m = Menu.new(Shape.Oven, 0)
+    m.add_places(Role.Stored, 0, 1)
+    m.add_places(Role.Fuel, 1, 2)
+    m.add_places(Role.Baked, 2, 3)
+    m.add_bag()
+    m
+}
+
+pub fn Menu.spot(m: Menu, i: u64) -> (i32, i32) {
+    let p = m.places[i]
+    let at = p.at.to_i32()
+    let top = if m.shape == Shape.Chest { (m.places.len().to_i32() - 36) / 9 * 18 + 31 } else { 84 }
+    match p.role {
+        .Bag => if at == 40 { (77, 62) } else if at < 9 { (8 + at * 18, top + 58) } else { (8 + at % 9 * 18, top + (at / 9 - 1) * 18) },
+        .Armor => (8, 8 + (39 - at) * 18),
+        .Result => if m.shape == Shape.Own { (154, 28) } else { (124, 35) },
+        .Grid => {
+            let wide = m.width.to_i32()
+            if m.shape == Shape.Own { (98 + at % wide * 18, 18 + at / wide * 18) } else { (30 + at % wide * 18, 17 + at / wide * 18) }
+        },
+        .Stored | .Boxed => if m.shape == Shape.Oven { (56, 17) } else { (8 + at % 9 * 18, 18 + at / 9 * 18) },
+        .Fuel => (56, 53),
+        .Baked => (116, 35),
+    }
+}
+
+pub fn Menu.at(m: Menu, w: minecraft.store.Owner, c: minecraft.store.Store, i: u64) -> minecraft.item_stack.ItemStack {
+    let p = m.places[i]
+    match p.role {
+        .Bag | .Armor => w.slots[p.at].clone(),
+        .Grid => m.grid[p.at].clone(),
+        .Result => m.result.clone(),
+        .Stored | .Boxed | .Fuel | .Baked => c.slots[p.at].clone(),
+    }
+}
+
+fn Menu.write(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, i: u64, move s: minecraft.item_stack.ItemStack) {
+    let p = m.places[i]
+    let kept = if s.is_empty() { minecraft.item_stack.nothing() } else { s }
+    match p.role {
+        .Bag | .Armor => w.slots[p.at] = move kept,
+        .Grid => m.grid[p.at] = move kept,
+        .Result => m.result = move kept,
+        .Stored | .Boxed | .Fuel | .Baked => c.slots[p.at] = move kept,
+    }
+}
+
+fn Menu.set(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, move s: minecraft.item_stack.ItemStack
+) {
+    let p = m.places[i]
+    match p.role {
+        .Stored | .Boxed | .Fuel | .Baked => {
+            c.put(r, p.at, if s.is_empty() { minecraft.item_stack.nothing() } else { s })
+        },
+        _ => {
+            m.write(mut w, mut c, i, move s)
+            if p.role == Role.Grid { m.refresh(r) }
+        },
+    }
+}
+
+fn Menu.pull(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, amount: i32
+) -> minecraft.item_stack.ItemStack {
+    let there = m.at(w, c, i)
+    if there.is_empty() || amount <= 0 { return minecraft.item_stack.nothing() }
+    let taken = there.split(if m.places[i].role == Role.Result { there.count } else { amount })
+    m.write(mut w, mut c, i, move there)
+    if m.places[i].role == Role.Grid { m.refresh(r) }
+    taken
+}
+
+pub fn Menu.refresh(mut m: Menu, r: minecraft.store.Rules) {
+    if m.width == 0 { return }
+    let g = minecraft.crafting.Grid.new(m.width, m.width, m.grid)
+    m.result = match r.recipes.find(r.kinds, g) {
+        .Some(i) => r.recipes.assemble(r.kinds, i, g),
+        .None => minecraft.item_stack.nothing(),
+    }
+}
+
+fn worn_on(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+    if s.is_empty() || s.patch.find("!minecraft:equippable").is_some() { return 0 }
+    if s.patch.find("minecraft:equippable") is .Some(t) && t is .Compound(own) {
+        return match own.string("slot") ?? "" {
+            "feet" => 1,
+            "legs" => 2,
+            "chest" => 3,
+            "head" => 4,
+            "offhand" => 5,
+            _ => 6,
+        }
+    }
+    k.of(s.item).worn_on.to_u64()
+}
+
+fn Menu.may_place(m: Menu, r: minecraft.store.Rules, i: u64, s: minecraft.item_stack.ItemStack) -> bool {
+    let p = m.places[i]
+    match p.role {
+        .Bag | .Grid | .Stored => true,
+        .Result | .Baked => false,
+        .Armor => worn_on(r.kinds, s) == p.at - 35,
+        .Boxed => s.is_empty() || !r.kinds.of(s.item).boxed,
+        .Fuel => minecraft.store.is_fuel(r.kinds, s) || minecraft.store.is_bucket(r.kinds, s),
+    }
+}
+
+fn Menu.may_pick(m: Menu, w: minecraft.store.Owner, r: minecraft.store.Rules, i: u64) -> bool {
+    let p = m.places[i]
+    if p.role != Role.Armor || w.creative || w.slots[p.at].is_empty() { return true }
+    if w.slots[p.at].get(r.kinds, "enchantments") is .Some(t) && t is .Compound(levels) {
+        for e in levels.entries { if r.kinds.sticking.contains(e.name) { return false } }
+    }
+    true
+}
+
+fn Menu.may_change(m: Menu, w: minecraft.store.Owner, c: minecraft.store.Store, r: minecraft.store.Rules, i: u64) -> bool {
+    m.may_pick(w, r, i) && m.may_place(r, i, m.at(w, c, i))
+}
+
+fn Menu.most(m: Menu, r: minecraft.store.Rules, i: u64, s: minecraft.item_stack.ItemStack) -> i32 {
+    let role = m.places[i].role
+    if role == Role.Armor || (role == Role.Fuel && minecraft.store.is_bucket(r.kinds, s)) { return std.num.min(1, s.limit(r.kinds)) }
+    std.num.min(99, s.limit(r.kinds))
+}
+
+fn Menu.try_take(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, amount: i32, most: i32
+) -> minecraft.item_stack.ItemStack {
+    if !m.may_pick(w, r, i) || (!m.may_change(w, c, r, i) && most < m.at(w, c, i).size()) { return minecraft.item_stack.nothing() }
+    let taken = m.pull(mut w, mut c, r, i, std.num.min(amount, most))
+    if !taken.is_empty() && m.at(w, c, i).is_empty() { m.set(mut w, mut c, r, i, minecraft.item_stack.nothing()) }
+    taken
+}
+
+fn Menu.on_take(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64) {
+    if m.places[i].role == Role.Baked { c.settle() }
+    if m.places[i].role != Role.Result { return }
+    let g = minecraft.crafting.Grid.new(m.width, m.width, m.grid)
+    let left = r.recipes.leftovers(r.kinds, r.recipes.find(r.kinds, g), g)
+    for y in 0..g.height {
+        for x in 0..g.width {
+            let cell = x + g.left + (y + g.top) * m.width
+            let slot = cell + 1
+            if !m.grid[cell].is_empty() { let _ = m.pull(mut w, mut c, r, slot, 1) }
+            let there = m.grid[cell].clone()
+            let leaves = left[x + y * g.width].clone()
+            if leaves.is_empty() { continue }
+            if there.is_empty() {
+                m.set(mut w, mut c, r, slot, move leaves)
+            } else if there.is_alike(leaves) {
+                m.set(mut w, mut c, r, slot, leaves.with_count(leaves.count + there.count))
+            } else if !w.add(r.kinds, mut leaves) {
+                w.drop_item(move leaves, false)
+            }
+        }
+    }
+}
+
+fn Menu.take(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, amount: i32, most: i32
+) -> minecraft.item_stack.ItemStack {
+    let taken = m.try_take(mut w, mut c, r, i, amount, most)
+    if !taken.is_empty() { m.on_take(mut w, mut c, r, i) }
+    taken
+}
+
+fn Menu.insert(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, mut s: minecraft.item_stack.ItemStack
+    amount: i32
+) {
+    if s.is_empty() || !m.may_place(r, i, s) { return }
+    let there = m.at(w, c, i)
+    let moved = std.num.min(std.num.min(amount, s.count), m.most(r, i, s) - there.size())
+    if moved <= 0 { return }
+    if there.is_empty() {
+        m.set(mut w, mut c, r, i, s.split(moved))
+    } else if there.is_alike(s) {
+        s.count -= moved
+        m.set(mut w, mut c, r, i, there.with_count(there.count + moved))
+    }
+}
+
+fn Menu.move_to(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, mut s: minecraft.item_stack.ItemStack
+    from: u64, to: u64, backwards: bool
+) -> bool {
+    let changed = false
+    if s.stacks(r.kinds) {
+        for n in 0..to - from {
+            if s.is_empty() { break }
+            let i = if backwards { to - 1 - n } else { from + n }
+            let there = m.at(w, c, i)
+            if there.is_empty() || !there.is_alike(s) { continue }
+            let moved = std.num.min(s.count, m.most(r, i, there) - there.count)
+            if moved <= 0 { continue }
+            s.count -= moved
+            m.write(mut w, mut c, i, there.with_count(there.count + moved))
+            changed = true
+        }
+    }
+    if s.is_empty() { return changed }
+    for n in 0..to - from {
+        let i = if backwards { to - 1 - n } else { from + n }
+        if !m.at(w, c, i).is_empty() || !m.may_place(r, i, s) { continue }
+        m.set(mut w, mut c, r, i, s.split(std.num.min(s.count, m.most(r, i, s))))
+        return true
+    }
+    changed
+}
+
+fn Menu.send(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, mut s: minecraft.item_stack.ItemStack
+) -> bool {
+    let size = m.places.len()
+    match m.shape {
+        .Own => {
+            let worn = worn_on(r.kinds, s)
+            if i == 0 { return m.move_to(mut w, mut c, r, mut s, 9, 45, true) }
+            if i < 9 { return m.move_to(mut w, mut c, r, mut s, 9, 45, false) }
+            if worn >= 1 && worn <= 4 && m.at(w, c, 9 - worn).is_empty() { return m.move_to(mut w, mut c, r, mut s, 9 - worn, 10 - worn, false) }
+            if worn == 5 && m.at(w, c, 45).is_empty() { return m.move_to(mut w, mut c, r, mut s, 45, 46, false) }
+            if i < 36 { return m.move_to(mut w, mut c, r, mut s, 36, 45, false) }
+            m.move_to(mut w, mut c, r, mut s, 9, if i < 45 { 36 } else { 45 }, false)
+        },
+        .Crafting => {
+            if i == 0 { return m.move_to(mut w, mut c, r, mut s, 10, 46, true) }
+            if i < 10 { return m.move_to(mut w, mut c, r, mut s, 10, 46, false) }
+            if m.move_to(mut w, mut c, r, mut s, 1, 10, false) { return true }
+            if i < 37 { m.move_to(mut w, mut c, r, mut s, 37, 46, false) } else { m.move_to(mut w, mut c, r, mut s, 10, 37, false) }
+        },
+        .Chest | .Boxes => {
+            let stored = size - 36
+            if i < stored { m.move_to(mut w, mut c, r, mut s, stored, size, true) } else { m.move_to(mut w, mut c, r, mut s, 0, stored, false) }
+        },
+        .Oven => {
+            if i == 2 { return m.move_to(mut w, mut c, r, mut s, 3, 39, true) }
+            if i < 2 { return m.move_to(mut w, mut c, r, mut s, 3, 39, false) }
+            let station = if c.oven is .Some(oven) { oven.station } else { minecraft.crafting.SMELTING }
+            if r.recipes.cook(station, s).is_some() { return m.move_to(mut w, mut c, r, mut s, 0, 1, false) }
+            if minecraft.store.is_fuel(r.kinds, s) { return m.move_to(mut w, mut c, r, mut s, 1, 2, false) }
+            if i < 30 { m.move_to(mut w, mut c, r, mut s, 30, 39, false) } else { m.move_to(mut w, mut c, r, mut s, 3, 30, false) }
+        },
+    }
+}
+
+fn Menu.quick_move(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64
+) -> minecraft.item_stack.ItemStack {
+    let clicked = m.at(w, c, i)
+    if clicked.is_empty() { return clicked }
+    let s = clicked.clone()
+    let moved = m.send(mut w, mut c, r, i, mut s)
+    m.write(mut w, mut c, i, s.clone())
+    if !moved { return minecraft.item_stack.nothing() }
+    if s.is_empty() { m.set(mut w, mut c, r, i, minecraft.item_stack.nothing()) }
+    if m.shape == Shape.Chest || m.shape == Shape.Boxes { return clicked }
+    if s.size() == clicked.count { return minecraft.item_stack.nothing() }
+    m.on_take(mut w, mut c, r, i)
+    if m.places[i].role == Role.Result { w.drop_item(move s, false) }
+    clicked
+}
+
+fn Menu.replaces(m: Menu, w: minecraft.store.Owner, c: minecraft.store.Store, k: minecraft.kinds.Kinds, i: u64) -> bool {
+    let there = m.at(w, c, i)
+    there.is_empty() || (there.is_alike(m.carried) && there.count <= m.carried.limit(k))
+}
+
+fn Menu.drag(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, slot: i32, button: i32) -> u64 {
+    let expected = m.step
+    let step = button & 3
+    m.step = 0
+    if ((expected != 1 || step != 2) && expected != step) || m.carried.is_empty() || step == 3 {
+        m.dragged = []
+        return CLOSED
+    }
+    if step == 0 {
+        m.way = (button >> 2) & 3
+        m.dragged = []
+        if m.way < 2 || (m.way == 2 && w.creative) { m.step = 1 }
+        return CLOSED
+    }
+    if step == 1 {
+        m.step = 1
+        if slot < 0 { return CLOSED }
+        let i = slot.to_u64()
+        if m.replaces(w, c, r.kinds, i) && m.may_place(r, i, m.carried) && (m.way == 2 || m.carried.count > m.dragged.len().to_i32())
+            && !m.dragged.contains(i) { m.dragged.push(i) }
+        return CLOSED
+    }
+    let slots = std.mem.replace(mut m.dragged, [])
+    if slots.len() == 1 { return slots[0] }
+    if slots.is_empty() { return CLOSED }
+    let count = m.carried.count
+    let size = slots.len().to_i32()
+    let left = count
+    for i in slots {
+        if !m.replaces(w, c, r.kinds, i) || !m.may_place(r, i, m.carried) || (m.way != 2 && count < size) { continue }
+        let had = m.at(w, c, i).size()
+        let share = if m.way == 0 { (count.to_f32() / size.to_f32()).floor().to_i32() } else if m.way == 1 { 1 } else { m.carried.limit(r.kinds) }
+        let now = std.num.min(share + had, m.most(r, i, m.carried))
+        left -= now - had
+        m.set(mut w, mut c, r, i, m.carried.with_count(now))
+    }
+    m.carried = m.carried.with_count(left)
+    CLOSED
+}
+
+fn Menu.bundle_over(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, first: bool
+) -> bool {
+    if m.carried.is_empty() { return false }
+    let b = m.carried.bundle(r.kinds) ?? return false
+    let there = m.at(w, c, i)
+    if first == there.is_empty() { return false }
+    if first {
+        if !r.kinds.of(there.item).boxed {
+            let taken = m.take(mut w, mut c, r, i, there.count, b.room(r.kinds, there))
+            if b.insert(r.kinds, mut taken) > 0 { m.noisy = true }
+        }
+    } else if b.take(r.kinds) is .Some(found) {
+        let one = found.clone()
+        m.insert(mut w, mut c, r, i, mut one, one.count)
+        if one.is_empty() { m.noisy = true } else { let _ = b.insert(r.kinds, mut one) }
+    }
+    m.carried.pack(r.kinds, b)
+    m.refresh(r)
+    true
+}
+
+fn Menu.bundle_under(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, first: bool
+) -> bool {
+    let own = m.at(w, c, i)
+    if own.is_empty() { return false }
+    let b = own.bundle(r.kinds) ?? return false
+    if first == m.carried.is_empty() {
+        own.choose(r.kinds, -1)
+        m.write(mut w, mut c, i, move own)
+        return false
+    }
+    let allowed = m.may_change(w, c, r, i)
+    if first {
+        if allowed && b.insert(r.kinds, mut m.carried) > 0 { m.noisy = true }
+    } else if allowed && b.take(r.kinds) is .Some(found) {
+        m.noisy = true
+        m.carried = found.clone()
+    }
+    own.pack(r.kinds, b)
+    m.write(mut w, mut c, i, move own)
+    m.refresh(r)
+    true
+}
+
+fn Menu.pick_up(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, first: bool) {
+    if m.bundle_over(mut w, mut c, r, i, first) || m.bundle_under(mut w, mut c, r, i, first) { return }
+    let clicked = m.at(w, c, i)
+    if clicked.is_empty() || (m.may_pick(w, r, i) && !m.carried.is_empty() && m.may_place(r, i, m.carried) && clicked.is_alike(m.carried)) {
+        let held = m.carried.clone()
+        m.insert(mut w, mut c, r, i, mut held, if first { held.count } else { 1 })
+        m.carried = if held.is_empty() { minecraft.item_stack.nothing() } else { held }
+        return
+    }
+    if !m.may_pick(w, r, i) { return }
+    if m.carried.is_empty() {
+        let taken = m.try_take(mut w, mut c, r, i, if first { clicked.count } else { (clicked.count + 1) / 2 }, std.i32.MAX)
+        if taken.is_empty() { return }
+        m.carried = move taken
+        m.on_take(mut w, mut c, r, i)
+    } else if m.may_place(r, i, m.carried) {
+        if m.carried.count > m.most(r, i, m.carried) { return }
+        let held = std.mem.replace(mut m.carried, move clicked)
+        m.set(mut w, mut c, r, i, move held)
+    } else if clicked.is_alike(m.carried) {
+        let taken = m.try_take(mut w, mut c, r, i, clicked.count, m.carried.limit(r.kinds) - m.carried.count)
+        if taken.is_empty() { return }
+        m.carried.count += taken.count
+        m.on_take(mut w, mut c, r, i)
+    }
+}
+
+fn Menu.swap(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, key: u64) {
+    let source = w.slots[key].clone()
+    let there = m.at(w, c, i)
+    if source.is_empty() {
+        if there.is_empty() || !m.may_pick(w, r, i) { return }
+        w.slots[key] = there.clone()
+        m.set(mut w, mut c, r, i, minecraft.item_stack.nothing())
+        m.on_take(mut w, mut c, r, i)
+        return
+    }
+    if !m.may_place(r, i, source) || (!there.is_empty() && !m.may_pick(w, r, i)) { return }
+    let most = m.most(r, i, source)
+    if source.count > most {
+        let part = source.split(most)
+        w.slots[key] = move source
+        m.set(mut w, mut c, r, i, move part)
+        if there.is_empty() { return }
+        m.on_take(mut w, mut c, r, i)
+        if !w.add(r.kinds, mut there) { w.drop_item(move there, true) }
+        return
+    }
+    let taken = !there.is_empty()
+    w.slots[key] = move there
+    m.set(mut w, mut c, r, i, move source)
+    if taken { m.on_take(mut w, mut c, r, i) }
+}
+
+fn Menu.gather(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, i: u64, forward: bool) {
+    if m.carried.is_empty() || (!m.at(w, c, i).is_empty() && m.may_pick(w, r, i)) { return }
+    let most = m.carried.limit(r.kinds)
+    let size = m.places.len()
+    for pass in 0..2u64 {
+        for n in 0..size {
+            if m.carried.count >= most { break }
+            let at = if forward { n } else { size - 1 - n }
+            let there = m.at(w, c, at)
+            if there.is_empty() || !m.replaces(w, c, r.kinds, at) || !m.may_pick(w, r, at) || m.places[at].role == Role.Result { continue }
+            if pass == 0 && there.count == there.limit(r.kinds) { continue }
+            m.carried.count += m.take(mut w, mut c, r, at, there.count, most - m.carried.count).size()
+        }
+    }
+}
+
+fn Menu.act(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, slot: i32, button: i32, input: Input
+) {
+    if input == Input.QuickCraft {
+        let only = m.drag(mut w, mut c, r, slot, button)
+        if only != CLOSED { m.act(mut w, mut c, r, only.to_i32(), m.way, Input.Pickup) }
+        return
+    }
+    if m.step != 0 {
+        m.step = 0
+        m.dragged = []
+        return
+    }
+    let clicks = input == Input.Pickup || input == Input.QuickMove
+    if clicks && button != 0 && button != 1 { return }
+    if clicks && slot == OUTSIDE {
+        let thrown = m.carried.split(if button == 0 { m.carried.size() } else { 1 })
+        if m.carried.is_empty() { m.carried = minecraft.item_stack.nothing() }
+        w.drop_item(move thrown, true)
+        return
+    }
+    if slot < 0 { return }
+    let i = slot.to_u64()
+    match input {
+        .QuickMove => {
+            if !m.may_pick(w, r, i) { return }
+            let clicked = m.quick_move(mut w, mut c, r, i)
+            while !clicked.is_empty() && m.at(w, c, i).kind() == clicked.item { clicked = m.quick_move(mut w, mut c, r, i) }
+        },
+        .Pickup => m.pick_up(mut w, mut c, r, i, button == 0),
+        .Swap => if (button >= 0 && button < 9) || button == 40 { m.swap(mut w, mut c, r, i, button.to_u64()) },
+        .Clone => {
+            let there = m.at(w, c, i)
+            if w.creative && m.carried.is_empty() && !there.is_empty() { m.carried = there.with_count(there.limit(r.kinds)) }
+        },
+        .Throw => {
+            if !m.carried.is_empty() { return }
+            let amount = if button == 0 { 1 } else { m.at(w, c, i).size() }
+            while true {
+                let taken = m.take(mut w, mut c, r, i, amount, std.i32.MAX)
+                w.drop_item(taken.clone(), true)
+                if button != 1 || taken.is_empty() || m.at(w, c, i).kind() != taken.item { break }
+            }
+        },
+        .PickupAll => m.gather(mut w, mut c, r, i, button == 0),
+        .QuickCraft => {},
+    }
+}
+
+pub fn Menu.click(
+    mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, mut random: minecraft.random.RandomSource
+    slot: i32, button: i32, input: Input
+) {
+    if slot != OUTSIDE && slot >= m.places.len().to_i32() { return }
+    m.noisy = false
+    m.act(mut w, mut c, r, slot, button, input)
+    w.experience += c.pay(r, mut random)
+    if m.noisy { let _ = random.next_float() }
+}
+
+pub fn Menu.choose(mut m: Menu, mut w: minecraft.store.Owner, mut c: minecraft.store.Store, r: minecraft.store.Rules, slot: u64, entry: i32) {
+    if slot >= m.places.len() { return }
+    let s = m.at(w, c, slot)
+    if s.is_empty() { return }
+    s.choose(r.kinds, entry)
+    m.write(mut w, mut c, slot, move s)
+}
+
+pub fn Menu.close(mut m: Menu, mut w: minecraft.store.Owner, r: minecraft.store.Rules) {
+    w.give_back(r.kinds, std.mem.replace(mut m.carried, minecraft.item_stack.nothing()))
+    if m.shape == Shape.Own { m.result = minecraft.item_stack.nothing() }
+    for i in 0..m.grid.len() { w.give_back(r.kinds, std.mem.replace(mut m.grid[i], minecraft.item_stack.nothing())) }
+}

@@ -1,0 +1,283 @@
+// What a block or the player keeps, slot by slot: port of the containers under net.minecraft.world, of net.minecraft.world.entity.player.Inventory with
+// its armor, and of AbstractFurnaceBlockEntity tick by tick. The two halves of a double chest are joined in one Store for as long as its menu is open.
+// Items and experience that end up in the world are only listed: who calls spawns them.
+namespace minecraft.store
+
+pub const OFFHAND: u64 = 40
+pub const NOWHERE: u64 = std.u64.MAX
+const MAIN: u64 = 36
+const MOST: i32 = 99
+
+pub struct Rules { kinds: minecraft.kinds.Kinds, recipes: minecraft.crafting.Recipes }
+
+pub struct Oven {
+    station: u64
+    lit: i32 = 0
+    lit_total: i32 = 0
+    spent: i32 = 0
+    total: i32 = 0
+    speed: f32 = 1.0
+    used: Vec<(str, i32)> = []
+    owed: Vec<(str, i32)> = []
+}
+
+pub struct Store { slots: Vec<minecraft.item_stack.ItemStack>, oven: Option<Oven> = .None }
+
+pub struct Owner {
+    slots: Vec<minecraft.item_stack.ItemStack>
+    selected: u64 = 0
+    creative: bool = false
+    dropped: Vec<(minecraft.item_stack.ItemStack, bool)> = []
+    experience: i32 = 0
+}
+
+pub fn Store.new(size: u64) -> Store { Store { slots: Vec.filled(size, minecraft.item_stack.nothing()) } }
+
+pub fn Store.furnace(station: u64) -> Store { Store { slots: Vec.filled(3, minecraft.item_stack.nothing()), oven: .Some(Oven { station: station }) } }
+
+pub fn Store.join(move first: Store, move second: Store) -> Store {
+    let slots = first.slots.clone()
+    for each in second.slots { slots.push(each.clone()) }
+    Store { slots: move slots }
+}
+
+pub fn Store.part(c: Store, from: u64) -> Store { Store { slots: c.slots.slice(from, from + 27) } }
+
+pub fn Store.is_empty(c: Store) -> bool { c.slots.all { each => each.is_empty() } }
+
+pub fn is_fuel(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> bool {
+    !s.is_empty() && k.of(s.item).burns > 0 && s.patch.find("!minecraft:cooking_fuel").is_none()
+}
+
+pub fn is_bucket(k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> bool { !s.is_empty() && k.names[s.item.to_u64()] == "bucket" }
+
+fn Oven.time(o: Oven, base: i32) -> i32 { if o.speed > 0.0f32 { (base.to_f32() / o.speed).to_f64().ceil().to_i32() } else { base } }
+
+pub fn Store.put(mut c: Store, r: Rules, slot: u64, move s: minecraft.item_stack.ItemStack) {
+    let same = !s.is_empty() && c.slots[slot].is_alike(s)
+    let most = std.num.min(MOST, s.limit(r.kinds))
+    if s.size() > most { s.count = most }
+    c.slots[slot] = move s
+    if slot != 0 || same { return }
+    let oven = c.oven.clone() ?? return
+    oven.total = match r.recipes.cook(oven.station, c.slots[0]) {
+        .Some(i) => oven.time(r.recipes.cooked[oven.station][i].time),
+        .None => 200,
+    }
+    oven.spent = 0
+    c.oven = .Some(move oven)
+}
+
+pub fn Oven.progress(o: Oven) -> f32 {
+    if o.total == 0 || o.spent == 0 { return 0.0 }
+    std.num.min(std.num.max(o.spent.to_f32() / o.total.to_f32(), 0.0f32), 1.0f32)
+}
+
+pub fn Oven.flame(o: Oven) -> f32 {
+    let whole = if o.lit_total == 0 { 200 } else { o.lit_total }
+    std.num.min(std.num.max(o.lit.to_f32() / whole.to_f32(), 0.0f32), 1.0f32)
+}
+
+pub fn Store.accepts(c: Store, k: minecraft.kinds.Kinds, slot: u64, s: minecraft.item_stack.ItemStack) -> bool {
+    if c.oven.is_none() || slot == 0 { return true }
+    slot == 1 && (is_fuel(k, s) || (is_bucket(k, s) && !is_bucket(k, c.slots[1])))
+}
+
+pub fn Store.settle(mut c: Store) {
+    let oven = c.oven.clone() ?? return
+    for each in oven.used { oven.owed.push((each.0.clone(), each.1)) }
+    oven.used = []
+    c.oven = .Some(move oven)
+}
+
+pub fn Store.pay(mut c: Store, r: Rules, mut random: minecraft.random.RandomSource) -> i32 {
+    let oven = c.oven.clone() ?? return 0
+    let sum: i32 = 0
+    for each in oven.owed {
+        for list in r.recipes.cooked {
+            for recipe in list {
+                if recipe.name != each.0 { continue }
+                let worth = each.1.to_f32() * recipe.experience
+                let whole = worth.floor()
+                sum += whole.to_i32()
+                if worth - whole != 0.0f32 && random.next_float() < worth - whole { sum += 1 }
+            }
+        }
+    }
+    oven.owed = []
+    c.oven = .Some(move oven)
+    sum
+}
+
+pub fn Store.tick(mut c: Store, r: Rules, mut dropped: Vec<minecraft.item_stack.ItemStack>) -> bool {
+    let k = r.kinds
+    let o = c.oven.clone() ?? return false
+    let changed = false
+    let was_lit = o.lit > 0
+    if was_lit { o.lit -= 1 }
+    let is_lit = o.lit > 0
+    if is_lit || (!c.slots[1].is_empty() && !c.slots[0].is_empty()) {
+        if c.slots[0].is_empty() {
+            o.spent = 0
+        } else if r.recipes.cook(o.station, c.slots[0]) is .Some(index) {
+            let recipe = r.recipes.cooked[o.station][index]
+            let made = recipe.made.create(k)
+            if !made.is_empty() && c.can_burn(k, made) {
+                if !is_lit {
+                    let fast = o.station == minecraft.crafting.BLASTING || o.station == minecraft.crafting.SMOKING
+                    let fuel = c.slots[1].clone()
+                    let burns = is_fuel(k, fuel)
+                    let time = if !burns { 0 } else if fast { k.of(fuel.item).burns_fast } else { k.of(fuel.item).burns }
+                    o.lit = time
+                    o.lit_total = time
+                    o.speed = if !burns { 1.0f32 } else if fast { k.speed_fast } else { k.speed }
+                    if o.total > 0 && o.spent < o.total {
+                        let ratio = o.spent.to_f32() / o.total.to_f32()
+                        o.total = o.time(recipe.time)
+                        o.spent = (ratio * o.total.to_f32()).to_f64().ceil().to_i32()
+                    }
+                    if time > 0 {
+                        let leaves = k.of(fuel.item).leaves
+                        let left = fuel.with_count(fuel.count - 1)
+                        if leaves != 0 {
+                            if left.is_empty() { left = minecraft.item_stack.plain(leaves, 1) } else { dropped.push(minecraft.item_stack.plain(leaves, 1)) }
+                        }
+                        c.slots[1] = move left
+                        is_lit = true
+                        changed = true
+                    }
+                }
+                if is_lit {
+                    o.spent += 1
+                    if o.spent >= o.total {
+                        o.spent = 0
+                        o.total = o.time(recipe.time)
+                        c.burn(k, made)
+                        o.use_recipe(recipe.name)
+                        changed = true
+                    }
+                } else {
+                    o.spent = 0
+                }
+            } else {
+                o.spent = 0
+            }
+        }
+    } else if o.spent > 0 {
+        o.spent = std.num.min(std.num.max(o.spent - 2, 0), o.total)
+    }
+    c.oven = .Some(move o)
+    changed || was_lit != is_lit
+}
+
+fn Oven.use_recipe(mut o: Oven, name: str) {
+    for i in 0..o.used.len() {
+        if o.used[i].0 != name { continue }
+        o.used[i].1 += 1
+        return
+    }
+    o.used.push((name.clone(), 1))
+}
+
+fn Store.can_burn(c: Store, k: minecraft.kinds.Kinds, made: minecraft.item_stack.ItemStack) -> bool {
+    let there = c.slots[2]
+    there.is_empty() || (there.is_alike(made) && there.count + made.count <= std.num.min(MOST, made.limit(k)))
+}
+
+fn Store.burn(mut c: Store, k: minecraft.kinds.Kinds, made: minecraft.item_stack.ItemStack) {
+    c.slots[2] = made.with_count(c.slots[2].size() + made.count)
+    if k.names[c.slots[0].item.to_u64()] == "wet_sponge" && is_bucket(k, c.slots[1]) {
+        c.slots[1] = minecraft.item_stack.plain(k.find("water_bucket") ?? 0, 1)
+    }
+    c.slots[0] = c.slots[0].with_count(c.slots[0].count - 1)
+}
+
+pub fn Store.write(c: Store, k: minecraft.kinds.Kinds, mut into: minecraft.nbt.Compound) {
+    into.put("Items", minecraft.item_stack.write_slots(k, c.slots))
+    let o = c.oven.clone() ?? return
+    into.put("cooking_time_spent", minecraft.nbt.Tag.Int(o.spent))
+    into.put("cooking_total_time", minecraft.nbt.Tag.Int(o.total))
+    into.put("lit_time_remaining", minecraft.nbt.Tag.Int(o.lit))
+    into.put("lit_total_time", minecraft.nbt.Tag.Int(o.lit_total))
+    into.put("speed_multiplier", minecraft.nbt.Tag.Float(o.speed))
+    let used = minecraft.nbt.Compound.new()
+    for each in o.used { used.put("minecraft:${each.0}", minecraft.nbt.Tag.Int(each.1)) }
+    into.put("RecipesUsed", minecraft.nbt.Tag.Compound(move used))
+}
+
+pub fn Store.read(mut c: Store, k: minecraft.kinds.Kinds, from: minecraft.nbt.Compound) {
+    c.slots = minecraft.item_stack.read_slots(k, from, "Items", c.slots.len())
+    let o = c.oven.clone() ?? return
+    o.spent = (from.whole("cooking_time_spent") ?? 0).to_i32()
+    o.total = (from.whole("cooking_total_time") ?? 0).to_i32()
+    o.lit = (from.whole("lit_time_remaining") ?? 0).to_i32()
+    o.lit_total = (from.whole("lit_total_time") ?? 0).to_i32()
+    o.speed = if from.find("speed_multiplier") is .Some(t) && t is .Float(speed) { speed } else { 1.0f32 }
+    o.used = []
+    if from.find("RecipesUsed") is .Some(t) && t is .Compound(used) {
+        for e in used.entries { if e.value is .Int(count) { o.used.push((e.name[10..e.name.len()].clone(), count)) } }
+    }
+    c.oven = .Some(move o)
+}
+
+pub fn Owner.new() -> Owner { Owner { slots: Vec.filled(41, minecraft.item_stack.nothing()) } }
+
+pub fn Owner.drop_item(mut w: Owner, move s: minecraft.item_stack.ItemStack, thrown: bool) { if !s.is_empty() { w.dropped.push((move s, thrown)) } }
+
+fn Owner.takes(w: Owner, k: minecraft.kinds.Kinds, slot: u64, s: minecraft.item_stack.ItemStack) -> bool {
+    let there = w.slots[slot]
+    !there.is_empty() && there.is_alike(s) && there.stacks(k) && there.count < std.num.min(MOST, there.limit(k))
+}
+
+fn Owner.free(w: Owner) -> u64 {
+    for i in 0..MAIN { if w.slots[i].is_empty() { return i } }
+    NOWHERE
+}
+
+fn Owner.room(w: Owner, k: minecraft.kinds.Kinds, s: minecraft.item_stack.ItemStack) -> u64 {
+    if w.takes(k, w.selected, s) { return w.selected }
+    if w.takes(k, OFFHAND, s) { return OFFHAND }
+    for i in 0..MAIN { if w.takes(k, i, s) { return i } }
+    w.free()
+}
+
+pub fn Owner.add(mut w: Owner, k: minecraft.kinds.Kinds, mut s: minecraft.item_stack.ItemStack, given: u64 = NOWHERE) -> bool {
+    if s.is_empty() { return false }
+    if s.is_worn(k) {
+        let slot = if given == NOWHERE { w.free() } else { given }
+        if slot == NOWHERE && !w.creative { return false }
+        if slot != NOWHERE { w.slots[slot] = s.clone() }
+        s.count = 0
+        return true
+    }
+    let last = s.count
+    while true {
+        last = s.count
+        let slot = if given == NOWHERE { w.room(k, s) } else { given }
+        if slot == NOWHERE { break }
+        let had = w.slots[slot].size()
+        let moved = std.num.min(s.count, std.num.min(MOST, s.limit(k)) - had)
+        if moved != 0 {
+            w.slots[slot] = s.with_count(had + moved)
+            s.count -= moved
+        }
+        if s.count <= 0 || s.count >= last { break }
+    }
+    if s.count == last && w.creative {
+        s.count = 0
+        return true
+    }
+    s.count < last
+}
+
+pub fn Owner.give_back(mut w: Owner, k: minecraft.kinds.Kinds, move s: minecraft.item_stack.ItemStack) {
+    while !s.is_empty() {
+        let slot = w.room(k, s)
+        if slot == NOWHERE {
+            w.drop_item(s.clone(), false)
+            return
+        }
+        let part = s.split(s.limit(k) - w.slots[slot].size())
+        let _ = w.add(k, mut part, slot)
+    }
+}
