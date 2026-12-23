@@ -32,6 +32,17 @@ class StructuresOracle {
     static final int[] RINGS = {128, 12, 12};
     static final int HEIGHTS = 150;
     static final int[] FAR = {0, 3000, -20011};
+    static final int[][] SPOTS = {
+    {94, -187}, {120, -240}, {-389, 248}, {160, -59}, {128, 74}, {-182, -274}, {-9, -263}, {-4, -251},
+    {-400, -315}, {-400, -52}, {-194, -218}, {-51, -393}, {226, -215}, {-400, 138}, {-188, 160}, {-34, -78},
+    {197, 179}, {-400, 214}, {-399, -377}, {-224, 287}, {11, 138}, {211, 361}, {-399, -65}, {-187, 210},
+    {8, -111}, {215, -200}, {-394, 14}, {-213, 196}, {241, -336}, {306, 149}, {-181, 98}, {-80, 60},
+    {128, 284}, {-382, -284}, {8, 69}, {76, -336}, {83, 72}, {-380, -113}, {-199, -277}, {-44, -87},
+    {202, 244}, {-378, -277}, {-260, -303}, {-30, -147}, {0, 48}, {-354, 393}, {-181, -335}, {157, -240},
+    {250, -79}, {-350, -320}, {-308, -275}, {-105, 50}, {-68, -159}, {-336, -171}, {-150, -172}, {-122, -181},
+    {-105, 49}, {-314, -380}, {22, -75}, {60, -80}, {86, -178}, {6, -244}, {25, -271}, {36, -104},
+    {0, -188}, {77, -213}, {81, -254}
+    };
     static final LevelHeightAccessor LEVEL = LevelHeightAccessor.create(-64, 384);
 
     record Game(RegistryAccess registries, ResourceManager resources) {}
@@ -97,7 +108,7 @@ class StructuresOracle {
             return chunks.computeIfAbsent(new ChunkPos(x, z), pos -> {
                 ProtoChunk c = new ProtoChunk(pos, UpgradeData.EMPTY, LEVEL, factory, null);
                 for (Holder.Reference<StructureSet> set : sets) {
-                    if (adapts(set.value()) && possible(set) && set.value().placement().isStructureChunk(state, x, z)) {
+                    if (possible(set) && set.value().placement().isStructureChunk(state, x, z)) {
                         generator.createStructures(game.registries, state, this, c, templates, Level.OVERWORLD);
                         break;
                     }
@@ -167,6 +178,17 @@ class StructuresOracle {
             }
         }
 
+        static String template(StructurePiece p) {
+            if (!(p instanceof TemplateStructurePiece)) return "";
+            try {
+                Field name = TemplateStructurePiece.class.getDeclaredField("templateName");
+                name.setAccessible(true);
+                return (String) name.get(p);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
         void start(StructureStart s) {
             if (s == null) return;
             Oracle.line("start_name", game.registries.lookupOrThrow(Registries.STRUCTURE).getKey(s.getStructure()).toString().hashCode());
@@ -176,7 +198,8 @@ class StructuresOracle {
             Oracle.line("start_box", box(whole));
             for (StructurePiece p : s.getPieces()) {
                 if (!(p instanceof PoolElementStructurePiece piece)) {
-                    Oracle.line("stronghold_piece", box(p.getBoundingBox()) * 31 + p.getGenDepth());
+                    boolean stronghold = s.getStructure() instanceof net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
+                    Oracle.line(stronghold ? "stronghold_piece" : "small_piece", box(p.getBoundingBox()) * 31 + (stronghold ? p.getGenDepth() : template(p).hashCode()));
                     continue;
                 }
                 Oracle.line("piece_element", name(piece.getElement()).hashCode());
@@ -214,14 +237,26 @@ class StructuresOracle {
             Oracle.line("beard_points", hash);
         }
 
+        void spots() {
+            for (int[] spot : SPOTS) for (Holder.Reference<StructureSet> set : sets) {
+                if (small(set)) start(start(set, spot[0], spot[1]));
+            }
+        }
+
+        boolean small(Holder.Reference<StructureSet> set) {
+            return possible(set) && !adapts(set.value()) && !set.key().identifier().getPath().equals("woodland_mansions");
+        }
+
         void region(int center) {
             List<int[]> near = new ArrayList<>();
             for (int x = center - REGION; x <= center + REGION; x++) for (int z = center - REGION; z <= center + REGION; z++) {
                 for (Holder.Reference<StructureSet> set : sets) {
-                    if (!adapts(set.value()) || !possible(set) || set.value().placement() instanceof ConcentricRingsStructurePlacement) continue;
+                    if (!small(set) && (!possible(set) || !adapts(set.value()))) continue;
+                    if (set.value().placement() instanceof ConcentricRingsStructurePlacement) continue;
                     StructureStart s = start(set, x, z);
                     if (s == null) continue;
                     start(s);
+                    if (!adapts(set.value())) continue;
                     BoundingBox b = s.getPieces().getFirst().getBoundingBox();
                     for (StructurePiece p : s.getPieces()) b = BoundingBox.encapsulating(b, p.getBoundingBox());
                     near.add(new int[]{(b.minX() + b.maxX()) >> 5, (b.minZ() + b.maxZ()) >> 5});
@@ -320,6 +355,7 @@ class StructuresOracle {
                 w.rings(RINGS[i]);
                 w.heights(Oracle.DENSITY_SEEDS[i]);
                 w.region(FAR[i]);
+                if (i == 0) w.spots();
             }
             access.deleteLevel();
         }

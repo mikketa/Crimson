@@ -56,6 +56,16 @@ pub fn Box.inflated(b: Box, by: i32) -> Box {
 
 pub fn Box.y_span(b: Box) -> i32 { b.max_y - b.min_y + 1 }
 
+pub fn Box.center(b: Box) -> Pos {
+    Pos { x: b.min_x + (b.max_x - b.min_x + 1) / 2, y: b.min_y + (b.max_y - b.min_y + 1) / 2, z: b.min_z + (b.max_z - b.min_z + 1) / 2 }
+}
+
+pub fn Box.sink(b: Box, mut r: minecraft.random.RandomSource, highest: i32, min_y: i32) -> i32 {
+    let top = b.y_span() + min_y + 1
+    if top < highest { top += r.next_int_bounded(highest - top) }
+    top - b.max_y
+}
+
 pub fn Box.has(b: Box, p: Pos) -> bool {
     p.x >= b.min_x && p.x <= b.max_x && p.y >= b.min_y && p.y <= b.max_y && p.z >= b.min_z && p.z <= b.max_z
 }

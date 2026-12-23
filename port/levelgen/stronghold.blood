@@ -248,10 +248,8 @@ fn try_layout(seed: i64, attempt: i64, chunk_x: i32, chunk_z: i32, world: minecr
     }
     let whole = box
     for p in l.pieces { whole = whole.union(p.box) }
-    let highest = world.sea_level - 10
-    let top = whole.y_span() + world.min_y + 1
-    if top < highest { top += r.next_int_bounded(highest - top) }
-    for p in mut l.pieces { p.box = p.box.up(top - whole.max_y) }
+    let dy = whole.sink(mut r, world.sea_level - 10, world.min_y)
+    for p in mut l.pieces { p.box = p.box.up(dy) }
     l
 }
 

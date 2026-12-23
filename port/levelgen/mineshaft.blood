@@ -1,0 +1,204 @@
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces: rooms and their boxes, without blocks.
+namespace minecraft.mineshaft
+
+const MAX_DEPTH: i32 = 8
+const MAX_REACH: i32 = 80
+const START_Y: i32 = 50
+
+@derive(Copy, Eq)
+enum Room { Hall, Corridor, Crossing, Stairs }
+
+@derive(Copy)
+struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+
+struct Layout { pieces: Vec<Piece> }
+
+fn placed(at: minecraft.structure_template.Pos, low: [i32; 3], high: [i32; 3]) -> minecraft.structure_template.Box {
+    minecraft.structure_template.Box {
+        min_x: at.x + low[0], min_y: at.y + low[1], min_z: at.z + low[2], max_x: at.x + high[0], max_y: at.y + high[1], max_z: at.z + high[2]
+    }
+}
+
+fn Layout.free(l: Layout, b: minecraft.structure_template.Box) -> bool {
+    for p in l.pieces {
+        if p.box.meets(b) { return false }
+    }
+    true
+}
+
+fn crossing(at: minecraft.structure_template.Pos, facing: minecraft.structure_template.Direction, top: i32) -> minecraft.structure_template.Box {
+    match facing {
+        .South => placed(at, [-1, 0, 0], [3, top, 4]),
+        .West => placed(at, [-4, 0, -1], [0, top, 3]),
+        .East => placed(at, [0, 0, -1], [4, top, 3]),
+        _ => placed(at, [-1, 0, -4], [3, top, 0]),
+    }
+}
+
+fn along(at: minecraft.structure_template.Pos, facing: minecraft.structure_template.Direction, low: i32, length: i32) -> minecraft.structure_template.Box {
+    match facing {
+        .South => placed(at, [0, low, 0], [2, 2, length]),
+        .West => placed(at, [-length, low, 0], [0, 2, 2]),
+        .East => placed(at, [0, low, 0], [length, 2, 2]),
+        _ => placed(at, [0, low, -length], [2, 2, 0]),
+    }
+}
+
+fn Layout.choose(
+    l: Layout, mut r: minecraft.random.RandomSource, at: minecraft.structure_template.Pos, facing: minecraft.structure_template.Direction, depth: i32,
+) -> Option<Piece> {
+    let choice = r.next_int_bounded(100)
+    if choice >= 80 {
+        let box = crossing(at, facing, if r.next_int_bounded(4) == 0 { 6 } else { 2 })
+        return if l.free(box) { .Some(Piece { room: Room.Crossing, box: box, facing: facing, depth: depth }) } else { .None }
+    }
+    if choice >= 70 {
+        let box = along(at, facing, -5, 8)
+        return if l.free(box) { .Some(Piece { room: Room.Stairs, box: box, facing: facing, depth: depth }) } else { .None }
+    }
+    let sections = r.next_int_bounded(3) + 2
+    while sections > 0 {
+        let box = along(at, facing, 0, sections * 5 - 1)
+        if l.free(box) {
+            if r.next_int_bounded(3) != 0 { let _ = r.next_int_bounded(23) }
+            return .Some(Piece { room: Room.Corridor, box: box, facing: facing, depth: depth })
+        }
+        sections -= 1
+    }
+    .None
+}
+
+fn Layout.open(
+    mut l: Layout, mut r: minecraft.random.RandomSource, x: i32, y: i32, z: i32, facing: minecraft.structure_template.Direction, depth: i32,
+) {
+    if depth > MAX_DEPTH { return }
+    let start = l.pieces[0].box
+    if (x - start.min_x).abs() > MAX_REACH || (z - start.min_z).abs() > MAX_REACH { return }
+    let at = minecraft.structure_template.Pos { x: x, y: y, z: z }
+    let .Some(piece) = l.choose(mut r, at, facing, depth + 1) else { return }
+    l.pieces.push(piece)
+    match piece.room {
+        .Corridor => l.corridor(mut r, piece),
+        .Crossing => l.crossing(mut r, piece),
+        _ => {
+            let b = piece.box
+            match facing {
+                .South => l.open(mut r, b.min_x, b.min_y, b.max_z + 1, facing, piece.depth),
+                .West => l.open(mut r, b.min_x - 1, b.min_y, b.min_z, facing, piece.depth),
+                .East => l.open(mut r, b.max_x + 1, b.min_y, b.min_z, facing, piece.depth),
+                _ => l.open(mut r, b.min_x, b.min_y, b.min_z - 1, facing, piece.depth),
+            }
+        },
+    }
+}
+
+fn Layout.corridor(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
+    let b = p.box
+    let end = r.next_int_bounded(4)
+    let y = b.min_y - 1 + r.next_int_bounded(3)
+    let across = p.facing == minecraft.structure_template.Direction.West || p.facing == minecraft.structure_template.Direction.East
+    if end <= 1 {
+        match p.facing {
+            .South => l.open(mut r, b.min_x, y, b.max_z + 1, p.facing, p.depth),
+            .West => l.open(mut r, b.min_x - 1, y, b.min_z, p.facing, p.depth),
+            .East => l.open(mut r, b.max_x + 1, y, b.min_z, p.facing, p.depth),
+            _ => l.open(mut r, b.min_x, y, b.min_z - 1, p.facing, p.depth),
+        }
+    } else if across {
+        let x = if p.facing == minecraft.structure_template.Direction.West { b.min_x } else { b.max_x - 3 }
+        if end == 2 { l.open(mut r, x, y, b.min_z - 1, .North, p.depth) } else { l.open(mut r, x, y, b.max_z + 1, .South, p.depth) }
+    } else {
+        let z = if p.facing == minecraft.structure_template.Direction.South { b.max_z - 3 } else { b.min_z }
+        if end == 2 { l.open(mut r, b.min_x - 1, y, z, .West, p.depth) } else { l.open(mut r, b.max_x + 1, y, z, .East, p.depth) }
+    }
+    if p.depth >= MAX_DEPTH { return }
+    let at = (if across { b.min_x } else { b.min_z }) + 3
+    let last = (if across { b.max_x } else { b.max_z }) - 3
+    while at <= last {
+        let side = r.next_int_bounded(5)
+        if across {
+            if side == 0 { l.open(mut r, at, b.min_y, b.min_z - 1, .North, p.depth + 1) }
+            if side == 1 { l.open(mut r, at, b.min_y, b.max_z + 1, .South, p.depth + 1) }
+        } else {
+            if side == 0 { l.open(mut r, b.min_x - 1, b.min_y, at, .West, p.depth + 1) }
+            if side == 1 { l.open(mut r, b.max_x + 1, b.min_y, at, .East, p.depth + 1) }
+        }
+        at += 5
+    }
+}
+
+fn Layout.exit(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, y: i32, facing: minecraft.structure_template.Direction) {
+    let b = p.box
+    match facing {
+        .North => l.open(mut r, b.min_x + 1, y, b.min_z - 1, facing, p.depth),
+        .South => l.open(mut r, b.min_x + 1, y, b.max_z + 1, facing, p.depth),
+        .West => l.open(mut r, b.min_x - 1, y, b.min_z + 1, facing, p.depth),
+        _ => l.open(mut r, b.max_x + 1, y, b.min_z + 1, facing, p.depth),
+    }
+}
+
+fn Layout.crossing(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
+    let exits: [minecraft.structure_template.Direction; 3] = match p.facing {
+        .South => [.South, .West, .East],
+        .West => [.North, .South, .West],
+        .East => [.North, .South, .East],
+        _ => [.North, .West, .East],
+    }
+    for facing in exits { l.exit(mut r, p, p.box.min_y, facing) }
+    if p.box.y_span() <= 3 { return }
+    let upper: [minecraft.structure_template.Direction; 4] = [.North, .West, .East, .South]
+    for facing in upper {
+        if r.next_boolean() { l.exit(mut r, p, p.box.min_y + 4, facing) }
+    }
+}
+
+fn Layout.hall(mut l: Layout, mut r: minecraft.random.RandomSource) {
+    let b = l.pieces[0].box
+    let space = minecraft.structure_template.greater(b.y_span() - 4, 1)
+    let sides: [minecraft.structure_template.Direction; 4] = [.North, .South, .West, .East]
+    for facing in sides {
+        let across = facing == minecraft.structure_template.Direction.North || facing == minecraft.structure_template.Direction.South
+        let span = if across { b.max_x - b.min_x + 1 } else { b.max_z - b.min_z + 1 }
+        let at: i32 = 0
+        while at < span {
+            at += r.next_int_bounded(span)
+            if at + 3 > span { break }
+            let y = b.min_y + r.next_int_bounded(space) + 1
+            match facing {
+                .North => l.open(mut r, b.min_x + at, y, b.min_z - 1, facing, 0),
+                .South => l.open(mut r, b.min_x + at, y, b.max_z + 1, facing, 0),
+                .West => l.open(mut r, b.min_x - 1, y, b.min_z + at, facing, 0),
+                _ => l.open(mut r, b.max_x + 1, y, b.min_z + at, facing, 0),
+            }
+            at += 4
+        }
+    }
+}
+
+pub struct Mineshaft { dy: i32, boxes: Vec<minecraft.structure_template.Box> }
+
+pub fn generate(mut r: minecraft.random.RandomSource, ground: minecraft.structure.Ground, mesa: bool, chunk_x: i32, chunk_z: i32) -> Mineshaft {
+    let _ = r.next_double()
+    let x = chunk_x * 16 + 2
+    let z = chunk_z * 16 + 2
+    let max_x = x + 7 + r.next_int_bounded(6)
+    let max_y = START_Y + 4 + r.next_int_bounded(6)
+    let max_z = z + 7 + r.next_int_bounded(6)
+    let box = minecraft.structure_template.Box { min_x: x, min_y: START_Y, min_z: z, max_x: max_x, max_y: max_y, max_z: max_z }
+    let l = Layout { pieces: [Piece { room: Room.Hall, box: box, facing: .North, depth: 0 }] }
+    l.hall(mut r)
+    let whole = box
+    for p in l.pieces { whole = whole.union(p.box) }
+    let sea = ground.sea_level()
+    let dy: i32 = 0
+    if mesa {
+        let center = whole.center()
+        let surface = ground.first_free(center.x, center.z, minecraft.jigsaw.Heightmap.WorldSurface)
+        dy = (if surface <= sea { sea } else { sea + r.next_int_bounded(surface - sea + 1) }) - center.y
+    } else {
+        dy = whole.sink(mut r, sea - 10, ground.min_y())
+    }
+    let boxes: Vec<minecraft.structure_template.Box> = []
+    for p in l.pieces { boxes.push(p.box.up(dy)) }
+    Mineshaft { dy: dy, boxes: move boxes }
+}

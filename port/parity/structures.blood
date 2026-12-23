@@ -8,6 +8,18 @@ const RINGS: [u64; 3] = [128, 12, 12]
 const HEIGHTS: u64 = 150
 const FAR: [i32; 3] = [0, 3000, -20011]
 
+const SPOTS: [[i32; 2]; 67] = [
+    [94, -187], [120, -240], [-389, 248], [160, -59], [128, 74], [-182, -274], [-9, -263], [-4, -251],
+    [-400, -315], [-400, -52], [-194, -218], [-51, -393], [226, -215], [-400, 138], [-188, 160], [-34, -78],
+    [197, 179], [-400, 214], [-399, -377], [-224, 287], [11, 138], [211, 361], [-399, -65], [-187, 210],
+    [8, -111], [215, -200], [-394, 14], [-213, 196], [241, -336], [306, 149], [-181, 98], [-80, 60],
+    [128, 284], [-382, -284], [8, 69], [76, -336], [83, 72], [-380, -113], [-199, -277], [-44, -87],
+    [202, 244], [-378, -277], [-260, -303], [-30, -147], [0, 48], [-354, 393], [-181, -335], [157, -240],
+    [250, -79], [-350, -320], [-308, -275], [-105, 50], [-68, -159], [-336, -171], [-150, -172], [-122, -181],
+    [-105, 49], [-314, -380], [22, -75], [60, -80], [86, -178], [6, -244], [25, -271], [36, -104],
+    [0, -188], [77, -213], [81, -254],
+]
+
 const ZONES: [[i32; 3]; 9] = [
     [40, -19, 3], [51, -47, 4], [88, -47, 3], [18, 5, 3], [105, 47, 3], [3, -35, 2], [-101, -112, 3], [53, -57, 3], [14, 139, 3]
 ]
@@ -71,6 +83,11 @@ fn dump_start(mut b: std.bytes.Bytes, s: minecraft.structure.Structures, set: u6
         .Stronghold(pieces) => {
             for p in pieces { minecraft.parity.line(mut b, "stronghold_piece", minecraft.parity.mix(box_hash(p.box), word(p.depth))) }
         },
+        .Small(parts) => {
+            for p in parts {
+                minecraft.parity.line(mut b, "small_piece", minecraft.parity.mix(box_hash(p.box), word(minecraft.random.java_hash(p.template))))
+            }
+        },
         .Jigsaw(pieces) => {
             for p in pieces {
                 minecraft.parity.line(mut b, "piece_element", word(minecraft.random.java_hash(s.store.elements[p.element].name)))
@@ -117,8 +134,9 @@ fn dump_region(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g:
     for x in center - REGION..=center + REGION {
         for z in center - REGION..=center + REGION {
             for set in 0..s.placements.sets.len() {
-                if !s.adapts(set) || !s.placements.sets[set].rings.is_empty() || !s.prepare(g, set, x, z) { continue }
+                if !s.placements.sets[set].rings.is_empty() || !s.prepare(g, set, x, z) { continue }
                 dump_start(mut b, s, set, x, z)
+                if !s.adapts(set) { continue }
                 let .Some(start) = s.start(set, x, z) else { continue }
                 near.push(((start.box.min_x + start.box.max_x) >> 5, (start.box.min_z + start.box.max_z) >> 5))
                 near.push(((start.box.min_x >> 4), (start.box.max_z >> 4) + 1))
@@ -127,6 +145,15 @@ fn dump_region(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g:
     }
     for i in 0..near.len() {
         if i % 6 < 2 { dump_beard(mut b, mut s, g, near[i].0, near[i].1) }
+    }
+}
+
+fn dump_spots(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g: minecraft.structure.Ground) {
+    for spot in SPOTS {
+        for set in 0..s.placements.sets.len() {
+            if s.adapts(set) || !s.prepare(g, set, spot[0], spot[1]) { continue }
+            dump_start(mut b, s, set, spot[0], spot[1])
+        }
     }
 }
 
@@ -160,6 +187,7 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
         dump_rings(mut b, mut t.structures, ground, RINGS[i])
         dump_heights(mut b, ground, seed)
         dump_region(mut b, mut t.structures, ground, FAR[i])
+        if i == 0 { dump_spots(mut b, mut t.structures, ground) }
     }
 }
 

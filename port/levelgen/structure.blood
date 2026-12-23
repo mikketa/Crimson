@@ -1,6 +1,6 @@
 // Where structures start in the Overworld, their pieces, and the ground they reshape. Placing their blocks comes later.
 // Port of the structure steps of ChunkGenerator, of Structure and of JigsawStructure and StrongholdStructure.
-// Other structure types only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
+// Woodland mansions, Nether and End structures only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
 // at every launch: here they keep the order of their files. Starts of one structure keep the order of fastutil's LongOpenHashSet.
 namespace minecraft.structure
 
@@ -17,6 +17,22 @@ pub fn Ground.max_y(g: Ground) -> i32 { g.generator.min_y + g.generator.height -
 
 fn Ground.world(g: Ground) -> minecraft.provider.World {
     minecraft.provider.World { min_y: g.generator.min_y, height: g.generator.height, sea_level: g.generator.sea.level }
+}
+
+pub fn Ground.sea_level(g: Ground) -> i32 { g.generator.sea.level }
+
+pub fn Ground.opaque(g: Ground, x: i32, z: i32, map: minecraft.jigsaw.Heightmap) -> Vec<bool> {
+    let v = minecraft.volume.Volume { size_x: 1, size_y: g.generator.height, size_z: 1, min_x: x, min_y: g.generator.min_y, min_z: z }
+    let n = g.generator.noise_volume(v)
+    let densities = g.generator.graph.volume(mut n.context, g.generator.final_density, v)
+    let out: Vec<bool> = []
+    for _ in 0..v.size_y { out.push(false) }
+    for down in 1..=v.size_y {
+        let i = v.size_y - down
+        let state = n.substance(g.generator, x, v.block_y(i), z, densities[i.to_u64()].to_f64()) ?? g.generator.default_block
+        out[i.to_u64()] = if map == minecraft.jigsaw.Heightmap.OceanFloor { state.blocks_motion() } else { state != minecraft.block.AIR }
+    }
+    out
 }
 
 pub fn Ground.first_free(g: Ground, x: i32, z: i32, map: minecraft.jigsaw.Heightmap) -> i32 {
@@ -46,11 +62,11 @@ pub fn Ground.allows_column(g: Ground, allowed: Vec<bool>, x: i32, z: i32) -> bo
     false
 }
 
-pub enum Kind { Jigsaw(minecraft.jigsaw.Rules), Stronghold, Other(str) }
+pub enum Kind { Jigsaw(minecraft.jigsaw.Rules), Stronghold, Small(minecraft.small_structures.Shape), Other(str) }
 
 pub struct Structure { name: str, kind: Kind, allowed: Vec<bool>, adjustment: minecraft.beardifier.Adjustment }
 
-pub enum Pieces { Jigsaw(Vec<minecraft.jigsaw.Piece>), Stronghold(Vec<minecraft.stronghold.Piece>) }
+pub enum Pieces { Jigsaw(Vec<minecraft.jigsaw.Piece>), Stronghold(Vec<minecraft.stronghold.Piece>), Small(Vec<minecraft.small_structures.Part>) }
 
 pub struct Start { structure: u64, x: i32, z: i32, box: minecraft.structure_template.Box, pieces: Pieces }
 
@@ -83,6 +99,8 @@ fn read_structure(
         Kind.Jigsaw(minecraft.jigsaw.Rules.read(mut store, c)?)
     } else if kind == "minecraft:stronghold" {
         Kind.Stronghold
+    } else if minecraft.small_structures.Shape.read(mut store, biomes, kind, c)? is .Some(shape) {
+        Kind.Small(shape.clone())
     } else {
         Kind.Other(kind)
     }
@@ -141,6 +159,15 @@ fn Structures.generate(s: Structures, ground: Ground, index: u64, x: i32, z: i32
             let box = pieces[0].box
             for p in pieces { box = box.union(p.box) }
             .Some(Start { structure: index, x: x, z: z, box: box, pieces: Pieces.Stronghold(move pieces) })
+        },
+        .Small(shape) => {
+            let r = minecraft.random.RandomSource.legacy(0)
+            r.set_large_feature_seed(seed, x, z)
+            let parts = shape.place(s.store, ground, s.list[index].allowed, mut r, x, z)
+            if parts.is_empty() { return .None }
+            let box = parts[0].box
+            for p in parts { box = box.union(p.box) }
+            .Some(Start { structure: index, x: x, z: z, box: box, pieces: Pieces.Small(move parts) })
         },
         .Jigsaw(rules) => {
             let r = minecraft.random.RandomSource.legacy(0)
@@ -280,6 +307,11 @@ pub fn Structures.beardifier(mut s: Structures, ground: Ground, x: i32, z: i32) 
         let .Some(start) = s.start(r.set, r.x, r.z) else { continue }
         let adjustment = s.list[r.structure].adjustment
         match start.pieces {
+            .Small(parts) => {
+                for p in parts {
+                    if p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(p.box, adjustment, 0) }
+                }
+            },
             .Stronghold(pieces) => {
                 for p in pieces {
                     if p.box.meets_area(min_x - CLOSE, min_z - CLOSE, min_x + 15 + CLOSE, min_z + 15 + CLOSE) { b.add_rigid(p.box, adjustment, 0) }

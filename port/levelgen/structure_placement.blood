@@ -105,16 +105,23 @@ fn mark(root: str, biomes: Vec<minecraft.biome.Biome>, entry: str, mut out: Vec<
     }
 }
 
-pub fn biome_set(root: str, biomes: Vec<minecraft.biome.Biome>, c: std.json.Cursor) -> Vec<bool>
+pub fn tagged(root: str, biomes: Vec<minecraft.biome.Biome>, tag: str) -> Vec<bool>
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
     let out: Vec<bool> = []
     for _ in 0..biomes.len() { out.push(false) }
-    if c.kind()? != std.json.Kind.Array {
-        mark(root, biomes, c.as_str()?, mut out)?
-        return out
-    }
+    mark(root, biomes, tag, mut out)?
+    out
+}
+
+pub fn biome_set(root: str, biomes: Vec<minecraft.biome.Biome>, c: std.json.Cursor) -> Vec<bool>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    if c.kind()? != std.json.Kind.Array { return tagged(root, biomes, c.as_str()?)? }
+    let out: Vec<bool> = []
+    for _ in 0..biomes.len() { out.push(false) }
     let list = c
     while list.next_elem()? is .Some(v) { mark(root, biomes, v.as_str()?, mut out)? }
     out

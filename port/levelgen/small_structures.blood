@@ -1,0 +1,313 @@
+// Position and boxes of the Overworld structures that leave the ground as it is: temples, huts, igloos, wrecks, ruins, portals, treasures,
+// monuments (outer box only) and mineshafts. Port of their Structure classes and of what their pieces decide before blocks are placed.
+namespace minecraft.small_structures
+
+const GENERATION_Y: i32 = 90
+const MONUMENT_RANGE: i32 = 29
+const BEACHED: [str; 11] = [
+    "with_mast", "sideways_full", "sideways_fronthalf", "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf",
+    "rightsideup_backhalf", "with_mast_degraded", "rightsideup_full_degraded", "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded",
+]
+const SUNKEN: [str; 20] = [
+    "with_mast", "upsidedown_full", "upsidedown_fronthalf", "upsidedown_backhalf", "sideways_full", "sideways_fronthalf",
+    "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf", "rightsideup_backhalf", "with_mast_degraded",
+    "upsidedown_full_degraded", "upsidedown_fronthalf_degraded", "upsidedown_backhalf_degraded", "sideways_full_degraded",
+    "sideways_fronthalf_degraded", "sideways_backhalf_degraded", "rightsideup_full_degraded", "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded",
+]
+const CLUSTER: [[i32; 6]; 8] = [
+    [-16, 1, 8, 16, 1, 7], [-16, 1, 8, 0, 1, 7], [-16, 1, 8, -16, 4, 8], [0, 1, 7, 16, 1, 7],
+    [0, 1, 7, -16, 4, 6], [16, 1, 7, 16, 3, 8], [16, 1, 7, 0, 1, 7], [16, 1, 7, -16, 4, 8],
+]
+const BIG_COLD: [i32; 4] = [1, 2, 3, 8]
+
+@derive(Copy, Eq)
+pub enum Vertical { OnLand, PartlyBuried, OnOceanFloor, InMountain, Underground }
+
+@derive(Copy)
+pub struct Setup { vertical: Vertical, air_pocket: f32, weight: f32 }
+
+pub enum Shape {
+    Temple { width: i32, height: i32, depth: i32, above_sea: bool }
+    Igloo
+    Shipwreck { beached: bool }
+    OceanRuin { warm: bool, large: f32, cluster: f32 }
+    Portal(Vec<Setup>)
+    Treasure
+    Monument(Vec<bool>)
+    Mineshaft { mesa: bool }
+}
+
+pub struct Part { template: str, box: minecraft.structure_template.Box }
+
+fn decimal(c: std.json.Cursor, key: str) -> f32 fails { std.json.Bad, std.Malformed } { std.num.parse_f32_bytes(c.field(key)?.raw()?)? }
+
+fn read_setup(c: std.json.Cursor) -> Setup fails { std.json.Bad, std.Malformed, minecraft.density_json.Unsupported } {
+    let name = c.field("placement")?.as_str()?
+    let vertical = match name {
+        "on_land_surface" => Vertical.OnLand,
+        "partly_buried" => Vertical.PartlyBuried,
+        "on_ocean_floor" => Vertical.OnOceanFloor,
+        "in_mountain" => Vertical.InMountain,
+        "underground" => Vertical.Underground,
+        _ => fail minecraft.density_json.Unsupported { what: "portal placement $name" },
+    }
+    Setup { vertical: vertical, air_pocket: decimal(c, "air_pocket_probability")?, weight: decimal(c, "weight")? }
+}
+
+pub fn Shape.read(
+    mut s: minecraft.structure_template.Store, biomes: Vec<minecraft.biome.Biome>, kind: str, c: std.json.Cursor,
+) -> Option<Shape>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    match kind {
+        "minecraft:desert_pyramid" => .Some(.Temple { width: 21, height: 15, depth: 21, above_sea: true }),
+        "minecraft:jungle_temple" => .Some(.Temple { width: 12, height: 10, depth: 15, above_sea: true }),
+        "minecraft:swamp_hut" => .Some(.Temple { width: 7, height: 7, depth: 9, above_sea: false }),
+        "minecraft:buried_treasure" => .Some(.Treasure),
+        "minecraft:mineshaft" => .Some(.Mineshaft { mesa: c.field("mineshaft_type")?.as_str()? == "mesa" }),
+        "minecraft:ocean_monument" => {
+            .Some(.Monument(minecraft.structure_placement.tagged(s.root, biomes, "#minecraft:required_ocean_monument_surrounding")?))
+        },
+        "minecraft:igloo" => {
+            for name in ["top", "middle", "bottom"] { let _ = s.template("igloo/$name")? }
+            .Some(.Igloo)
+        },
+        "minecraft:shipwreck" => {
+            for name in SUNKEN { let _ = s.template("shipwreck/$name")? }
+            .Some(.Shipwreck { beached: c.field("is_beached")?.as_bool()? })
+        },
+        "minecraft:ocean_ruin" => {
+            let warm = c.field("biome_temp")?.as_str()? == "warm"
+            for i in 1..=8i32 {
+                if warm {
+                    let _ = s.template("underwater_ruin/warm_$i")?
+                    if i >= 4 && i <= 7 { let _ = s.template("underwater_ruin/big_warm_$i")? }
+                    continue
+                }
+                for style in ["brick", "cracked", "mossy"] {
+                    let _ = s.template("underwater_ruin/${style}_$i")?
+                    if i <= 3 || i == 8 { let _ = s.template("underwater_ruin/big_${style}_$i")? }
+                }
+            }
+            .Some(.OceanRuin { warm: warm, large: decimal(c, "large_probability")?, cluster: decimal(c, "cluster_probability")? })
+        },
+        "minecraft:ruined_portal" => {
+            for i in 1..=10i32 { let _ = s.template("ruined_portal/portal_$i")? }
+            for i in 1..=3i32 { let _ = s.template("ruined_portal/giant_portal_$i")? }
+            let setups: Vec<Setup> = []
+            let list = c.field("setups")?
+            while list.next_elem()? is .Some(e) { setups.push(read_setup(e)?) }
+            .Some(.Portal(move setups))
+        },
+        _ => .None,
+    }
+}
+
+fn transformed(
+    p: minecraft.structure_template.Pos, mirrored: bool, turn: minecraft.structure_template.Rotation, pivot: minecraft.structure_template.Pos,
+) -> minecraft.structure_template.Pos {
+    let x = if mirrored { -p.x } else { p.x }
+    let moved = turn.move_pos(minecraft.structure_template.Pos { x: x - pivot.x, y: p.y, z: p.z - pivot.z })
+    minecraft.structure_template.Pos { x: moved.x + pivot.x, y: p.y, z: moved.z + pivot.z }
+}
+
+fn size_of(s: minecraft.structure_template.Store, name: str) -> minecraft.structure_template.Pos {
+    if s.templates.get_view("minecraft:$name") is .Some(t) { t.size } else { minecraft.structure_template.Pos { x: 0, y: 0, z: 0 } }
+}
+
+fn template_box(
+    size: minecraft.structure_template.Pos, at: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
+    pivot: minecraft.structure_template.Pos, mirrored: bool,
+) -> minecraft.structure_template.Box {
+    let near = transformed(minecraft.structure_template.Pos { x: 0, y: 0, z: 0 }, mirrored, turn, pivot)
+    let far = transformed(minecraft.structure_template.Pos { x: size.x - 1, y: size.y - 1, z: size.z - 1 }, mirrored, turn, pivot)
+    minecraft.structure_template.Box.of_corners(near.plus(at), far.plus(at))
+}
+
+fn part(
+    s: minecraft.structure_template.Store, name: str, at: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
+    pivot: minecraft.structure_template.Pos,
+) -> Part {
+    Part { template: "minecraft:$name", box: template_box(size_of(s, name), at, turn, pivot, false) }
+}
+
+fn rotation(mut r: minecraft.random.RandomSource) -> minecraft.structure_template.Rotation {
+    minecraft.structure_template.ROTATIONS[r.next_int_bounded(4).to_u64()]
+}
+
+fn at(x: i32, y: i32, z: i32) -> minecraft.structure_template.Pos { minecraft.structure_template.Pos { x: x, y: y, z: z } }
+
+fn igloo(s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, x: i32, z: i32) -> Vec<Part> {
+    let turn = rotation(mut r)
+    let out: Vec<Part> = []
+    if r.next_double() < 0.5 {
+        let depth = r.next_int_bounded(8) + 4
+        out.push(part(s, "igloo/bottom", at(x, GENERATION_Y - 3 - depth * 3, z - 2), turn, at(3, 6, 7)))
+        for i in 0..depth - 1 { out.push(part(s, "igloo/middle", at(x + 2, GENERATION_Y - 3 - i * 3, z + 4), turn, at(1, 3, 1))) }
+    }
+    out.push(part(s, "igloo/top", at(x, GENERATION_Y, z), turn, at(3, 5, 5)))
+    out
+}
+
+fn next_int(mut r: minecraft.random.RandomSource, min: i32, max: i32) -> i32 { r.next_int_bounded(max - min + 1) + min }
+
+priv fn push_ruin(
+    s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, mut out: Vec<Part>, warm: bool, large: bool,
+    p: minecraft.structure_template.Pos, turn: minecraft.structure_template.Rotation,
+) {
+    let zero = at(0, 0, 0)
+    if warm {
+        let i = if large { r.next_int_bounded(4) + 4 } else { r.next_int_bounded(8) + 1 }
+        out.push(part(s, if large { "underwater_ruin/big_warm_$i" } else { "underwater_ruin/warm_$i" }, p, turn, zero))
+        return
+    }
+    let i = if large { BIG_COLD[r.next_int_bounded(4).to_u64()] } else { r.next_int_bounded(8) + 1 }
+    for style in ["brick", "cracked", "mossy"] {
+        out.push(part(s, if large { "underwater_ruin/big_${style}_$i" } else { "underwater_ruin/${style}_$i" }, p, turn, zero))
+    }
+}
+
+fn ocean_ruin(
+    s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, warm: bool, large: f32, cluster: f32, x: i32, z: i32,
+) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let start = at(x, GENERATION_Y, z)
+    let turn = rotation(mut r)
+    let is_large = r.next_float() <= large
+    push_ruin(s, mut r, mut out, warm, is_large, start, turn)
+    if !is_large || r.next_float() > cluster { return out }
+    let parent = minecraft.structure_template.Box.of_corners(start, turn.move_pos(at(15, 0, 15)).plus(start))
+    let left: Vec<minecraft.structure_template.Pos> = []
+    for range in CLUSTER {
+        let px = parent.min_x + range[0] + next_int(mut r, range[1], range[2])
+        left.push(at(px, GENERATION_Y, parent.min_z + range[3] + next_int(mut r, range[4], range[5])))
+    }
+    for _ in 0..next_int(mut r, 4, 8) {
+        if left.is_empty() { break }
+        let .Some(p) = left.try_remove(r.next_int_bounded(left.len().to_i32()).to_u64()) else { break }
+        let own = rotation(mut r)
+        let box = minecraft.structure_template.Box.of_corners(p, own.move_pos(at(5, 0, 6)).plus(p))
+        if !box.meets(parent) { push_ruin(s, mut r, mut out, warm, false, p, own) }
+    }
+    out
+}
+
+fn within(mut r: minecraft.random.RandomSource, low: i32, high: i32) -> i32 { if low < high { next_int(mut r, low, high) } else { high } }
+
+struct Placed { stub: minecraft.structure_template.Pos, parts: Vec<Part> }
+
+fn portal(
+    s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, ground: minecraft.structure.Ground, setups: Vec<Setup>, x: i32, z: i32,
+) -> Placed {
+    let setup = setups[0]
+    if setups.len() > 1 {
+        let total: f32 = 0.0
+        for one in setups { total = total + one.weight }
+        let pick = r.next_float()
+        for one in setups {
+            pick = pick - one.weight / total
+            setup = one
+            if pick < 0.0 { break }
+        }
+    }
+    let airy = setup.air_pocket == 1.0 || (setup.air_pocket != 0.0 && r.next_float() < setup.air_pocket)
+    let giant = r.next_float() < 0.05
+    let i = r.next_int_bounded(if giant { 3 } else { 10 }) + 1
+    let name = if giant { "ruined_portal/giant_portal_$i" } else { "ruined_portal/portal_$i" }
+    let turn = rotation(mut r)
+    let mirrored = r.next_float() >= 0.5
+    let size = size_of(s, name)
+    let pivot = at(size.x / 2, 0, size.z / 2)
+    let box = template_box(size, at(x, 0, z), turn, pivot, mirrored)
+    let center = box.center()
+    let map = if setup.vertical == Vertical.OnOceanFloor { minecraft.jigsaw.Heightmap.OceanFloor } else { minecraft.jigsaw.Heightmap.WorldSurface }
+    let surface = ground.first_free(center.x, center.z, map) - 1
+    let lowest = ground.min_y() + 15
+    let y = match setup.vertical {
+        .InMountain => within(mut r, 70, surface - box.y_span()),
+        .Underground => within(mut r, lowest, surface - box.y_span()),
+        .PartlyBuried => surface - box.y_span() + next_int(mut r, 2, 8),
+        _ => surface,
+    }
+    let _ = airy
+    let columns = [
+        ground.opaque(box.min_x, box.min_z, map), ground.opaque(box.max_x, box.min_z, map)
+        ground.opaque(box.min_x, box.max_z, map), ground.opaque(box.max_x, box.max_z, map)
+    ]
+    while y > lowest {
+        let solid: i32 = 0
+        for c in columns {
+            let row = y - ground.min_y()
+            if row < ground.max_y() - ground.min_y() + 1 && c[row.to_u64()] { solid += 1 }
+        }
+        if solid >= 3 { break }
+        y -= 1
+    }
+    Placed { stub: at(x, y, z), parts: [Part { template: "minecraft:$name", box: box.up(y) }] }
+}
+
+fn monument_fits(around: Vec<bool>, ground: minecraft.structure.Ground, x: i32, z: i32) -> bool {
+    let y = ground.sea_level()
+    let c = minecraft.density.Context.new(false)
+    for qz in (z - MONUMENT_RANGE) >> 2..=(z + MONUMENT_RANGE) >> 2 {
+        for qx in (x - MONUMENT_RANGE) >> 2..=(x + MONUMENT_RANGE) >> 2 {
+            for qy in (y - MONUMENT_RANGE) >> 2..=(y + MONUMENT_RANGE) >> 2 {
+                if !around[ground.biomes.sample_quart(ground.generator.graph, mut c, qx, qy, qz)] { return false }
+            }
+        }
+    }
+    true
+}
+
+pub fn Shape.place(
+    shape: Shape, s: minecraft.structure_template.Store, ground: minecraft.structure.Ground, allowed: Vec<bool>,
+    mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32,
+) -> Vec<Part> {
+    let x = chunk_x * 16
+    let z = chunk_z * 16
+    let map = match shape {
+        .Temple { .. } | .Igloo => minecraft.jigsaw.Heightmap.WorldSurface,
+        .Shipwreck { beached } => if beached { minecraft.jigsaw.Heightmap.WorldSurface } else { minecraft.jigsaw.Heightmap.OceanFloor },
+        .OceanRuin { .. } | .Treasure | .Monument(_) => minecraft.jigsaw.Heightmap.OceanFloor,
+        .Portal(setups) => {
+            let found = portal(s, mut r, ground, setups, x, z)
+            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+        },
+        .Mineshaft { mesa } => {
+            let found = minecraft.mineshaft.generate(mut r, ground, mesa, chunk_x, chunk_z)
+            if !ground.allows(allowed, at(x + 8, 50 + found.dy, z)) { return [] }
+            let out: Vec<Part> = []
+            for b in found.boxes { out.push(Part { template: "", box: b }) }
+            return out
+        },
+    }
+    if !ground.allows(allowed, at(x + 8, ground.first_free(x + 8, z + 8, map) - 1, z + 8)) { return [] }
+    match shape {
+        .Temple { width, height, depth, above_sea } => {
+            if above_sea {
+                for corner in [(0i32, 0i32), (0, depth), (width, 0), (width, depth)] {
+                    if ground.first_free(x + corner.0, z + corner.1, map) - 1 < ground.sea_level() { return [] }
+                }
+            }
+            let turned = r.next_int_bounded(4) % 2 == 1
+            let far = at(x + (if turned { depth } else { width }) - 1, 63 + height, z + (if turned { width } else { depth }) - 1)
+            [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x, 64, z), far) }]
+        },
+        .Igloo => igloo(s, mut r, x, z),
+        .Shipwreck { beached } => {
+            let turn = rotation(mut r)
+            let name = if beached { BEACHED[r.next_int_bounded(11).to_u64()] } else { SUNKEN[r.next_int_bounded(20).to_u64()] }
+            [part(s, "shipwreck/$name", at(x, GENERATION_Y, z), turn, at(4, 0, 15))]
+        },
+        .OceanRuin { warm, large, cluster } => ocean_ruin(s, mut r, warm, large, cluster, x, z),
+        .Treasure => [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x + 9, 90, z + 9), at(x + 9, 90, z + 9)) }],
+        .Monument(around) => {
+            if !monument_fits(around, ground, x + 9, z + 9) { return [] }
+            [Part { template: "", box: minecraft.structure_template.Box.of_corners(at(x - 29, 39, z - 29), at(x + 28, 61, z + 28)) }]
+        },
+        _ => [],
+    }
+}
