@@ -327,7 +327,10 @@ fn Scene.choose(mut s: Scene, f: Frame) -> minecraft.sections.Shown {
     let cell = minecraft.sections.place(
         minecraft.mth.floor(f.at.x / 8.0), minecraft.mth.floor(f.at.y / 8.0), minecraft.mth.floor(f.at.z / 8.0)
     )
-    if s.tree is .None || cell.x != s.cell.x || cell.y != s.cell.y || cell.z != s.cell.z { s.tree = .Some(s.grid.walk(f.at)) }
+    if s.tree is .None || cell.x != s.cell.x || cell.y != s.cell.y || cell.z != s.cell.z {
+        s.grid.center = minecraft.sections.place(s.grid.center.x, f.at.block().y >> 4, s.grid.center.z)
+        s.tree = .Some(s.grid.walk(f.at))
+    }
     s.cell = cell
     let frustum = minecraft.sections.Frustum.new(f.culling, f.view, f.at).widened()
     if s.tree is .Some(tree) { tree.shown(frustum) } else { minecraft.sections.Shown { sections: [], near: [] } }
