@@ -73,9 +73,17 @@ The [`window`](window/main.blood) package opens a window with SDL3. It is apart 
 
 Chunks appear with their trees, plants, ores and structures. They are never made twice: going away and coming back shows the same world. `--bare` keeps only the terrain.
 
-The left button breaks blocks, the right one places and uses them, the middle one takes the block in sight in hand. What you change stays when you come back, but nothing is saved to disk yet. `--items stone=64,iron_pickaxe,torch=16` fills the hotbar and `--creative` builds without using anything up. Items that break off go straight to the inventory, since dropped items aren't ported.
+The left button breaks blocks, the right one places and uses them, the middle one takes the block in sight in hand. What you change stays when you come back, and is lost at the end without `--world`. `--items stone=64,iron_pickaxe,torch=16` fills the hotbar and `--creative` builds without using anything up. Items that break off go straight to the inventory, since dropped items aren't ported.
 
 The keys are the game's defaults: `W` `A` `S` `D`, `Space`, left `Shift`, left `Ctrl`, `1` to `9` and the wheel for the hotbar, `F3` for details and `F11` for full screen. `Escape` frees the mouse. Run `./build/crimson-window` alone to see every option, such as `--dimension`, `--chunks`, `--time` or `--fly`.
+
+`--world FOLDER` plays in a world of the game and saves it every five minutes, like the game, and when the window closes. If the folder doesn't exist or is empty, it creates a world there:
+
+```sh
+./build/crimson-window offline path/to/assets path/to/data build/shaders --world path/to/saves/crimson --seed 42
+```
+
+A world keeps its own seed, time, mode and player. `--time`, `--creative`, `--at` and `--look` replace them, and `--items` adds to the inventory. A world that is open elsewhere, damaged or of another version is refused and stays as it was. Try it on copies: keep a backup of a world you care about.
 
 To draw one picture without opening a window:
 
@@ -93,6 +101,12 @@ To check that a changed world is drawn whole and comes back the same after a lon
 
 ```sh
 ./window/tools/check_play.sh build path/to/assets path/to/data
+```
+
+To check that a world that was closed, left behind or cut off by a crash opens as it was, here and in the game's own server:
+
+```sh
+MC_JAR=path/to/26.3.jar MC_LIBS=path/to/libraries MC_JAVA=path/to/jdk-25 ./window/tools/check_world.sh build path/to/assets path/to/data
 ```
 
 To check that our shaders give the same pixels as the client's own:
@@ -152,6 +166,8 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | |
 | [`world/resave`](port/world/resave.blood) | Reading a whole saved world and writing it back: every field is kept, known or not, a stop at any moment damages nothing, and `session.lock` keeps others out | Worlds of other versions |
 | [`world/reopened`](port/world/reopened.blood) | Finishing the missing and unfinished chunks of a saved world, whatever their status | Flat worlds, worlds with their own biomes or terrain settings, chunks from older versions |
+| [`world/visit`](port/world/visit.blood) | Playing in a saved world: its seed, time and structures, and the player's place, look, mode, inventory and bar | Adventure and spectator modes, which are kept but play like survival, health, hunger |
+| [`world/leaving`](port/world/leaving.blood), [`world/lived`](port/world/lived.blood) | Writing chunks that were played in, with their light, heights, ticks and block entities | Entities that moved or were born while playing |
 | [`world/waking`](port/world/waking.blood) | What a saved chunk does when it starts to live, in order, and doing it in [`play/living`](port/world/arrival.blood) | What block entities and entities do then |
 | [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks as a server has them before their first tick: decoration, light, ticks, entities, structures, animals, and a border that the game continues | What the first tick changes |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Resource packs |
@@ -168,6 +184,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/sky`](port/client/sky.blood) | Sky, sunrise, sun, moon, stars, End sky | End flashes |
 | [`client/clouds`](port/client/clouds.blood) | Fancy clouds: place, color, visible faces | Flat clouds |
 | [`client/hud`](port/client/hud.blood) | Place of the crosshair and the hotbar, wheel, line of worn items | Hearts, experience, attack indicator, 3D crosshair of `F3` |
+| [`client/hand`](port/client/hand.blood) | The arm, what both hands hold, their sway, and the gestures of breaking, placing and changing items | Items in use such as bows and food, maps, loaded crossbows, special items such as chests and shields, skins of accounts |
 | [`client/sections`](port/client/sections.blood) | Which sections are visible, and their order | |
 | [`client/sound`](port/client/sound/sound.blood) | All that a player hears, in one call per tick, from the assets that the launcher downloaded | Records, note blocks, bells, buckets and tools, creatures, menus, subtitles |
 | [`client/sound/vorbis`](port/client/sound/vorbis.blood) | Ogg Vorbis, with the same samples as the JOrbis of the game | |
@@ -175,7 +192,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/sound/music`](port/client/sound/music.blood) | Music and its delays, [what each biome sounds like](port/client/sound/places.blood), [loops, moods and water](port/client/sound/ambience.blood) | |
 | [`client/sound/events`](port/client/sound/events.blood) | [Sounds of every block](port/client/sound/blocks.blood), doors, levers and other changes, [steps, falls, swimming](port/client/sound/steps.blood), [fire, lava, water, rain, plants](port/client/sound/nature.blood) | Creaking hearts, dripping dripstone |
 | [`client/sound/mixer`](port/client/sound/mixer.blood) | Stereo mix like OpenAL Soft: direction, distance, pitch, fades | HRTF, the exact curve of its limiter above full scale |
-| [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, crosshair and hotbar, offline mode for developers | Account, menus, sounds, saves, the hand, particles, moving entities, other block entities |
+| [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, the hands, crosshair and hotbar, saved worlds, offline mode for developers | Account, menus, sounds, particles, moving entities, other block entities |
 
 ## Blocks that don't react yet
 
