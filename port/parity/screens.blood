@@ -147,7 +147,74 @@ fn dump_scales(mut b: std.bytes.Bytes) {
     }
 }
 
+fn quarters(mut r: minecraft.random.RandomSource) -> f32 { r.next_int_bounded(5).to_f32() / 4.0 }
+
+fn dump_layouts(mut b: std.bytes.Bytes) {
+    let r = minecraft.parity.source(false, 79)
+    for _ in 0..2000u64 {
+        let l = minecraft.layout.Layout {}
+        let s = minecraft.widget.Screen.new(0, 0)
+        let across = r.next_int_bounded(6)
+        let down = r.next_int_bounded(6)
+        let grid = l.grid(across, down)
+        let parts: Vec<u64> = []
+        for _ in 0..1 + r.next_int_bounded(7) {
+            let row = r.next_int_bounded(3).to_u64()
+            let column = r.next_int_bounded(4)
+            let wide = 1 + r.next_int_bounded(4 - column)
+            let w = r.next_int_bounded(90)
+            let h = r.next_int_bounded(30)
+            let n = s.make(minecraft.widget.Node { kind: .Label, w: w, h: h })
+            let left = r.next_int_bounded(8)
+            let top = r.next_int_bounded(8)
+            let right = r.next_int_bounded(8)
+            let bottom = r.next_int_bounded(8)
+            let ax = quarters(mut r)
+            let ay = quarters(mut r)
+            l.put(grid, l.leaf(n), row, column.to_u64(), minecraft.layout.Set { left: left, top: top, right: right, bottom: bottom, ax: ax, ay: ay }, wide.to_u64())
+            parts.push(n)
+        }
+        l.arrange(mut s, grid)
+        let x = r.next_int_bounded(50)
+        let y = r.next_int_bounded(50)
+        let w = r.next_int_bounded(500)
+        let area = minecraft.font.Rect { x: x, y: y, w: w, h: r.next_int_bounded(300) }
+        let ax = quarters(mut r)
+        l.align(mut s, grid, area, ax, quarters(mut r))
+        let h = mix(mix(0, l.width(s, grid)), l.height(s, grid))
+        for n in parts { h = mix(mix(h, s.nodes[n].x), s.nodes[n].y) }
+        minecraft.parity.line(mut b, "laid", h)
+    }
+}
+
+fn dump_arrows(mut b: std.bytes.Bytes, look: minecraft.canvas.Look) {
+    let r = minecraft.parity.source(false, 80)
+    for _ in 0..2000u64 {
+        let s = minecraft.widget.Screen.new(80, 60)
+        s.input = .Arrow
+        for _ in 0..2 + r.next_int_bounded(9) {
+            let x = r.next_int_bounded(60)
+            let y = r.next_int_bounded(50)
+            let w = 1 + r.next_int_bounded(14)
+            let h = 1 + r.next_int_bounded(8)
+            let n = s.make(minecraft.widget.Node { kind: .Button, x: x, y: y, w: w, h: h, active: !minecraft.gui_parity.chance(mut r, 15) })
+            s.add(n)
+        }
+        let h: u64 = 0
+        for _ in 0..12u64 {
+            let way = r.next_int_bounded(4)
+            s.navigate(minecraft.widget.Key { key: 79 + way, code: 1073741903 + way, mods: 0 }, look)
+            let at: i32 = -1
+            for i in 0..s.nodes[0].children.len() { if s.nodes[0].focus == .Some(s.nodes[0].children[i]) { at = i.to_i32() } }
+            h = mix(h, at)
+        }
+        minecraft.parity.line(mut b, "arrows", h)
+    }
+}
+
 pub fn dump(mut b: std.bytes.Bytes, look: minecraft.canvas.Look, words: [str]) {
     dump_scales(mut b)
+    dump_layouts(mut b)
+    dump_arrows(mut b, look)
     dump_drawing(mut b, look, words)
 }

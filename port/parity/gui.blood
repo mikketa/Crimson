@@ -147,7 +147,7 @@ fn dump_text(mut b: std.bytes.Bytes, f: minecraft.font.Fonts, words: [str], seed
     let r = minecraft.parity.source(false, seed)
     for i in 0..2500u64 {
         let t = some_text(mut r, words)
-        let width = 1 + r.next_int_bounded(400)
+        let width = r.next_int_bounded(400) - 2
         let h = mix(mix_text(0, t), f.width_of(t))
         for line in f.split(t, width) { h = mix(mix_text(h, line), 7) }
         h = mix_text(mix(h, 8), f.head_of(t, width))

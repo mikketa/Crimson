@@ -9,7 +9,11 @@ import java.util.*;
 import java.util.concurrent.Executor;
 import net.minecraft.client.*;
 import net.minecraft.client.gui.*;
-import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.ComponentPath;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.events.AbstractContainerEventHandler;
+import net.minecraft.client.gui.layouts.*;
+import net.minecraft.client.gui.navigation.*;
 import net.minecraft.client.gui.screens.inventory.tooltip.*;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.state.gui.*;
@@ -254,9 +258,63 @@ public class ScreensOracle {
         }
     }
 
+    static void layouts() {
+        RandomSource r = Oracle.source(false, 79);
+        for (int i = 0; i < 2000; i++) {
+            GridLayout grid = new GridLayout().columnSpacing(r.nextInt(6)).rowSpacing(r.nextInt(6));
+            List<SpacerElement> parts = new ArrayList<>();
+            int count = 1 + r.nextInt(7);
+            for (int k = 0; k < count; k++) {
+                int row = r.nextInt(3), column = r.nextInt(4), wide = 1 + r.nextInt(4 - column);
+                SpacerElement part = new SpacerElement(r.nextInt(90), r.nextInt(30));
+                LayoutSettings set = grid.newCellSettings().paddingLeft(r.nextInt(8)).paddingTop(r.nextInt(8)).paddingRight(r.nextInt(8)).paddingBottom(r.nextInt(8));
+                grid.addChild(part, row, column, 1, wide, set.align(r.nextInt(5) / 4.0F, r.nextInt(5) / 4.0F));
+                parts.add(part);
+            }
+            grid.arrangeElements();
+            FrameLayout.alignInRectangle(grid, r.nextInt(50), r.nextInt(50), r.nextInt(500), r.nextInt(300), r.nextInt(5) / 4.0F, r.nextInt(5) / 4.0F);
+            long h = GuiOracle.mix(GuiOracle.mix(0, (long) grid.getWidth()), (long) grid.getHeight());
+            for (SpacerElement p : parts) h = GuiOracle.mix(GuiOracle.mix(h, (long) p.getX()), (long) p.getY());
+            Oracle.line("laid", h);
+        }
+    }
+
+    static class Board extends AbstractContainerEventHandler {
+        final List<Button> buttons = new ArrayList<>();
+
+        @Override public List<Button> children() { return buttons; }
+        @Override public ScreenRectangle getRectangle() { return rect(0, 0, 80, 60); }
+    }
+
+    static void arrows() {
+        RandomSource r = Oracle.source(false, 80);
+        ScreenDirection[] ways = {ScreenDirection.RIGHT, ScreenDirection.LEFT, ScreenDirection.DOWN, ScreenDirection.UP};
+        for (int i = 0; i < 2000; i++) {
+            Board board = new Board();
+            int count = 2 + r.nextInt(9);
+            for (int k = 0; k < count; k++) {
+                Button b = Button.builder(Component.empty(), x -> {}).bounds(r.nextInt(60), r.nextInt(50), 1 + r.nextInt(14), 1 + r.nextInt(8)).build();
+                b.active = !PlayerOracle.chance(r, 15);
+                board.buttons.add(b);
+            }
+            long h = 0;
+            for (int k = 0; k < 12; k++) {
+                ComponentPath next = board.nextFocusPath(new FocusNavigationEvent.ArrowNavigation(ways[r.nextInt(4)]));
+                if (next != null) {
+                    if (board.getCurrentFocusPath() != null) board.getCurrentFocusPath().applyFocus(false);
+                    next.applyFocus(true);
+                }
+                h = GuiOracle.mix(h, (long) board.buttons.indexOf(board.getFocused()));
+            }
+            Oracle.line("arrows", h);
+        }
+    }
+
     static void dump(List<String> words) throws Exception {
         prepare();
         scales();
+        layouts();
+        arrows();
         drawing(words);
     }
 }

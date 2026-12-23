@@ -287,7 +287,7 @@ public class GuiOracle {
         StringSplitter splitter = font.getSplitter();
         for (int i = 0; i < 2500; i++) {
             Component t = text(r, words);
-            int width = 1 + r.nextInt(400);
+            int width = r.nextInt(400) - 2;
             long h = mix(mix(0, t), (long) font.width(t));
             for (FormattedText line : splitter.splitLines(t, width, Style.EMPTY)) h = mix(mix(h, line), 7L);
             h = mix(mix(h, 8L), font.substrByWidth(t, width));
