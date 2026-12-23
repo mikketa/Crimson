@@ -130,6 +130,7 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
         if !name.ends_with("_sword") && name != "mace" && name != "trident" { g.world.lack(name) }
         return .Passed
     }
+    if name == "bone_meal" { g.world.lack(name) }
     if g.world.items.block(stack.item).is_none() { return .Passed }
     if !g.world.place(stack.item, hit, gaze) { return .Failed }
     g.spend(slot)
@@ -139,7 +140,7 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
 fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
     let stack = g.inventory.get(slot)
     let name = g.world.items.name(stack.item)
-    if name == "trident" {
+    if name == "trident" || name == "bucket" || name == "snowball" {
         g.world.lack(name)
         return true
     }
