@@ -10,7 +10,7 @@ cd Crimson/port
 blood test
 ```
 
-To draw a slice of terrain, extract `data/minecraft` from your `26.3.jar`, then:
+To draw a slice of a world, extract `data/minecraft` from your `26.3.jar`, then:
 
 ```sh
 blood build minecraft.main -o crimson
@@ -18,7 +18,7 @@ blood build minecraft.main -o crimson
 ./crimson slice path/to/data 42 nether.bmp --dimension nether
 ```
 
-To see the terrain from inside, extract `assets/minecraft` from the same jar too. A small software renderer draws it, without the game's shaders:
+To see the world from inside, extract `assets/minecraft` from the same jar too. A small software renderer draws it, without the game's shaders:
 
 ```sh
 ./crimson render path/to/assets path/to/data 42 view.bmp
@@ -29,6 +29,8 @@ To save a world that the game can open, in a new folder:
 ```sh
 ./crimson world path/to/data 42 path/to/saves/crimson
 ```
+
+Add `--bare` to any of these commands to keep only the terrain, without trees, ores or structures. The game then adds them itself when it opens the world.
 
 To compare the port with the game:
 
@@ -82,12 +84,12 @@ To check that our shaders give the same pixels as the client's own:
 | [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
 | [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | |
-| [`levelgen/decoration`](port/levelgen/decoration.blood) | Every feature and structure of the three dimensions, with their block entities | Saving decorated chunks |
+| [`levelgen/decoration`](port/levelgen/decoration.blood) | Every feature and structure of the three dimensions, with their block entities | |
 | [`levelgen/trees`](port/levelgen/trees.blood) | Every tree, fallen trees, huge mushrooms and huge fungi, as world generation grows them | Planted fungi |
 | [`levelgen/neighbors`](port/levelgen/neighbors.blood) | Where each block can stay, and how it changes when a neighbor does | Note blocks, locked repeaters, Nether portals |
 | [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | |
 | [`levelgen/structure_placer`](port/levelgen/structure_placer.blood) | Blocks, block entities and entities of every structure, in a new world on normal difficulty | Extra pumpkins on 31 October |
-| [`levelgen/structure_save`](port/levelgen/structure_save.blood) | Structure starts and references as chunks save them | Writing them in saved worlds |
+| [`levelgen/structure_save`](port/levelgen/structure_save.blood) | Structure starts and references as chunks save them | |
 | [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
 | [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | |
@@ -95,6 +97,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
+| [`world/decorated_save`](port/world/decorated_save.blood) | Whole chunks up to the light step: decoration, light, ticks, entities, structures, and a border that the game continues | Animals of new chunks |
 | [`render/models`](port/render/models.blood) | Block states and models, baked for every state | Items, block entities, resource packs |
 | [`render/atlas`](port/render/atlas.blood) | Block atlas with its mipmaps, PNG reader | Animated textures, other atlases |
 | [`render/mesh`](port/render/mesh.blood) | Vertices of sections: hidden faces, smooth light, biome colors, fluids, translucent order | Other blend radii than the default |
