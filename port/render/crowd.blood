@@ -8,18 +8,18 @@ const SHADE: f64 = 256.0
 const SCALED: f64 = 64.0
 
 @derive(Copy)
-pub struct Piece { pass: minecraft.mobs.Pass, order: i32, first: u32, quads: u32, spot: [f32; 3] }
+pub struct Piece { pass: minecraft.mobs.Pass, order: i32, first: u32, quads: u32, spot: [f32; 3], cloth: u64 = 0, away: bool = false }
 
 @derive(Copy)
 struct Cell { x: i32, y: i32, z: i32, block: i32, sky: i32 }
 
-pub struct Guest { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, stand: bool, radius: f32, pieces: Vec<Piece>, cells: Vec<Cell> }
+pub struct Guest { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, reach: f64, stand: bool, radius: f32, pieces: Vec<Piece>, cells: Vec<Cell> }
 
 pub struct Crowd { x: i32, z: i32, guests: Vec<Guest>, vertices: Vec<u32> }
 
 pub fn Crowd.new(x: i32, z: i32) -> Crowd { Crowd { x: x, z: z, guests: [], vertices: [] } }
 
-fn swapped(argb: u32) -> u32 { argb & 0xFF00_FF00 | (argb & 255) << 16 | argb >> 16 & 255 }
+pub fn swapped(argb: u32) -> u32 { argb & 0xFF00_FF00 | (argb & 255) << 16 | argb >> 16 & 255 }
 
 pub fn box_of(e: minecraft.nbt.Compound, size: minecraft.mobs.Size, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
     if minecraft.mobs.word(e, "id", "") == "item_frame" {
@@ -45,7 +45,24 @@ pub fn is_near(reach: f64, stand: bool, distance: f64, chunks: i32) -> bool {
     distance < far * far
 }
 
-pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, e: minecraft.nbt.Compound, riding: bool, light: (i32, i32, i32) -> u32, catches: (i32, i32, i32) -> bool) {
+fn Crowd.hold(mut c: Crowd, mut g: Guest, items: minecraft.item_models.Items, h: minecraft.mobs.Held) {
+    let faces = minecraft.item_models.Faces.new()
+    if h.thing == .Block { items.draw_block(mut faces, h.name, h.at, h.light) } else { items.draw(mut faces, h.name, h.context, h.at, h.light) }
+    for i in 0..4u64 {
+        if faces.groups[i].is_empty() { continue }
+        g.pieces.push(Piece {
+            pass: if i < 2 { .Culled } else { .Translucent }, order: 0, first: (c.vertices.len() / 8).to_u32(), quads: (faces.groups[i].len() / 32).to_u32()
+            spot: h.at.point(0.0, 0.0, 0.0), cloth: i % 2 + 1, away: h.name == "item_frame"
+        })
+        c.push(faces.groups[i])
+    }
+}
+
+fn Crowd.push(mut c: Crowd, vertices: view Vec<u32>) {
+    for i in 0..vertices.len() { c.vertices.push(if i % 8 == 7 { swapped(vertices[i]) } else { vertices[i] }) }
+}
+
+pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items, e: minecraft.nbt.Compound, riding: bool, light: (i32, i32, i32) -> u32, catches: (i32, i32, i32) -> bool) {
     let size = w.size(e)
     let p = minecraft.mobs.position(e)
     let at = minecraft.phys.Vec3 { x: p[0], y: p[1], z: p[2] }
@@ -53,14 +70,18 @@ pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, e: minecraft.nbt.Comp
     let pose = minecraft.poses.START.moved((p[0] - (c.x * 16).to_f64()).to_f32(), p[1].to_f32(), (p[2] - (c.z * 16).to_f64()).to_f32())
     let eyes = minecraft.phys.Vec3 { x: p[0], y: p[1] + size.eye.to_f64(), z: p[2] }.block()
     w.dress(mut look, e, pose, light(eyes.x, eyes.y, eyes.z), riding)
+    for i in 0..look.held.len() { if look.held[i].thing == .Chest { w.chest(mut look, look.held[i].clone()) } }
     let base = c.vertices.len()
-    let g = Guest { at: at, box: box_of(size, at), stand: minecraft.mobs.word(e, "id", "") == "armor_stand", radius: size.shadow, pieces: [], cells: [] }
+    let box = box_of(e, size, at)
+    let g = Guest { at: at, box: box, reach: reach_of(minecraft.mobs.word(e, "id", ""), box), stand: minecraft.mobs.word(e, "id", "") == "armor_stand", radius: size.shadow, pieces: [], cells: [] }
     for i in 0..look.draws.len() {
         let d = look.draws[i]
         let end = if i + 1 < look.draws.len() { look.draws[i + 1].first } else { look.vertices.len() }
         g.pieces.push(Piece { pass: d.pass, order: d.order, first: ((base + d.first) / 8).to_u32(), quads: ((end - d.first) / 32).to_u32(), spot: d.spot })
     }
-    for i in 0..look.vertices.len() { c.vertices.push(if i % 8 == 7 { swapped(look.vertices[i]) } else { look.vertices[i] }) }
+    c.push(look.vertices)
+    for h in look.held { if h.thing != .Chest { c.hold(mut g, items, h) } }
+    if minecraft.mobs.word(e, "id", "") == "chest_minecart" { g.box.y1 += 0.375 }
     if size.shadow > 0.0 {
         let reach = size.shadow.to_f64()
         for z in minecraft.mth.floor(p[2] - reach)..=minecraft.mth.floor(p[2] + reach) {
@@ -75,12 +96,12 @@ pub fn Crowd.add(mut c: Crowd, w: minecraft.mobs.Wardrobe, e: minecraft.nbt.Comp
     }
     if !g.pieces.is_empty() { c.guests.push(move g) }
     if minecraft.structure_template.child(e, "Passengers") is .Some(t) && t is .List(riders) {
-        for r in riders { if r is .Compound(rider) { c.add(w, minecraft.mobs.seated(e, rider), true, light, catches) } }
+        for r in riders { if r is .Compound(rider) { c.add(w, items, minecraft.mobs.seated(e, rider), true, light, catches) } }
     }
 }
 
 pub fn Guest.is_shown(g: Guest, eye: minecraft.phys.Vec3, chunks: i32, frustum: minecraft.sections.Frustum) -> bool {
-    is_near(g.box, g.stand, g.at.minus(eye).length_squared(), chunks) && frustum.sees_box(g.box.inflate(0.5, 0.5, 0.5))
+    is_near(g.reach, g.stand, g.at.minus(eye).length_squared(), chunks) && frustum.sees_box(g.box.inflate(0.5, 0.5, 0.5))
 }
 
 pub fn Guest.shadow(g: Guest, mut out: Vec<u32>, eye: minecraft.phys.Vec3, origin: minecraft.phys.Pos, darkness: i32, ambient: f32) {

@@ -1,4 +1,4 @@
-// What Hud draws over the world for a player who carries nothing: the crosshair and the bar of nine slots, in units of the interface scale.
+// What Hud draws over the world: the crosshair and the bar of nine slots, in units of the interface scale. `slot_corner` is where an item goes, in pixels.
 // The wheel changes the slot like MouseHandler. The marks of an attack are missing, because nobody can hit anything yet.
 namespace minecraft.hud
 
@@ -25,6 +25,11 @@ pub fn pieces(width: i32, height: i32, slot: i32) -> [Piece; 3] {
         Piece { sprite: .Bar, x: across / 2 - 91, y: down - 22, width: 182, height: 22 }
         Piece { sprite: .Selection, x: across / 2 - 92 + slot * 20, y: down - 23, width: 24, height: 23 }
     ]
+}
+
+pub fn slot_corner(width: i32, height: i32, slot: i32) -> (i32, i32) {
+    let s = scale(width, height)
+    (((width + s - 1) / s / 2 - 88 + slot * 20) * s, ((height + s - 1) / s - 19) * s)
 }
 
 pub struct Wheel { x: f64 = 0.0, y: f64 = 0.0 }

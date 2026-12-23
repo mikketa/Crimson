@@ -19,7 +19,7 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let own = minecraft.atlas.Atlas.new(args[0], 0, "items")?
     let b = std.bytes.Bytes.new()
     minecraft.mesh_parity.dump_atlas(mut b, own)
-    let (items, _) = minecraft.items.Items.load(args[0], atlas, move own)?
+    let (items, _) = minecraft.item_models.Items.load(args[0], atlas, move own)?
     let names: Vec<str> = []
     for item in items.items { names.push(item.name.clone()) }
     names.sort()
@@ -41,13 +41,13 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
                     for p in 0..4u64 { for f in at.point(if p == 1 { 1.0 } else { 0.0 }, if p == 2 { 1.0 } else { 0.0 }, if p == 3 { 1.0 } else { 0.0 }) { ordered = minecraft.parity.mix(ordered, f.to_bits().to_u64()) } }
                     continue
                 }
-                let faces = minecraft.items.Faces.new()
+                let faces = minecraft.item_models.Faces.new()
                 items.draw_layer(mut faces, l, c, stand(n), light)
                 let whole: [u64; 2] = [(faces.groups[0].len() + faces.groups[1].len()) / 32, (faces.groups[2].len() + faces.groups[3].len()) / 32]
                 for high in 0..2u64 {
                     let at_group: [u64; 2] = [0; 2]
                     for q in items.shapes[l.shape].quads {
-                        let g = minecraft.items.group_of(q)
+                        let g = minecraft.item_models.group_of(q)
                         if g / 2 != high { continue }
                         let h: u64 = 0
                         for i in 0..32u64 { h = minecraft.parity.mix(h, faces.groups[g][at_group[g % 2] + i].to_u64()) }
@@ -73,7 +73,7 @@ pub fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     }
     for flat in [true, false] {
         b.push_str("lamps")
-        for lamp in minecraft.items.lamps(flat) { for v in lamp { b.push_str(" ${v.to_bits()}") } }
+        for lamp in minecraft.item_models.lamps(flat) { for v in lamp { b.push_str(" ${v.to_bits()}") } }
         b.push_str("\n")
     }
     std.sys.Stdio.write_out(b)?

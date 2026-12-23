@@ -3,7 +3,7 @@
 // What depends on the state of a stack takes its usual value: not used, not worn, no trim, no component, a compass or a clock at its first angle.
 // `special` names what a model file can't hold (chests, shields, banners, heads): only its place is known here. Enchanted glints aren't ported.
 // A face has the vertices of minecraft.parts. Those of the item atlas and those that are translucent are kept apart.
-namespace minecraft.items
+namespace minecraft.item_models
 
 const BLOCKS: [str; 3] = ["item_frame", "red_mushroom", "brown_mushroom"]
 const TURN: f32 = (3.141592653589793f64 / 180.0).to_f32()
@@ -156,6 +156,8 @@ pub fn Items.layers(items: Items, name: str, context: u64) -> [Layer] {
     let item: view Item = items.items[items.names.lookup_str(name) ?? 0]
     item.layers[if item.layers.len() == 1 { 0 } else { context }][..]
 }
+
+pub fn Items.knows(items: Items, name: str) -> bool { items.names.lookup_str(name).is_some() }
 
 pub fn Items.is_flat(items: Items, name: str) -> bool {
     let layers = items.layers(name, 6)
