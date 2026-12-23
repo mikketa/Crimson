@@ -1,4 +1,5 @@
 // What happens around a block that a player hits or breaks: port of attack, playerWillDestroy and playerDestroy of each block.
+// The events `by_hand` are those that the server sends to everyone but the player who breaks: that player's client has already played its own.
 namespace minecraft.living
 
 pub fn World.hit(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
@@ -17,6 +18,10 @@ fn World.kindle(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
     if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) }
 }
 
+pub fn World.lets_break(w: World, state: minecraft.block.State, held: minecraft.items.Stack, creative: bool, operator: bool) -> bool {
+    (!creative || w.items.breaks_in_creative(held)) && (!w.is_masters(state) || operator)
+}
+
 fn World.is_masters(w: World, state: minecraft.block.State) -> bool {
     let family = w.family(state)
     family == "command_block" || family == "structure_block" || family == "jigsaw" || w.short_name(state).starts_with("test_")
@@ -25,7 +30,7 @@ fn World.is_masters(w: World, state: minecraft.block.State) -> bool {
 fn World.spare_bottom(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     let below = w.get(p.below())
     if !w.is(state, "half", "upper") || !w.same(below, state) || !w.is(below, "half", "lower") { return }
-    w.events.push(.Broken { at: p.below(), state: below })
+    w.events.push(.Broken { at: p.below(), state: below, by_hand: true })
     let _ = w.set(p.below(), if w.fluid(p.below()).kind == .Water { minecraft.block.WATER } else { minecraft.block.AIR }, 35)
 }
 
@@ -33,7 +38,7 @@ pub fn World.break_block(
     mut w: World, p: minecraft.pos.Pos, held: minecraft.items.Stack, creative: bool, operator: bool,
 ) -> minecraft.items.Stack {
     let state = w.get(p)
-    if (creative && !w.items.breaks_in_creative(held)) || (w.is_masters(state) && !operator) { return held }
+    if !w.lets_break(state, held, creative, operator) { return held }
     let family = w.family(state)
     let shears = w.items.name(held.item) == "shears"
     let right = w.items.is_right(w.level.terrain.generator.states, held, state)
@@ -43,7 +48,7 @@ pub fn World.break_block(
             let head = w.get(at)
             if w.same(head, state) && w.is(head, "part", "head") {
                 let _ = w.set(at, minecraft.block.AIR, 35)
-                w.events.push(.Broken { at: at, state: head })
+                w.events.push(.Broken { at: at, state: head, by_hand: true })
             }
         },
         "door" => if creative || !right { w.spare_bottom(state, p) },
@@ -64,7 +69,7 @@ pub fn World.break_block(
         "tnt" => if !creative && w.on(state, "unstable") { let _ = w.prime(p) },
         _ => (),
     }
-    if !state.is_air() { w.events.push(.Broken { at: p, state: state }) }
+    if !state.is_air() { w.events.push(.Broken { at: p, state: state, by_hand: true }) }
     let changed = w.remove(p)
     if creative { return held }
     let resisted = if shears { !w.level.traits.has(w.sets.fire, state) } else { w.items.hardness.hardness[w.block_of(state)] != 0.0 }

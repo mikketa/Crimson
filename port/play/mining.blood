@@ -1,6 +1,8 @@
 // Breaking a block: how fast, when it gives way and what follows, for the client that holds the button and the server that decides.
 // Port of Player.getDestroySpeed, MultiPlayerGameMode and ServerPlayerGameMode, which share this one world, so the client guesses nothing.
 // As in the game, a block that the server finishes late counts from the tick number when it was started, not from the ticks since then.
+// `told` is what the client and the server say of it during a tick, for minecraft.sound: `Struck` each time the block is hit loud enough to be heard, `Broke` when
+// the client sees it give way, even if the server finishes later. It empties itself when the next tick begins.
 // Effects, attributes and enchantments don't exist here: only the tool, the block, water at the eyes and the ground count.
 namespace minecraft.mining
 
@@ -15,6 +17,12 @@ pub struct Miner {
     on_ground: bool
     creative: bool
     operator: bool
+}
+
+@derive(Copy)
+pub enum Told {
+    Struck { at: minecraft.pos.Pos, state: minecraft.block.State }
+    Broke { at: minecraft.pos.Pos, state: minecraft.block.State }
 }
 
 pub struct Mining {
@@ -33,6 +41,8 @@ pub struct Mining {
     late_start: i32 = 0
     last_sent: i32 = -1
     worn: Option<minecraft.items.Stack> = .None
+    told: Vec<Told> = []
+    over: bool = false
 }
 
 pub fn Mining.new() -> Mining {
@@ -60,8 +70,20 @@ pub fn within_reach(m: Miner, p: minecraft.pos.Pos, extra: f64) -> bool {
 
 pub fn Mining.stage(d: Mining) -> i32 { if d.progress > 0.0 { (d.progress * 10.0).to_i32() } else { -1 } }
 
+fn Mining.tell(mut d: Mining, news: Option<Told>) {
+    if d.over { d.told.clear() }
+    d.over = false
+    if news is .Some(one) { d.told.push(one) }
+}
+
+fn Mining.break_here(mut d: Mining, w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
+    let state = w.get(p)
+    if !state.is_air() && w.lets_break(state, m.held, m.creative, m.operator) { d.tell(.Some(.Broke { at: p, state: state })) }
+}
+
 pub fn Mining.start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
     if m.creative {
+        d.break_here(w, m, p)
         d.serve_start(mut w, m, p)
         d.pause = PAUSE
         return
@@ -75,7 +97,8 @@ pub fn Mining.start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: m
         d.tool = m.held
         d.progress = 0.0
         d.ticks = 0
-    }
+        d.tell(.Some(.Struck { at: p, state: state }))
+    } else { d.break_here(w, m, p) }
     d.serve_start(mut w, m, p)
 }
 
@@ -88,6 +111,7 @@ pub fn Mining.keep_on(mut d: Mining, mut w: minecraft.living.World, m: Miner, p:
     }
     if m.creative {
         d.pause = PAUSE
+        d.break_here(w, m, p)
         d.serve_start(mut w, m, p)
         return
     }
@@ -104,6 +128,7 @@ pub fn Mining.keep_on(mut d: Mining, mut w: minecraft.living.World, m: Miner, p:
     d.ticks += 1
     if d.progress >= 1.0 {
         d.busy = false
+        d.break_here(w, m, p)
         d.serve_stop(mut w, m, p)
         d.progress = 0.0
         d.ticks = 0
@@ -160,6 +185,7 @@ pub fn Mining.serve_stop(mut d: Mining, mut w: minecraft.living.World, m: Miner,
 
 pub fn Mining.serve_tick(mut d: Mining, mut w: minecraft.living.World, m: Miner) {
     d.ticks_served += 1
+    d.tell(.None)
     if d.late {
         let state = w.get(d.late_at)
         if state.is_air() {
@@ -173,8 +199,12 @@ pub fn Mining.serve_tick(mut d: Mining, mut w: minecraft.living.World, m: Miner)
         if state.is_air() {
             d.last_sent = -1
             d.server_busy = false
-        } else { let _ = d.advance(w, m, state, d.ticks_served - d.started) }
+        } else {
+            let _ = d.advance(w, m, state, d.ticks_served - d.started)
+            if (d.ticks_served - d.started) % 4 == 0 { d.tell(.Some(.Struck { at: d.server_at, state: state })) }
+        }
     }
+    d.over = true
 }
 
 fn Mining.advance(mut d: Mining, w: minecraft.living.World, m: Miner, state: minecraft.block.State, spent: i32) -> f32 {

@@ -35,7 +35,8 @@ enum Update {
 
 @derive(Copy)
 pub enum Event {
-    Broken { at: minecraft.pos.Pos, state: minecraft.block.State }
+    Broken { at: minecraft.pos.Pos, state: minecraft.block.State, by_hand: bool }
+    Placed { at: minecraft.pos.Pos, state: minecraft.block.State }
     Dropped(minecraft.items.Drop)
     Experience { at: minecraft.pos.Pos, amount: i32 }
     Falling { at: minecraft.pos.Pos, state: minecraft.block.State }
@@ -326,7 +327,7 @@ pub fn World.destroy(mut w: World, p: minecraft.pos.Pos, drops: bool, limit: i32
     let state = w.get(p)
     if state.is_air() { return false }
     let left = w.left_by(state)
-    if !(w.act(state) is .Fire) && !(w.act(state) is .SoulFire) { w.events.push(.Broken { at: p, state: state }) }
+    if !(w.act(state) is .Fire) && !(w.act(state) is .SoulFire) { w.events.push(.Broken { at: p, state: state, by_hand: false }) }
     if drops { w.drop(state, p, minecraft.items.NONE) }
     w.set(p, left, 3, limit)
 }

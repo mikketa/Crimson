@@ -726,6 +726,7 @@ pub fn World.place(mut w: World, item: u32, hit: minecraft.phys.Hit, gaze: Gaze)
     if !w.set(s.at, state, 11) { return false }
     let placed = w.get(s.at)
     if w.same(placed, state) { w.finish(placed, s.at) }
+    w.events.push(.Placed { at: s.at, state: placed })
     true
 }
 
