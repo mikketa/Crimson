@@ -212,7 +212,7 @@ fn World.lower_pitcher(w: World, state: minecraft.block.State, p: minecraft.pos.
 
 fn World.pop_self(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     let item = w.items.of_block[w.block_of(state)]
-    w.pop(p, minecraft.items.Stack { item: item, count: 1 })
+    w.pop(p, minecraft.item_stack.plain(item, 1))
 }
 
 pub fn World.fertilize(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {

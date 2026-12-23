@@ -289,7 +289,7 @@ fn World.spread_to(mut w: World, flow: Flow, kind: minecraft.block.FluidKind) {
         w.fill(flow.at, state, flow.fluid.kind)
         return
     }
-    if !state.is_air() && !hot(kind) { w.drop(state, flow.at, minecraft.items.NONE) }
+    if !state.is_air() && !hot(kind) { w.drop(state, flow.at, minecraft.item_stack.nothing()) }
     let _ = w.set(flow.at, w.liquid(flow.fluid))
 }
 

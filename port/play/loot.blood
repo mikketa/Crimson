@@ -49,6 +49,7 @@ pub struct Broken {
     below: minecraft.block.State
     tool: u32
     breaker: bool
+    sherds: Vec<u32> = []
 }
 
 pub struct Loot {
@@ -384,34 +385,33 @@ fn Loot.expand(l: Loot, mut random: minecraft.random.RandomSource, e: Entry, b: 
     false
 }
 
-pub fn Loot.roll(mut l: Loot, items: minecraft.items.Items, block: u64, b: Broken) -> Vec<minecraft.items.Stack> {
+pub fn Loot.roll(mut l: Loot, items: minecraft.items.Items, k: minecraft.kinds.Kinds, block: u64, b: Broken) -> Vec<minecraft.item_stack.ItemStack> {
     let index = l.of_block[block] ?? return []
-    l.roll_table(items, index, b)
+    l.roll_table(items, k, index, b)
 }
 
 pub fn Loot.other(l: Loot, name: str) -> Option<u64> { l.others.lookup(name) }
 
-pub fn Loot.roll_table(mut l: Loot, items: minecraft.items.Items, index: u64, b: Broken) -> Vec<minecraft.items.Stack> {
-    let stacks: Vec<minecraft.items.Stack> = []
+pub fn Loot.roll_table(mut l: Loot, items: minecraft.items.Items, k: minecraft.kinds.Kinds, index: u64, b: Broken) -> Vec<minecraft.item_stack.ItemStack> {
+    let stacks: Vec<minecraft.item_stack.ItemStack> = []
     let random = l.tables[index].random.clone()
-    let brick = items.find("brick") ?? 0
     for pool in l.tables[index].pools {
         if !l.passes(mut random, pool.when, b) { continue }
         let found: Vec<(u32, Vec<Modifier>)> = []
         for e in pool.entries { let _ = l.expand(mut random, e, b, mut found) }
         if found.is_empty() { continue }
         let pick = if found.len() == 1 { 0 } else { random.next_int_bounded(found.len().to_i32()).to_u64() }
-        let sherds = found[pick].0 == SHERDS
-        for _ in 0..(if sherds { 4u64 } else { 1 }) {
+        let left: Vec<u32> = []
+        if found[pick].0 == SHERDS { left = b.sherds.clone() } else { left.push(found[pick].0) }
+        for item in left {
             let count = l.counted(mut random, found[pick].1, 1, b)
             count = l.counted(mut random, pool.modifiers, count, b)
             count = l.counted(mut random, l.tables[index].modifiers, count, b)
-            let item = if sherds { brick } else { found[pick].0 }
-            let limit = items.limit(item)
-            if count <= 0 { stacks.push(minecraft.items.NONE) }
+            let limit = k.of(item).limit
+            if count <= 0 { stacks.push(minecraft.item_stack.nothing()) }
             while count > 0 {
                 let part = std.num.min(count, limit)
-                stacks.push(minecraft.items.Stack { item: item, count: part })
+                stacks.push(minecraft.item_stack.plain(item, part))
                 count -= part
             }
         }

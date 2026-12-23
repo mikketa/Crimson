@@ -51,7 +51,7 @@ fn World.crafts_for(w: World, tool: str) -> view Vec<Craft> {
     if tool.ends_with("_axe") { w.crafts.axe } else if tool.ends_with("_hoe") { w.crafts.hoe } else { w.crafts.shovel }
 }
 
-fn World.work(mut w: World, tool: minecraft.items.Stack, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
+fn World.work(mut w: World, tool: minecraft.item_stack.ItemStack, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
     let name = w.items.name(tool.item)
     let old = w.get(p)
     for i in 0..w.crafts_for(name).len() {
@@ -74,16 +74,16 @@ fn World.work(mut w: World, tool: minecraft.items.Stack, p: minecraft.pos.Pos, s
     false
 }
 
-fn World.reap_table(mut w: World, table: u64, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack) -> Vec<minecraft.items.Stack> {
-    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.item, breaker: true }
-    w.loot.roll_table(w.items, table, broken)
+fn World.reap_table(mut w: World, table: u64, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.item_stack.ItemStack) -> Vec<minecraft.item_stack.ItemStack> {
+    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.kind(), breaker: true }
+    w.loot.roll_table(w.items, w.rules.kinds, table, broken)
 }
 
 fn World.off(mut w: World, step: i32) -> f64 { if step == 0 { w.scatter() } else { step.to_f64() * 0.625 } }
 
 fn World.flick(mut w: World, step: i32) -> f64 { if step == 0 { w.level.random.next_double() * 0.2 + -0.1 } else { step.to_f64() * 0.1 } }
 
-fn World.pop_from(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side, stack: minecraft.items.Stack) {
+fn World.pop_from(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side, stack: minecraft.item_stack.ItemStack) {
     let d = minecraft.survival.step(side)
     let x = p.x.to_f64() + 0.5 + w.off(d.x)
     let y = p.y.to_f64() + 0.5 + w.off(d.y) - 0.125
@@ -91,7 +91,7 @@ fn World.pop_from(mut w: World, p: minecraft.pos.Pos, side: minecraft.block.Side
     let push_x = w.flick(d.x)
     let push_y = if d.y == 0 { w.level.random.next_double() * 0.1 } else { d.y.to_f64() * 0.1 + 0.1 }
     let push = minecraft.phys.Vec3 { x: push_x, y: push_y, z: w.flick(d.z) }
-    w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack }))
+    w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack.clone() }))
     w.throw_item(stack, at, .Some(push))
 }
 
@@ -145,7 +145,7 @@ fn World.wax(mut w: World, p: minecraft.pos.Pos) -> bool {
     true
 }
 
-pub fn World.use_item(mut w: World, stack: minecraft.items.Stack, hit: minecraft.phys.Hit, gaze: Gaze) -> Outcome {
+pub fn World.use_item(mut w: World, stack: minecraft.item_stack.ItemStack, hit: minecraft.phys.Hit, gaze: Gaze) -> Outcome {
     let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
     let name = w.items.name(stack.item)
     let done = match name {
@@ -223,29 +223,33 @@ pub fn World.fill_bucket(mut w: World, p: minecraft.pos.Pos, creative: bool) -> 
     .Some("water_bucket")
 }
 
-fn World.trade(mut w: World, mut hand: minecraft.inventory.Inventory, slot: u64, gained: minecraft.items.Stack, creative: bool) {
-    let rest = hand.trade(w.items, slot, gained, creative)
+fn World.trade(mut w: World, mut hand: minecraft.store.Owner, slot: u64, move gained: minecraft.item_stack.ItemStack) {
+    let rest = hand.trade(w.rules.kinds, slot, move gained)
     w.throw_back(rest)
 }
 
+fn World.spend(w: World, mut hand: minecraft.store.Owner, slot: u64) {
+    if w.items.is_tool(hand.get(slot)) { hand.wear(w.rules.kinds, slot) } else { hand.use_up(slot) }
+}
+
 fn World.use_cauldron(
-    mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, held: str, mut hand: minecraft.inventory.Inventory, slot: u64, creative: bool,
+    mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, held: str, mut hand: minecraft.store.Owner, slot: u64,
 ) -> Outcome {
     let name = w.short_name(state)
     if held == "bucket" {
         if name == "cauldron" || (name != "lava_cauldron" && !w.is(state, "level", "3")) { return .Passed }
-        w.trade(mut hand, slot, w.items.stack("${name.replace("_cauldron", "")}_bucket"), creative)
+        w.trade(mut hand, slot, w.items.stack("${name.replace("_cauldron", "")}_bucket"))
         let _ = w.set(p, w.named("cauldron"))
         return .Done
     }
     if held != "water_bucket" && w.is_water(w.fluid(p.above())) { return .Consumed }
-    w.trade(mut hand, slot, w.items.stack("bucket"), creative)
+    w.trade(mut hand, slot, w.items.stack("bucket"))
     let full = w.named(held.replace("bucket", "cauldron"))
     let _ = w.set(p, if held == "lava_bucket" { full } else { w.with(full, "level", "3") })
     .Done
 }
 
-fn World.carve(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, c: Click, tool: minecraft.items.Stack) {
+fn World.carve(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, c: Click, tool: minecraft.item_stack.ItemStack) {
     let side = if level_side(c.hit.side) { c.hit.side } else { minecraft.survival.opposite(c.gaze.direction()) }
     let d = minecraft.survival.step(side)
     let table = w.loot.other("minecraft:carve/pumpkin") ?? return
@@ -255,7 +259,7 @@ fn World.carve(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos,
         }
         let x = 0.05 * d.x.to_f64() + w.level.random.next_double() * 0.02
         let push = minecraft.phys.Vec3 { x: x, y: 0.05, z: 0.05 * d.z.to_f64() + w.level.random.next_double() * 0.02 }
-        w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack }))
+        w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack.clone() }))
         w.throw_item(stack, at)
         let last = w.bodies.all.len()
         if w.bodies.awake && last > 0 { w.bodies.all[last - 1].velocity = push }
@@ -263,7 +267,7 @@ fn World.carve(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos,
     let _ = w.set(p, w.toward(w.named("carved_pumpkin"), side), 11)
 }
 
-fn World.shear_hive(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack) {
+fn World.shear_hive(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.item_stack.ItemStack) {
     let table = w.loot.other("minecraft:harvest/beehive") ?? return
     for stack in w.reap_table(table, state, p, tool) { w.pop(p, stack) }
     let _ = w.set(p, w.with(state, "honey_level", "0"))

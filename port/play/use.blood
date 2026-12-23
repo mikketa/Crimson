@@ -42,26 +42,26 @@ fn World.pot_for(w: World, item: u32) -> Option<minecraft.block.State> {
     s.find("minecraft:potted_${name}_bush")
 }
 
-pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: minecraft.inventory.Inventory) -> Outcome {
+pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: minecraft.store.Owner) -> Outcome {
     let state = w.get(p)
     let name = w.short_name(state)
     let family = w.family(state)
     let empty = c.held == 0
     let held = w.items.name(c.held)
-    let slot = if c.main { hand.selected } else { minecraft.inventory.OFFHAND }
+    let slot = if c.main { hand.selected } else { minecraft.store.OFFHAND }
     let lights = held == "flint_and_steel" || held == "fire_charge"
     if name == "tnt" && lights {
         let turn = w.level.random.next_double() * 6.2831854820251465
         w.events.push(.Primed { at: p, turn: turn })
         w.charge(p, turn, false, true)
         let _ = w.set(p, minecraft.block.AIR, 11)
-        hand.wear(w.items, slot, c.creative)
+        w.spend(mut hand, slot)
         return .Done
     }
-    if name.ends_with("cauldron") && held.ends_with("bucket") { return w.use_cauldron(state, p, held, mut hand, slot, c.creative) }
+    if name.ends_with("cauldron") && held.ends_with("bucket") { return w.use_cauldron(state, p, held, mut hand, slot) }
     if held == "shears" && (name == "pumpkin" || (family == "beehive" && w.is(state, "honey_level", "5"))) {
         if name == "pumpkin" { w.carve(state, p, c, hand.get(slot)) } else { w.shear_hive(state, p, hand.get(slot)) }
-        hand.wear(w.items, slot, c.creative)
+        hand.wear(w.rules.kinds, slot)
         return .Done
     }
     if !c.main && name != "flower_pot" && family != "redstone_ore" { return .Passed }
@@ -105,8 +105,7 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
     if name == "flower_pot" {
         let potted = w.pot_for(c.held) ?? return if c.main { .Consumed } else { .Passed }
         let _ = w.set(p, potted)
-        let stack = hand.get(slot)
-        if !c.creative { hand.put(slot, minecraft.items.Stack { count: stack.count - 1, ..stack }) }
+        hand.use_up(slot)
         return .Done
     }
     if name.starts_with("potted_") {
@@ -114,8 +113,8 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         let whole = name[7..name.len()].clone()
         let short = whole.replace("_bush", "")
         let plant = w.items.find(whole) ?? w.items.find(short) ?? 0
-        let rest = hand.add(w.items, minecraft.items.Stack { item: plant, count: 1 }, c.creative)
-        w.throw_back(rest)
+        let given = minecraft.item_stack.plain(plant, 1)
+        if !hand.add(w.rules.kinds, mut given) { w.throw_back(given) }
         let _ = w.set(p, w.named("flower_pot"))
         return .Done
     }
@@ -138,7 +137,7 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
             if held == "potato" || held == "kelp" { return w.gap(state) }
             if !held.ends_with("_shovel") || !w.on(state, "lit") { return .Passed }
             let _ = w.set(p, w.switched(state, "lit", false))
-            if !c.creative { hand.replace_held(w.items.worn(hand.held(), true)) }
+            hand.wear(w.rules.kinds, hand.selected)
             return .Done
         },
         "furnace" | "anvil" | "barrel" | "brewing_stand" | "chest" | "crafter" | "dispenser" | "ender_chest" | "grindstone" | "hopper"

@@ -163,7 +163,7 @@ fn World.rail_changed(mut w: World, state: minecraft.block.State, p: minecraft.p
         _ => true,
     }
     if !held || !w.holds_rail(p.below()) {
-        w.drop(state, p, minecraft.items.NONE)
+        w.drop(state, p, minecraft.item_stack.nothing())
         let _ = w.remove(p, moved)
         return
     }

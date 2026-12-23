@@ -276,10 +276,11 @@ fn Stage.held(s: Stage) -> Vec<window.icons.Held> {
         return out
     }
     let items: view minecraft.items.Items = s.world.play.world.items
+    let kinds: view minecraft.kinds.Kinds = s.world.play.world.rules.kinds
     for slot in 0..9u64 {
         let stack = s.world.play.inventory.get(slot)
         out.push(if stack.is_empty() { window.icons.Held { name: "" } } else {
-            window.icons.Held { name: items.name(stack.item), count: stack.count, damage: stack.damage, durability: items.durability(stack) }
+            window.icons.Held { name: items.name(stack.item), count: stack.count, damage: stack.wear(kinds), durability: stack.wear_limit(kinds) }
         })
     }
     out
@@ -474,7 +475,7 @@ fn Stage.play_on(mut s: Stage, mut input: Input, crew: window.builder.Crew, news
 fn Stage.tell(s: Stage) -> str {
     let play: view minecraft.play.Play = s.world.play
     let stack = play.inventory.held()
-    let hand = "${stack.count} ${play.world.items.name(stack.item)} worn ${stack.damage}"
+    let hand = "${stack.count} ${play.world.items.name(stack.item)} worn ${stack.wear(play.world.rules.kinds)}"
     let crack = if play.crack() is .Some((_, stage)) { ", crack ${stage}" } else { "" }
     let hit = play.target(s.player) ?? return "nothing in sight, holds ${hand}"
     let at = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
@@ -587,7 +588,7 @@ fn Stage.new(move l: window.launch.Launch, move visits: Vec<minecraft.visit.Visi
         play.world.level.keeps_lost = true
     }
     for (name, count) in l.items {
-        let stack = play.world.items.stack(name, std.num.min(count, play.world.items.limit(play.world.items.find(name) ?? 0)))
+        let stack = play.world.items.stack(name, std.num.min(count, play.world.rules.kinds.of(play.world.items.find(name) ?? 0).limit))
         let _ = play.pick_up(stack)
     }
     let world = window.world.World.new(move play, d.min_y, minecraft.biome.obfuscate_seed(l.seed), !has_sky(d.id), !visits.is_empty())

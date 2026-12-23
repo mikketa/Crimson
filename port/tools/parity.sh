@@ -27,7 +27,7 @@ cp="$MC_JAR:$(find "$MC_LIBS" -name '*.jar' | paste -sd:)"
 "$blood" build minecraft.main -o "$out/crimson" &
 build=$!
 "$MC_JAVA/bin/javac" -encoding UTF-8 -proc:none -cp "$cp" -d "$out" tools/*.java
-(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table data/minecraft/recipe data/minecraft/block_transformer data/minecraft/predicate data/minecraft/tags/item data/minecraft/timeline data/minecraft/tags/timeline)
+(cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/worldgen data/minecraft/structure data/minecraft/tags/block data/minecraft/tags/worldgen data/minecraft/dimension_type data/minecraft/loot_table data/minecraft/block_transformer data/minecraft/predicate data/minecraft/tags/item data/minecraft/recipe data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment data/minecraft/tags/instrument data/minecraft/timeline data/minecraft/tags/timeline)
 wait "$build"
 mkdir -p "$out/saves" "$out/sizes" "$out/far" "$cache"
 key="$({ find "$MC_LIBS" -name '*.jar' -printf '%f %s\n' | LC_ALL=C sort; "$MC_JAVA/bin/java" -version 2>&1; echo "$JDK_JAVA_OPTIONS"; sha256sum < "$MC_JAR"; sha256sum tools/*.java parity/*.txt; } | sha256sum | cut -c1-32)"
@@ -92,11 +92,8 @@ gui() { MC_JAVA="$MC_JAVA" ./tools/gui.sh "$out" "$cp" "$MC_JAR"; }
 
 play() { compare play play; }
 
-menus() {
-    (cd "$out" && "$MC_JAVA/bin/jar" xf "$MC_JAR" data/minecraft/context_int_provider data/minecraft/context_float_provider data/minecraft/enchantment data/minecraft/tags/enchantment \
-        data/minecraft/tags/instrument data/minecraft/loot_table/chests data/minecraft/loot_table/barrels data/minecraft/loot_table/dispensers data/minecraft/loot_table/pots)
-    compare menus menus
-}
+menus() { compare menus menus; }
+
 alive() { compare alive alive; }
 
 bodies() { compare bodies bodies; }

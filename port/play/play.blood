@@ -22,9 +22,8 @@ pub struct Used { slot: u64, outcome: minecraft.living.Outcome, on_block: bool }
 
 pub struct Play {
     world: minecraft.living.World
-    inventory: minecraft.inventory.Inventory
+    inventory: minecraft.store.Owner
     mining: minecraft.mining.Mining
-    creative: bool
     operator: bool
     use_pause: i32 = 0
     miss_pause: i32 = 0
@@ -37,14 +36,16 @@ pub struct Play {
 }
 
 pub fn Play.new(move world: minecraft.living.World, creative: bool) -> Play {
-    Play { world: move world, inventory: minecraft.inventory.Inventory.new(), mining: minecraft.mining.Mining.new(), creative: creative, operator: false, random: minecraft.random.RandomSource.legacy(0) }
+    let inventory = minecraft.store.Owner.new()
+    inventory.creative = creative
+    Play { world: move world, inventory: move inventory, mining: minecraft.mining.Mining.new(), operator: false, random: minecraft.random.RandomSource.legacy(0) }
 }
 
-fn Play.reach(g: Play) -> f64 { if g.creative { 5.0 } else { 4.5 } }
+fn Play.reach(g: Play) -> f64 { if g.inventory.creative { 5.0 } else { 4.5 } }
 
 fn Play.miner(g: Play, player: minecraft.player.Player) -> minecraft.mining.Miner {
     minecraft.mining.Miner {
-        held: g.inventory.held(), eye: player.eye(), reach: g.reach(), in_water: player.water.eyes, on_ground: player.on_ground, creative: g.creative
+        held: g.inventory.held(), eye: player.eye(), reach: g.reach(), in_water: player.water.eyes, on_ground: player.on_ground, creative: g.inventory.creative
         operator: g.operator
     }
 }
@@ -84,7 +85,7 @@ pub fn Play.attack(mut g: Play, player: minecraft.player.Player) {
     let hit = g.aimed(player)
     let p = if hit is .Some(at) { minecraft.pos.at(at.pos.x, at.pos.y, at.pos.z) } else { minecraft.pos.ZERO }
     if hit is .None || g.world.get(p).is_air() {
-        if !g.creative { g.miss_pause = MISS_PAUSE }
+        if !g.inventory.creative { g.miss_pause = MISS_PAUSE }
         return
     }
     let miner = g.miner(player)
@@ -95,7 +96,7 @@ pub fn Play.attack(mut g: Play, player: minecraft.player.Player) {
 
 fn Play.wear(mut g: Play, miner: minecraft.mining.Miner) {
     if g.mining.worn is .Some(left) {
-        if left != miner.held { g.inventory.replace_held(left) }
+        if !left.is_same(miner.held) { g.inventory.replace_held(left.clone()) }
         g.mining.worn = .None
     }
 }
@@ -117,10 +118,9 @@ fn Play.dig(mut g: Play, player: minecraft.player.Player, held: bool) {
 }
 
 fn Play.spend(mut g: Play, slot: u64) {
-    if g.creative { return }
-    let stack = g.inventory.get(slot)
-    let left = minecraft.items.Stack { count: stack.count - 1, ..stack }
-    g.inventory.put(slot, if g.world.items.name(stack.item) == "powder_snow_bucket" { g.world.items.stack("bucket") } else { left })
+    if g.inventory.creative { return }
+    let snow = g.world.items.name(g.inventory.get(slot).kind()) == "powder_snow_bucket"
+    if snow { g.inventory.put(slot, g.world.items.stack("bucket")) } else { g.inventory.use_up(slot) }
 }
 
 pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.phys.Hit, slot: u64) -> minecraft.living.Outcome {
@@ -128,22 +128,22 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
     if !minecraft.mining.within_reach(g.miner(player), p, 1.0) || !g.world.level.inside(p.y) { return .Passed }
     let gaze = g.gaze(player)
     let stack = g.inventory.get(slot)
-    let main = slot != minecraft.inventory.OFFHAND
-    let carries = !g.inventory.held().is_empty() || !g.inventory.other_hand.is_empty()
+    let main = slot != minecraft.store.OFFHAND
+    let carries = !g.inventory.held().is_empty() || !g.inventory.slots[minecraft.store.OFFHAND].is_empty()
     if !(gaze.sneaking && carries) {
-        let click = minecraft.living.Click { hit: hit, held: stack.item, gaze: gaze, creative: g.creative, main: main }
+        let click = minecraft.living.Click { hit: hit, held: stack.kind(), gaze: gaze, creative: g.inventory.creative, main: main }
         let used = g.world.use_block(p, click, mut g.inventory)
         if used.consumes() { return used }
     }
     if stack.is_empty() { return .Passed }
-    let name = g.world.items.name(stack.item)
+    let name = g.world.items.name(stack.kind())
     if name == "lily_pad" || name == "frogspawn" { return .Passed }
-    if g.world.items.block(stack.item).is_none() {
+    if g.world.items.block(stack.kind()).is_none() {
         let used = g.world.use_item(stack, hit, gaze)
-        if used == .Done { g.inventory.wear(g.world.items, slot, g.creative) }
+        if used == .Done { g.world.spend(mut g.inventory, slot) }
         return used
     }
-    if !g.world.place(stack.item, hit, gaze) { return .Failed }
+    if !g.world.place(stack.kind(), hit, gaze) { return .Failed }
     g.spend(slot)
     .Done
 }
@@ -153,19 +153,19 @@ fn Play.use_bucket(mut g: Play, player: minecraft.player.Player, slot: u64, name
     if hit.missed { return false }
     let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
     if name == "bucket" {
-        let filled = g.world.fill_bucket(p, g.creative) ?? return false
-        let rest = g.inventory.trade(g.world.items, slot, g.world.items.stack(filled), g.creative)
+        let filled = g.world.fill_bucket(p, g.inventory.creative) ?? return false
+        let rest = g.inventory.trade(g.world.rules.kinds, slot, g.world.items.stack(filled))
         g.world.throw_back(rest)
         return true
     }
-    if !g.world.empty_bucket(name == "water_bucket", hit, player.keys.sneak, g.creative) { return false }
-    if !g.creative { g.inventory.put(slot, g.world.items.stack("bucket")) }
+    if !g.world.empty_bucket(name == "water_bucket", hit, player.keys.sneak, g.inventory.creative) { return false }
+    if !g.inventory.creative { g.inventory.put(slot, g.world.items.stack("bucket")) }
     true
 }
 
 pub fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
     let stack = g.inventory.get(slot)
-    let name = g.world.items.name(stack.item)
+    let name = g.world.items.name(stack.kind())
     if name == "trident" || name == "snowball" {
         g.world.lack(name)
         return true
@@ -174,7 +174,7 @@ pub fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) 
     if stack.is_empty() || (name != "lily_pad" && name != "frogspawn") { return false }
     let hit = g.sight(player, .Sources)
     let above = minecraft.phys.Hit { pos: hit.pos.offset(0, 1, 0), ..hit }
-    if !g.world.place(stack.item, above, g.gaze(player)) { return false }
+    if !g.world.place(stack.kind(), above, g.gaze(player)) { return false }
     g.spend(slot)
     true
 }
@@ -184,7 +184,7 @@ pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
     if g.mining.busy { return }
     g.show_player(player)
     g.use_pause = USE_PAUSE
-    for slot in [g.inventory.selected, minecraft.inventory.OFFHAND] {
+    for slot in [g.inventory.selected, minecraft.store.OFFHAND] {
         if g.aimed(player) is .Some(hit) {
             let used = g.use_on(player, hit, slot)
             if used != .Passed {
@@ -230,7 +230,9 @@ pub fn Play.collect(mut g: Play, player: minecraft.player.Player) {
             .Orb(_) => { orbs.push(i) },
             .Item(item) => if item.pause == 0 {
                 let left = g.pick_up(item.stack)
-                if left.is_empty() { g.world.vanish(i) } else { g.world.bodies.all[i].kind = .Item(minecraft.living.Item { stack: left, ..item }) }
+                if left.is_empty() { g.world.vanish(i) } else {
+                    g.world.bodies.all[i].kind = .Item(minecraft.living.Item { stack: move left, pause: item.pause, age: item.age, health: item.health })
+                }
             },
             _ => (),
         }
@@ -250,17 +252,21 @@ pub fn Play.toss(mut g: Play, player: minecraft.player.Player, whole: bool) {
     if held.is_empty() { return }
     g.show_player(player)
     let thrown = if whole { held.count } else { 1 }
-    g.inventory.replace_held(minecraft.items.Stack { count: held.count - thrown, ..held })
-    if g.world.bodies.near is .Some(near) { g.world.toss(near, minecraft.items.Stack { count: thrown, ..held }) }
+    g.inventory.replace_held(held.with_count(held.count - thrown))
+    if g.world.bodies.near is .Some(near) { g.world.toss(near, held.with_count(thrown)) }
 }
 
-pub fn Play.pick_up(mut g: Play, stack: minecraft.items.Stack) -> minecraft.items.Stack { g.inventory.add(g.world.items, stack, g.creative) }
+pub fn Play.pick_up(mut g: Play, stack: minecraft.item_stack.ItemStack) -> minecraft.item_stack.ItemStack {
+    let left = stack.clone()
+    let _ = g.inventory.add(g.world.rules.kinds, mut left)
+    if left.is_empty() { minecraft.item_stack.nothing() } else { left }
+}
 
 pub fn Play.pick_block(mut g: Play, player: minecraft.player.Player) {
     let hit = g.target(player) ?? return
     let state = g.world.get(minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z))
     let item = g.world.items.of_block[g.world.block_of(state)]
-    if item != 0 { g.inventory.pick(minecraft.items.Stack { item: item, count: 1 }, g.creative) }
+    if item != 0 { g.inventory.pick(g.world.rules.kinds, minecraft.item_stack.plain(item, 1)) }
 }
 
 pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, using: bool) {

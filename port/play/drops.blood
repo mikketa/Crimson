@@ -52,23 +52,23 @@ fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.bl
 
 fn World.scatter(mut w: World) -> f64 { w.level.random.next_double() * 0.5 + -0.25 }
 
-fn World.pop(mut w: World, p: minecraft.pos.Pos, stack: minecraft.items.Stack) {
+fn World.pop(mut w: World, p: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack) {
     let x = p.x.to_f64() + 0.5 + w.scatter()
     let y = p.y.to_f64() + 0.5 + w.scatter() - 0.125
     let at = minecraft.phys.Vec3 { x: x, y: y, z: p.z.to_f64() + 0.5 + w.scatter() }
     if stack.is_empty() { return }
-    w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack }))
+    w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack.clone() }))
     w.throw_item(stack, at)
 }
 
-pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack, breaker: bool = false) {
+pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.item_stack.ItemStack, breaker: bool = false) {
     if w.is_moving(state) {
         if w.mover(p) is .Some(i) { w.drop(w.pistons.movers[i].moved, p, tool, breaker) }
         return
     }
     let block = w.block_of(state)
-    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.item, breaker: breaker }
-    for stack in w.loot.roll(w.items, block, broken) { w.pop(p, stack) }
+    let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.kind(), breaker: breaker }
+    for stack in w.loot.roll(w.items, w.rules.kinds, block, broken) { w.pop(p, stack) }
     let name = w.level.terrain.generator.states.name(state)
     if name.starts_with("minecraft:infested_") { w.missing(state) }
     w.reward(state, p)

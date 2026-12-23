@@ -35,17 +35,12 @@ fn vector_in(c: minecraft.nbt.Compound, name: str) -> minecraft.phys.Vec3 {
     if all.len() == 3 { minecraft.phys.Vec3 { x: all[0], y: all[1], z: all[2] } } else { minecraft.phys.ZERO }
 }
 
-pub fn World.stack_tag(w: World, stack: minecraft.items.Stack) -> minecraft.nbt.Compound {
-    let c = minecraft.mob_save.single("id", minecraft.nbt.Tag.text("minecraft:${w.items.name(stack.item)}"))
-    c.put("count", .Int(stack.count))
-    if stack.damage > 0 { c.put("components", .Compound(minecraft.mob_save.single("minecraft:damage", .Int(stack.damage)))) }
-    c
+pub fn World.stack_tag(w: World, stack: minecraft.item_stack.ItemStack) -> minecraft.nbt.Compound {
+    stack.write(w.rules.kinds)
 }
 
-pub fn World.read_stack(mut w: World, c: minecraft.nbt.Compound) -> minecraft.items.Stack {
-    let .Some(name) = c.string("id") else { return minecraft.items.NONE }
-    let damage = if c.inside("components") is .Some(parts) { number_in(parts, "minecraft:damage", 0) } else { 0 }
-    minecraft.items.Stack { item: w.items.intern(name), count: number_in(c, "count", 1), damage: damage }
+pub fn World.read_stack(w: World, c: minecraft.nbt.Compound) -> minecraft.item_stack.ItemStack {
+    minecraft.item_stack.ItemStack.read(w.rules.kinds, c) ?? minecraft.item_stack.nothing()
 }
 
 pub fn World.body_tag(w: World, e: Entity) -> minecraft.nbt.Compound {

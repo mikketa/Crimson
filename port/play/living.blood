@@ -33,14 +33,13 @@ enum Update {
     Around { source: minecraft.pos.Pos, block: u64, skipped: Option<minecraft.block.Side>, next: u64 }
 }
 
-@derive(Copy)
 pub enum Event {
     Broken { at: minecraft.pos.Pos, state: minecraft.block.State, by_hand: bool }
     Placed { at: minecraft.pos.Pos, state: minecraft.block.State }
     Dropped(minecraft.items.Drop)
     Experience { at: minecraft.pos.Pos, amount: i32 }
     Falling { at: minecraft.pos.Pos, state: minecraft.block.State }
-    Thrown(minecraft.items.Stack)
+    Thrown(minecraft.item_stack.ItemStack)
     Lifted { to: f64 }
     Primed { at: minecraft.pos.Pos, turn: f64 }
     Exploded { at: minecraft.phys.Vec3, power: f32 }
@@ -57,6 +56,7 @@ pub struct World {
     unlit: Vec<(i32, i32)>
     shapes: minecraft.shapes.Shapes
     items: minecraft.items.Items
+    rules: minecraft.store.Rules
     loot: minecraft.loot.Loot
     experience: Map<u64, (i32, i32)>
     boxes: Vec<i32>
@@ -106,6 +106,8 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let shapes = minecraft.shapes.Shapes.new(s)
     let items = minecraft.items.Items.new(root, s)?
     let loot = minecraft.loot.Loot.new(root, s, mut items, seed)?
+    let kinds = minecraft.kinds.Kinds.new(root, mut items)?
+    let recipes = minecraft.crafting.Recipes.new(root, kinds)?
     let experience = experience_of(s)
     let conductors: Vec<bool> = []
     for id in 0..s.len() { conductors.push(minecraft.neighbors.conducts(l, s.at(id))) }
@@ -126,7 +128,7 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let herds = Herds.new(root, l.terrain.generator.states, mut items, seed)?
     l.random = minecraft.random.RandomSource.legacy(seed)
     World {
-        level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
+        level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, rules: minecraft.store.Rules { kinds: move kinds, recipes: move recipes }, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
         asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
         forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new(), herds: move herds
@@ -345,7 +347,7 @@ pub fn World.destroy(mut w: World, p: minecraft.pos.Pos, drops: bool, limit: i32
     if state.is_air() { return false }
     let left = w.left_by(state)
     if !(w.act(state) is .Fire) && !(w.act(state) is .SoulFire) { w.events.push(.Broken { at: p, state: state, by_hand: false }) }
-    if drops { w.drop(state, p, minecraft.items.NONE) }
+    if drops { w.drop(state, p, minecraft.item_stack.nothing()) }
     w.set(p, left, 3, limit)
 }
 

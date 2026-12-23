@@ -68,25 +68,27 @@ fn Stage.uses(mut t: Stage) {
 fn Stage.pockets(mut t: Stage) {
     for _ in 0..60u64 {
         t.hold(0, 0)
-        t.g.creative = t.roll(4) == 0
+        t.g.inventory.creative = t.roll(4) == 0
         for _ in 0..80u64 {
             let i = t.roll(POCKET.len().to_i32()).to_u64()
             let item = t.g.world.items.find(POCKET[i]) ?? 0
-            let left = minecraft.items.NONE
+            let left = minecraft.item_stack.nothing()
             match t.roll(8) {
                 0 => t.g.inventory.select(t.roll(9).to_u64()),
-                1 => t.g.inventory.pick(minecraft.items.Stack { item: item, count: 1 }, t.g.creative),
-                2 => t.g.inventory.put(t.roll(36).to_u64(), minecraft.items.NONE),
+                1 => t.g.inventory.pick(t.g.world.rules.kinds, minecraft.item_stack.plain(item, 1)),
+                2 => t.g.inventory.put(t.roll(36).to_u64(), minecraft.item_stack.nothing()),
                 3 => t.g.inventory.swap_hands(),
                 _ => {
-                    let count = t.roll(t.g.world.items.limit(item)) + 1
+                    let count = t.roll(t.g.world.rules.kinds.of(item).limit) + 1
                     let damage = if i == 4 { t.roll(3) } else { 0 }
-                    left = t.g.pick_up(minecraft.items.Stack { item: item, count: count, damage: damage })
+                    let given = minecraft.item_stack.plain(item, count)
+                    if damage > 0 { given.set_wear(t.g.world.rules.kinds, damage) }
+                    left = t.g.pick_up(given)
                 },
             }
             let hash = t.stack(t.g.inventory.selected, left)
             for slot in 0..36u64 { hash = t.stack(hash, t.g.inventory.get(slot)) }
-            hash = t.stack(hash, t.g.inventory.other_hand)
+            hash = t.stack(hash, t.g.inventory.get(minecraft.store.OFFHAND))
             t.say("play_pockets", hash)
         }
     }
@@ -125,7 +127,7 @@ fn Stage.dig(mut t: Stage) {
         }
         let i = t.roll(COMMON.len().to_i32()).to_u64()
         t.g.inventory.put(2, t.g.world.items.stack(COMMON[i], 5))
-        if t.r.next_boolean() { t.g.inventory.put(minecraft.inventory.OFFHAND, t.g.world.items.stack("torch", 5)) }
+        if t.r.next_boolean() { t.g.inventory.put(minecraft.store.OFFHAND, t.g.world.items.stack("torch", 5)) }
         t.aim()
         let digs = true
         let uses = false

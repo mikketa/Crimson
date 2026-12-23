@@ -51,10 +51,10 @@ fn Stage.hurl(mut t: Stage, center: minecraft.pos.Pos, reach: i32) {
     let kind = t.roll(8)
     let made = if kind < 4 {
         let item = t.item_of(LOOT)
-        let count = std.num.min(t.roll(64) + 1, t.g.world.items.limit(item))
+        let count = std.num.min(t.roll(64) + 1, t.g.world.rules.kinds.of(item).limit)
         let pause = t.roll(20)
         let age = if t.roll(8) == 0 { 5970i32 } else { t.roll(100) }
-        t.g.world.body(.Item(minecraft.living.Item { stack: minecraft.items.Stack { item: item, count: count }, pause: pause, age: age }), at)
+        t.g.world.body(.Item(minecraft.living.Item { stack: minecraft.item_stack.plain(item, count), pause: pause, age: age }), at)
     } else if kind < 6 {
         let value = t.roll(3) + 1
         t.g.world.body(.Orb(minecraft.living.Orb { value: value }), at)

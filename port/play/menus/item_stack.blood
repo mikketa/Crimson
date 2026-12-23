@@ -161,6 +161,13 @@ pub fn ItemStack.wears(s: ItemStack, k: minecraft.kinds.Kinds) -> bool {
     s.has(k, "max_damage") && !s.has(k, "unbreakable") && s.has(k, "damage")
 }
 
+pub fn ItemStack.worn(s: ItemStack, k: minecraft.kinds.Kinds, amount: i32) -> ItemStack {
+    let left = s.clone()
+    if amount == 0 || !s.wears(k) { return left }
+    left.set_wear(k, s.wear(k) + amount)
+    if left.wear(k) >= left.wear_limit(k) { nothing() } else { left }
+}
+
 pub fn ItemStack.is_worn(s: ItemStack, k: minecraft.kinds.Kinds) -> bool { s.wears(k) && s.wear(k) > 0 }
 
 pub fn ItemStack.stacks(s: ItemStack, k: minecraft.kinds.Kinds) -> bool { s.limit(k) > 1 && !s.is_worn(k) }

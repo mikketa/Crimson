@@ -19,7 +19,7 @@ fn World.kindle(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
     if !w.on(state, "lit") { let _ = w.set(p, w.switched(state, "lit", true)) }
 }
 
-pub fn World.lets_break(w: World, state: minecraft.block.State, held: minecraft.items.Stack, creative: bool, operator: bool) -> bool {
+pub fn World.lets_break(w: World, state: minecraft.block.State, held: minecraft.item_stack.ItemStack, creative: bool, operator: bool) -> bool {
     (!creative || w.items.breaks_in_creative(held)) && (!w.is_masters(state) || operator)
 }
 
@@ -36,10 +36,10 @@ fn World.spare_bottom(mut w: World, state: minecraft.block.State, p: minecraft.p
 }
 
 pub fn World.break_block(
-    mut w: World, p: minecraft.pos.Pos, held: minecraft.items.Stack, creative: bool, operator: bool,
-) -> minecraft.items.Stack {
+    mut w: World, p: minecraft.pos.Pos, held: minecraft.item_stack.ItemStack, creative: bool, operator: bool,
+) -> minecraft.item_stack.ItemStack {
     let state = w.get(p)
-    if !w.lets_break(state, held, creative, operator) { return held }
+    if !w.lets_break(state, held, creative, operator) { return held.clone() }
     let family = w.family(state)
     let shears = w.items.name(held.item) == "shears"
     let right = w.items.is_right(w.level.terrain.generator.states, held, state)
@@ -77,9 +77,9 @@ pub fn World.break_block(
         let base = p.plus(minecraft.survival.step(minecraft.survival.opposite(w.facing(state))))
         if w.is_base(w.get(base)) && w.on(w.get(base), "extended") { let _ = w.remove(base) }
     }
-    if creative { return held }
+    if creative { return held.clone() }
     let resisted = if shears { !w.level.traits.has(w.sets.fire, state) } else { w.items.hardness.hardness[w.block_of(state)] != 0.0 }
-    let left = w.items.worn(held, resisted)
+    let left = if resisted { held.worn(w.rules.kinds, w.items.toll(held)) } else { held.clone() }
     if !changed || !right { return left }
     if family != "double_plant" && family != "tall_grass" && family != "small_dripleaf" && family != "pitcher_crop" { w.drop(state, p, held, true) }
     let name = w.short_name(state)

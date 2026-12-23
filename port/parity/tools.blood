@@ -182,7 +182,7 @@ fn Stage.work(mut t: Stage) {
             t.shut(center)
             t.stand(center)
             t.hold(t.g.world.items.find(tool) ?? 0, 2)
-            if name.ends_with("candle_cake") && tool != "flint_and_steel" && tool != "fire_charge" { t.g.creative = false }
+            if name.ends_with("candle_cake") && tool != "flint_and_steel" && tool != "fire_charge" { t.g.inventory.creative = false }
             let side = SIDES[t.roll(6).to_u64()]
             let hit = t.hit(center, side)
             t.use_on(hit)

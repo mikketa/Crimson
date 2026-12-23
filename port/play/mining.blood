@@ -8,9 +8,8 @@ namespace minecraft.mining
 
 const PAUSE: i32 = 5
 
-@derive(Copy)
 pub struct Miner {
-    held: minecraft.items.Stack
+    held: minecraft.item_stack.ItemStack
     eye: minecraft.phys.Vec3
     reach: f64
     in_water: bool
@@ -28,7 +27,7 @@ pub enum Told {
 pub struct Mining {
     busy: bool = false
     at: minecraft.pos.Pos
-    tool: minecraft.items.Stack
+    tool: minecraft.item_stack.ItemStack
     progress: f32 = 0.0
     pause: i32 = 0
     ticks: i32 = 0
@@ -40,14 +39,14 @@ pub struct Mining {
     late_at: minecraft.pos.Pos
     late_start: i32 = 0
     last_sent: i32 = -1
-    worn: Option<minecraft.items.Stack> = .None
+    worn: Option<minecraft.item_stack.ItemStack> = .None
     told: Vec<Told> = []
     over: bool = false
 }
 
 pub fn Mining.new() -> Mining {
     let nowhere = minecraft.pos.at(-1, -1, -1)
-    Mining { at: nowhere, tool: minecraft.items.NONE, server_at: minecraft.pos.ZERO, late_at: minecraft.pos.ZERO }
+    Mining { at: nowhere, tool: minecraft.item_stack.nothing(), server_at: minecraft.pos.ZERO, late_at: minecraft.pos.ZERO }
 }
 
 pub fn speed(w: minecraft.living.World, m: Miner, state: minecraft.block.State) -> f32 {
@@ -94,7 +93,7 @@ pub fn Mining.start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: m
     if state.is_air() || speed(w, m, state) < 1.0 {
         d.busy = true
         d.at = p
-        d.tool = m.held
+        d.tool = m.held.clone()
         d.progress = 0.0
         d.ticks = 0
         d.tell(.Some(.Struck { at: p, state: state }))
@@ -102,7 +101,7 @@ pub fn Mining.start(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: m
     d.serve_start(mut w, m, p)
 }
 
-fn Mining.targets(d: Mining, m: Miner, p: minecraft.pos.Pos) -> bool { p == d.at && d.tool.item == m.held.item && d.tool.damage == m.held.damage }
+fn Mining.targets(d: Mining, m: Miner, p: minecraft.pos.Pos) -> bool { p == d.at && d.tool.is_alike(m.held) }
 
 pub fn Mining.keep_on(mut d: Mining, mut w: minecraft.living.World, m: Miner, p: minecraft.pos.Pos) {
     if d.pause > 0 {

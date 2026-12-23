@@ -10,8 +10,7 @@ const MARGIN: f64 = 1.0e-7
 const FROZEN: i32 = 140
 const DRAG: f32 = 0.98
 
-@derive(Copy)
-pub struct Item { stack: minecraft.items.Stack, pause: i32 = 10, age: i32 = 0, health: i32 = 5 }
+pub struct Item { stack: minecraft.item_stack.ItemStack, pause: i32 = 10, age: i32 = 0, health: i32 = 5 }
 
 @derive(Copy)
 pub struct Heavy {
@@ -25,7 +24,6 @@ pub struct Orb { value: i32, count: i32 = 1, age: i32 = 0, health: i32 = 5, foll
 @derive(Copy)
 pub struct Charge { fuse: i32 = 80, power: f32 = 4.0, by_player: bool = false }
 
-@derive(Copy)
 pub enum Kind { Item(Item), Heavy(Heavy), Orb(Orb), Charge(Charge), Mob(Mob) }
 
 @derive(Copy)
@@ -177,10 +175,10 @@ pub fn World.next_id(mut w: World) -> i32 {
     w.bodies.last_id
 }
 
-fn World.body(mut w: World, kind: Kind, at: minecraft.phys.Vec3) -> Entity {
+fn World.body(mut w: World, move kind: Kind, at: minecraft.phys.Vec3) -> Entity {
     let id = w.next_id()
     Entity {
-        id: id, kind: kind, at: at, velocity: minecraft.phys.ZERO, before: at, trips: [], last_trips: []
+        id: id, kind: move kind, at: at, velocity: minecraft.phys.ZERO, before: at, trips: [], last_trips: []
         random: minecraft.random.RandomSource.legacy(id.to_i64())
     }
 }
@@ -270,7 +268,7 @@ pub fn World.tick_bodies(mut w: World) {
         let e = w.bodies.all[i].clone()
         e.before = e.at
         e.ticks += 1
-        match e.kind {
+        match e.kind.clone() {
             .Item(item) => w.tick_item(mut e, item),
             .Heavy(heavy) => w.tick_heavy(mut e, heavy),
             .Orb(orb) => w.tick_orb(mut e, orb),
@@ -862,9 +860,10 @@ pub fn World.hurt(mut w: World, mut e: Entity, harm: Harm, amount: f32) -> bool 
         },
         .Item(item) => {
             if harm == .Blast && w.items.name(item.stack.item) == "nether_star" { return false }
-            let health = (item.health.to_f32() - amount).to_i32()
-            e.kind = .Item(Item { health: health, ..item })
-            e.gone = health <= 0
+            let left = item.clone()
+            left.health = (left.health.to_f32() - amount).to_i32()
+            e.gone = left.health <= 0
+            e.kind = .Item(move left)
             true
         },
         .Orb(orb) => {

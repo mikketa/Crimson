@@ -142,9 +142,9 @@ fn Stage.clear(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
     t.g.world.changed.clear()
 }
 
-fn Stage.stack(t: Stage, hash: u64, stack: minecraft.items.Stack) -> u64 {
+fn Stage.stack(t: Stage, hash: u64, stack: minecraft.item_stack.ItemStack) -> u64 {
     if stack.is_empty() { return mix(hash, 0) }
-    mix(mix(mix(hash, text(t.g.world.items.name(stack.item))), signed(stack.count)), signed(stack.damage))
+    mix(mix(mix(hash, text(t.g.world.items.name(stack.item))), signed(stack.count)), signed(stack.wear(t.g.world.rules.kinds)))
 }
 
 fn Stage.told(mut t: Stage) -> u64 {
@@ -241,7 +241,7 @@ fn Stage.stand(mut t: Stage, center: minecraft.pos.Pos) {
     t.player.keys.sneak = t.roll(4) == 0
     t.player.on_ground = t.roll(4) != 0
     t.player.water.eyes = t.roll(4) == 0
-    t.g.creative = t.roll(3) == 0
+    t.g.inventory.creative = t.roll(3) == 0
 }
 
 fn Stage.close(mut t: Stage, p: minecraft.pos.Pos) {
@@ -266,10 +266,12 @@ fn Stage.hit(mut t: Stage, p: minecraft.pos.Pos, side: minecraft.block.Side) -> 
 }
 
 fn Stage.hold(mut t: Stage, item: u32, count: i32) {
-    t.g.inventory = minecraft.inventory.Inventory.new()
+    let creative = t.g.inventory.creative
+    t.g.inventory = minecraft.store.Owner.new()
+    t.g.inventory.creative = creative
     let name = t.g.world.items.name(item)
-    if name == "carrot" || name == "potato" || name == "sweet_berries" || name == "glow_berries" { t.g.creative = false }
-    if item != 0 { t.g.inventory.put(0, minecraft.items.Stack { item: item, count: std.num.min(count, t.g.world.items.limit(item)) }) }
+    if name == "carrot" || name == "potato" || name == "sweet_berries" || name == "glow_berries" { t.g.inventory.creative = false }
+    if item != 0 { t.g.inventory.put(0, minecraft.item_stack.plain(item, std.num.min(count, t.g.world.rules.kinds.of(item).limit))) }
 }
 
 fn Stage.hold_tool(mut t: Stage) {
@@ -292,7 +294,7 @@ fn Stage.use_on(mut t: Stage, hit: minecraft.phys.Hit) {
 
 fn Stage.destroy(mut t: Stage, p: minecraft.pos.Pos) {
     t.seed()
-    let left = t.g.world.break_block(p, t.g.inventory.held(), t.g.creative, false)
+    let left = t.g.world.break_block(p, t.g.inventory.held(), t.g.inventory.creative, false)
     t.g.inventory.replace_held(left)
     t.hands()
 }

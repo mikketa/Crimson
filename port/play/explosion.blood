@@ -43,7 +43,7 @@ const STEP: f32 = 0.3
 const LOST: f32 = 0.22500001
 const STACKED: i32 = 16
 
-struct Pile { at: minecraft.pos.Pos, stack: minecraft.items.Stack }
+struct Pile { at: minecraft.pos.Pos, stack: minecraft.item_stack.ItemStack }
 
 fn resistances_of(s: minecraft.block.States, hardness: Vec<f32>) -> Vec<f32> {
     let found: Vec<f32> = []
@@ -146,19 +146,19 @@ fn World.shake(mut w: World, center: minecraft.phys.Vec3, power: f32) {
     w.events.push(.Knocked { push: push, harm: blast_harm(far, seen, reach) })
 }
 
-fn World.pile_up(w: World, mut piles: Vec<Pile>, stack: minecraft.items.Stack, p: minecraft.pos.Pos) {
-    let left = stack
+fn World.pile_up(w: World, mut piles: Vec<Pile>, stack: minecraft.item_stack.ItemStack, p: minecraft.pos.Pos) {
+    let left = stack.clone()
     for i in 0..piles.len() {
-        let there = piles[i].stack
-        let most = w.items.limit(there.item)
-        if there.item == left.item && there.damage == left.damage && there.count + left.count <= most {
+        let there = piles[i].stack.clone()
+        let most = left.limit(w.rules.kinds)
+        if there.is_alike(left) && there.count + left.count <= most {
             let taken = std.num.min(std.num.min(most, STACKED) - there.count, left.count)
             piles[i].stack.count += taken
             left.count -= taken
         }
         if left.count <= 0 { return }
     }
-    piles.push(Pile { at: p, stack: left })
+    piles.push(Pile { at: p, stack: move left })
 }
 
 pub fn World.explode(mut w: World, center: minecraft.phys.Vec3, power: f32, by_player: bool = false) {
@@ -182,7 +182,7 @@ pub fn World.explode(mut w: World, center: minecraft.phys.Vec3, power: f32, by_p
             if w.short_name(state).starts_with("infested_") || w.short_name(state) == "bee_nest" || w.short_name(state) == "beehive" { w.missing(state) }
             let whole = if w.mover(p) is .Some(i) { w.pistons.movers[i].moved } else { state }
             let broken = minecraft.loot.Broken { state: whole, above: w.get(p.above()), below: w.get(p.below()), tool: 0, breaker: true }
-            for stack in w.loot.roll(w.items, w.block_of(whole), broken) { if !stack.is_empty() { w.pile_up(mut piles, stack, p) } }
+            for stack in w.loot.roll(w.items, w.rules.kinds, w.block_of(whole), broken) { if !stack.is_empty() { w.pile_up(mut piles, stack, p) } }
         }
         let _ = w.set(p, minecraft.block.AIR)
         if bomb { w.charge(p, w.level.random.next_double() * 6.2831854820251465, true, by_player) }

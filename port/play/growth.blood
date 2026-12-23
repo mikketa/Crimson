@@ -259,7 +259,7 @@ pub fn World.random_tick(mut w: World, p: minecraft.pos.Pos) {
         },
         .Ice => if w.light.block_light(p.x, p.y, p.z).to_i32() > 11 - w.level.terrain.generator.states.dampening(state).to_i32() { w.melt(p) },
         .Leaves => {
-            w.drop(state, p, minecraft.items.NONE)
+            w.drop(state, p, minecraft.item_stack.nothing())
             let _ = w.remove(p)
         },
         .Lava => {
@@ -292,7 +292,7 @@ pub fn World.random_tick(mut w: World, p: minecraft.pos.Pos) {
         .Ore => { let _ = w.set(p, w.switched(state, "lit", false)) },
         .Sapling => if w.light_here(p.above()) >= 9 && w.roll(7) == 0 { w.advance_tree(state, p) },
         .Snow => if w.light.block_light(p.x, p.y, p.z) > 11 {
-            w.drop(state, p, minecraft.items.NONE)
+            w.drop(state, p, minecraft.item_stack.nothing())
             let _ = w.remove(p)
         },
         .Spread { base } => w.spread_grass(state, p, base),

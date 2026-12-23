@@ -1,5 +1,5 @@
 // The items that placing, mining and loot need: every item that places a block, the tools, and whatever loot tables name.
-// Items have no components: a stack is an item, a count and how worn it is, so enchantments, names and contents don't exist here.
+// A stack of them is in minecraft.item_stack, and what every item is, whatever its stack holds, in minecraft.kinds, which numbers them the same way.
 namespace minecraft.items
 
 const UNPLACED: str = """
@@ -21,13 +21,7 @@ const MATERIALS: [(str, str, f32, i32); 7] = [
     ("diamond", "diamond", 8.0, 1561), ("golden", "gold", 12.0, 32), ("netherite", "netherite", 9.0, 2031),
 ]
 
-@derive(Copy, Eq)
-pub struct Stack { item: u32, count: i32, damage: i32 = 0 }
-
-pub const NONE: Stack = Stack { item: 0, count: 0 }
-
-@derive(Copy)
-pub struct Drop { at: minecraft.phys.Vec3, stack: Stack }
+pub struct Drop { at: minecraft.phys.Vec3, stack: minecraft.item_stack.ItemStack }
 
 @derive(Copy)
 enum Kind { Digger { denied: u64, mines: u64, speed: f32 }, Sword, Shears, Blunt, Lighter }
@@ -38,7 +32,6 @@ struct Tool { kind: Kind, durability: i32 }
 pub struct Items {
     names: Vec<str>
     ids: Map<str, u32>
-    limits: Vec<i32>
     places: Vec<Option<minecraft.block.State>>
     of_block: Vec<u32>
     tools: Map<u32, Tool>
@@ -47,17 +40,10 @@ pub struct Items {
     hardness: minecraft.hardness.Hardness
 }
 
-fn limit_of(name: str) -> i32 {
-    if name.ends_with("shulker_box") || name.ends_with("cake") || (name.ends_with("_bucket")) { return 1 }
-    if name.ends_with("banner") || name.ends_with("sign") || name == "bucket" || name == "snowball" || name == "ender_pearl" || name == "straw_bed" { return 16 }
-    if name.ends_with("_bed") { 1 } else { 64 }
-}
-
 pub fn Items.intern(mut t: Items, name: str) -> u32 {
     let short = if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
     if t.ids.lookup(short) is .Some(id) { return id }
     let id = t.names.len().to_u32()
-    t.limits.push(limit_of(short))
     t.places.push(.None)
     t.names.push(short.clone())
     let _ = t.ids.insert(short, id)
@@ -69,7 +55,7 @@ pub fn Items.new(root: str, s: minecraft.block.States) -> Items
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
     let t = Items {
-        names: [], ids: Map.new(), limits: [], places: [], of_block: [], tools: Map.new(), sets: [], cobweb: s.intern("cobweb")
+        names: [], ids: Map.new(), places: [], of_block: [], tools: Map.new(), sets: [], cobweb: s.intern("cobweb")
         hardness: minecraft.hardness.Hardness.new(s)
     }
     let _ = t.intern("air")
@@ -131,7 +117,6 @@ fn Items.add_tools(mut t: Items, root: str, s: minecraft.block.States)
 
 fn Items.add_tool(mut t: Items, name: str, kind: Kind, durability: i32) {
     let id = t.intern(name)
-    t.limits[id.to_u64()] = 1
     let _ = t.tools.insert(id, Tool { kind: kind, durability: durability })
 }
 
@@ -141,23 +126,17 @@ pub fn Items.find(t: Items, name: str) -> Option<u32> {
 
 pub fn Items.name(t: Items, item: u32) -> str { t.names[item.to_u64()].clone() }
 
-pub fn Items.stack(t: Items, name: str, count: i32 = 1) -> Stack {
-    let .Some(item) = t.find(name) else { return NONE }
-    Stack { item: item, count: count }
+pub fn Items.stack(t: Items, name: str, count: i32 = 1) -> minecraft.item_stack.ItemStack {
+    let .Some(item) = t.find(name) else { return minecraft.item_stack.nothing() }
+    minecraft.item_stack.plain(item, count)
 }
-
-pub fn Items.limit(t: Items, item: u32) -> i32 { t.limits[item.to_u64()] }
 
 pub fn Items.block(t: Items, item: u32) -> Option<minecraft.block.State> { t.places[item.to_u64()] }
 
-pub fn Stack.is_empty(s: Stack) -> bool { s.item == 0 || s.count <= 0 }
+pub fn Items.is_tool(t: Items, held: minecraft.item_stack.ItemStack) -> bool { t.tools.lookup(held.kind()).is_some() }
 
-pub fn Items.durability(t: Items, held: Stack) -> i32 { if t.tools.lookup(held.item) is .Some(tool) { tool.durability } else { 0 } }
-
-pub fn Items.is_tool(t: Items, held: Stack) -> bool { t.tools.lookup(held.item).is_some() }
-
-pub fn Items.speed(t: Items, held: Stack, state: minecraft.block.State) -> f32 {
-    let .Some(tool) = t.tools.lookup(held.item) else { return 1.0 }
+pub fn Items.speed(t: Items, held: minecraft.item_stack.ItemStack, state: minecraft.block.State) -> f32 {
+    let .Some(tool) = t.tools.lookup(held.kind()) else { return 1.0 }
     match tool.kind {
         .Digger { denied: _, mines, speed } => if t.sets[mines].contains(state) { speed } else { 1.0 },
         .Sword => if state == t.cobweb { 15.0 } else if t.sets[0].contains(state) { std.f32.MAX } else if t.sets[1].contains(state) { 1.5 } else { 1.0 },
@@ -166,9 +145,9 @@ pub fn Items.speed(t: Items, held: Stack, state: minecraft.block.State) -> f32 {
     }
 }
 
-pub fn Items.is_right(t: Items, s: minecraft.block.States, held: Stack, state: minecraft.block.State) -> bool {
+pub fn Items.is_right(t: Items, s: minecraft.block.States, held: minecraft.item_stack.ItemStack, state: minecraft.block.State) -> bool {
     if !t.hardness.needs_tool[s.block(state)] { return true }
-    let .Some(tool) = t.tools.lookup(held.item) else { return false }
+    let .Some(tool) = t.tools.lookup(held.kind()) else { return false }
     match tool.kind {
         .Digger { denied, mines, speed: _ } => !t.sets[denied].contains(state) && t.sets[mines].contains(state),
         .Sword | .Shears => state == t.cobweb,
@@ -176,20 +155,18 @@ pub fn Items.is_right(t: Items, s: minecraft.block.States, held: Stack, state: m
     }
 }
 
-pub fn Items.breaks_in_creative(t: Items, held: Stack) -> bool {
-    let .Some(tool) = t.tools.lookup(held.item) else { return true }
+pub fn Items.breaks_in_creative(t: Items, held: minecraft.item_stack.ItemStack) -> bool {
+    let .Some(tool) = t.tools.lookup(held.kind()) else { return true }
     match tool.kind {
         .Sword | .Blunt => false,
         _ => true,
     }
 }
 
-pub fn Items.worn(t: Items, held: Stack, resisted: bool) -> Stack {
-    let .Some(tool) = t.tools.lookup(held.item) else { return held }
-    if !resisted { return held }
-    let damage = held.damage + (match tool.kind {
+pub fn Items.toll(t: Items, held: minecraft.item_stack.ItemStack) -> i32 {
+    let .Some(tool) = t.tools.lookup(held.kind()) else { return 0 }
+    match tool.kind {
         .Sword | .Blunt => 2,
         _ => 1,
-    })
-    if damage >= tool.durability { NONE } else { Stack { damage: damage, ..held } }
+    }
 }

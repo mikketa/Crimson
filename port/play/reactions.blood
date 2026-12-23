@@ -270,7 +270,7 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
         .Dripleaf => if w.has_signal(p) { w.level_leaf(state, p) },
         .Wire => {
             if w.survives(state, p) { w.power_wire(state, p) } else {
-                w.drop(state, p, minecraft.items.NONE)
+                w.drop(state, p, minecraft.item_stack.nothing())
                 let _ = w.remove(p)
             }
         },
@@ -278,7 +278,7 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
         .Repeater => {
             if !w.same(w.get(p), state) { return }
             if w.survives(state, p) { w.check_repeater(state, p) } else {
-                w.drop(state, p, minecraft.items.NONE)
+                w.drop(state, p, minecraft.item_stack.nothing())
                 let _ = w.remove(p)
                 w.notify_all(p, w.block_of(state))
             }
@@ -544,7 +544,7 @@ fn World.dry_up(mut w: World, p: minecraft.pos.Pos) -> bool {
             let _ = w.set(p, minecraft.block.AIR, 11)
             return true
         },
-        "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:seagrass" | "minecraft:tall_seagrass" => w.drop(state, p, minecraft.items.NONE),
+        "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:seagrass" | "minecraft:tall_seagrass" => w.drop(state, p, minecraft.item_stack.nothing()),
         _ => return false,
     }
     let _ = w.set(p, minecraft.block.AIR)
