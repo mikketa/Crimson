@@ -1,0 +1,191 @@
+// What a block is made of: how long it resists, whether it only drops with the right tool, and what a note block above it plays.
+// A name may have `*` at one end. A block that needs a tool has `!` after its hardness, and -1 never breaks. Without an instrument, it is a harp.
+namespace minecraft.hardness
+
+const HARDNESS: str = """
+    -1: test_* *portal bedrock moving_piston end_portal_frame barrier light end_gateway
+    -1!: *_command_block command_block structure_block jigsaw
+    0: potted_* *torch *grass *bush *tulip *air *vines *blossom *mushroom *_vines_plant *pot *fern *wire *crop lily_* *fungus *azalea
+      *dandelion attached_* *_oak_sapling oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling cherry_sapling
+      mangrove_propagule poplar_sapling red_shrub torchflower poppy blue_orchid allium azure_bluet oxeye_daisy cornflower wither_rose
+      tnt fire soul_fire wheat cactus_flower sugar_cane repeater pumpkin_stem melon_stem resin_clump resin_block nether_wart
+      tripwire_hook carrots potatoes comparator slime_block sunflower lilac peony end_rod pitcher_plant beetroots structure_void kelp
+      kelp_plant dried_ghast tube_coral brain_coral bubble_coral fire_coral horn_coral tube_coral_fan brain_coral_fan bubble_coral_fan
+      fire_coral_fan horn_coral_fan tube_coral_wall_fan brain_coral_wall_fan bubble_coral_wall_fan fire_coral_wall_fan
+      horn_coral_wall_fan sea_pickle bubble_column scaffolding warped_roots nether_sprouts crimson_roots honey_block pink_petals
+      wildflowers leaf_litter small_dripleaf hanging_roots frogspawn pale_hanging_moss
+    0!: dead_tube_coral dead_brain_coral dead_bubble_coral dead_fire_coral dead_horn_coral dead_tube_coral_fan dead_brain_coral_fan
+      dead_bubble_coral_fan dead_fire_coral_fan dead_horn_coral_fan dead_tube_coral_wall_fan dead_brain_coral_wall_fan
+      dead_bubble_coral_wall_fan dead_fire_coral_wall_fan dead_horn_coral_wall_fan
+    0.1!: snow
+    0.1: *carpet *candle big_* moss_block pale_moss_block
+    0.2: *bed *leaves *_mushroom_block mushroom_stem vine glow_lichen cocoa daylight_detector sculk sculk_vein
+    0.2!: snow_block
+    0.25: suspicious_* powder_snow
+    0.3: *glass *pane *froglight glowstone redstone_lamp sea_lantern bee_nest
+    0.4: chorus_* ladder cactus
+    0.4!: *nylium netherrack
+    0.5: *cake *plate *powder *button *dirt podzol sand red_sand lever ice soul_sand soul_soil brewing_stand hay_block packed_ice
+      frosted_ice dried_kelp_block turtle_egg sniffer_egg target mud
+    0.5!: magma_block
+    0.6: *sponge grass_block gravel farmland clay mycelium composter beehive honeycomb_block
+    0.65: dirt_path
+    0.7: *rail mangrove_roots muddy_mangrove_roots
+    0.75: infested_stone infested_stone_bricks infested_mossy_stone_bricks infested_cracked_stone_bricks infested_chiseled_stone_bricks
+    0.75!: calcite
+    0.8!: sandstone chiseled_sandstone cut_sandstone sandstone_stairs quartz_block chiseled_quartz_block quartz_pillar quartz_stairs
+      red_sandstone chiseled_red_sandstone cut_red_sandstone red_sandstone_stairs red_sandstone_wall sandstone_wall quartz_bricks
+    0.8: *wool *_wool_slab *_wool_stairs note_block
+    1: *sign *banner *_wall_head *skull *pumpkin *_wart_block jack_o_lantern packed_mud infested_cobblestone melon zombie_head
+      player_head creeper_head dragon_head piglin_head bamboo_sapling bamboo shroomlight
+    1.25!: *basalt white_terracotta orange_terracotta magenta_terracotta light_blue_terracotta yellow_terracotta lime_terracotta
+      pink_terracotta gray_terracotta light_gray_terracotta cyan_terracotta purple_terracotta blue_terracotta brown_terracotta
+      green_terracotta red_terracotta black_terracotta terracotta
+    1.4!: *_glazed_terracotta
+    1.5!: *_coral_block tuff_* cinnabar_* prismarine_* mud_* *sulfur mossy_stone_* *tuff granite_* diorite_* *cinnabar andesite_*
+      resin_brick_* sulfur_brick_* polished_tuff_* polished_sulfur_* polished_cinnabar_* *granite *diorite *andesite *prismarine
+      dark_prismarine_* polished_granite_* polished_diorite_* polished_andesite_* *_blackstone_bricks stone stone_bricks
+      cracked_stone_bricks chiseled_stone_bricks stone_brick_stairs resin_bricks chiseled_resin_bricks purpur_block purpur_pillar
+      purpur_stairs stone_stairs stone_brick_wall blackstone blackstone_stairs blackstone_wall chiseled_polished_blackstone
+      polished_blackstone_brick_stairs polished_blackstone_brick_wall gilded_blackstone amethyst_block budding_amethyst
+      chiseled_tuff_bricks sulfur_slab sulfur_stairs sulfur_wall sulfur_bricks dripstone_block
+    1.5: *bud *sensor *bookshelf sticky_piston piston piston_head amethyst_cluster pointed_dripstone sulfur_spike infested_deepslate
+      crafter
+    1.8!: *concrete *_concrete_slab *_concrete_stairs
+    2: stripped_* *box *gate *planks *_shelf *log *wood *hyphae *campfire *_oak_fence *_oak_stairs bamboo_mosaic_* bamboo_mosaic
+      bamboo_block oak_stairs oak_fence spruce_stairs birch_stairs jungle_stairs acacia_stairs cherry_stairs mangrove_stairs
+      poplar_stairs bamboo_stairs oak_slab spruce_slab birch_slab jungle_slab acacia_slab cherry_slab dark_oak_slab pale_oak_slab
+      mangrove_slab poplar_slab bamboo_slab spruce_fence birch_fence jungle_fence acacia_fence cherry_fence mangrove_fence poplar_fence
+      bamboo_fence warped_stem crimson_stem crimson_slab warped_slab crimson_fence warped_fence crimson_stairs warped_stairs
+    2!: *_sandstone_slab *cauldron red_nether_* nether_brick_* brick_* cobblestone_* mossy_cobblestone_* smooth_red_* *_nether_bricks
+      smooth_quartz_* cobblestone bricks mossy_cobblestone nether_bricks stone_slab sandstone_slab petrified_oak_slab stone_brick_slab
+      quartz_slab smooth_stone smooth_stone_slab smooth_sandstone smooth_quartz purpur_slab bone_block smooth_sandstone_stairs
+      grindstone blackstone_slab polished_blackstone polished_blackstone_brick_slab polished_blackstone_stairs polished_blackstone_slab
+      polished_blackstone_wall
+    2.5: chest crafting_table trapped_chest loom barrel cartography_table fletching_table lectern smithing_table
+    2.8: blue_ice
+    3: *statue *_copper_door *_oak_door *_oak_trapdoor oak_door oak_trapdoor spruce_trapdoor birch_trapdoor jungle_trapdoor
+      acacia_trapdoor cherry_trapdoor mangrove_trapdoor poplar_trapdoor bamboo_trapdoor dragon_egg beacon spruce_door birch_door
+      jungle_door acacia_door cherry_door mangrove_door poplar_door bamboo_door conduit crimson_trapdoor warped_trapdoor crimson_door
+      warped_door sculk_catalyst sculk_shrieker copper_door
+    3!: *copper *bulb *grate *_copper_slab *_copper_stairs *_copper_chest *_lightning_rod *_copper_trapdoor end_stone_* gold_* lapis_*
+      iron_ore coal_ore nether_gold_ore diamond_ore redstone_ore end_stone emerald_ore nether_quartz_ore hopper observer copper_block
+      waxed_copper_block copper_ore copper_trapdoor copper_chest lightning_rod deepslate
+    3.5!: cobbled_* deepslate_tile_* deepslate_brick_* polished_deepslate_* *tiles *furnace dispenser dropper smoker stonecutter
+      lodestone polished_deepslate deepslate_bricks chiseled_deepslate cracked_deepslate_bricks
+    3.5: *_copper_lantern lantern soul_lantern copper_lantern
+    4!: cobweb
+    4.5!: deepslate_gold_ore deepslate_iron_ore deepslate_coal_ore deepslate_lapis_ore deepslate_diamond_ore deepslate_redstone_ore
+      deepslate_emerald_ore deepslate_copper_ore
+    5: iron_door bell
+    5!: *bars *chain raw_* *anvil iron_block spawner diamond_block enchanting_table emerald_block redstone_block iron_trapdoor
+      coal_block
+    10: creaking_heart heavy_core
+    22.5: ender_chest
+    30!: ancient_debris
+    50: trial_spawner vault
+    50!: *obsidian netherite_block respawn_anchor
+    55: reinforced_deepslate
+    100: water lava
+    """
+
+const INSTRUMENTS: str = """
+    basedrum: *terracotta *wall *_ore *concrete *_concrete_slab *_concrete_stairs *_brick_slab *_brick_stairs smooth_* *_coral_block
+      *sandstone quartz_* cracked_* mossy_* *sulfur purpur_* sulfur_* deepslate_* *blackstone *tuff raw_* tuff_* *cinnabar cobbled_*
+      cinnabar_* dead_tube_* dead_fire_* dead_horn_* prismarine_* dead_brain_* dead_bubble_* *_sandstone_slab *basalt brick_* *nylium
+      *granite *diorite *spawner *furnace *andesite *obsidian granite_* diorite_* andesite_* sandstone_* *prismarine blackstone_*
+      cobblestone_* *_nether_bricks polished_tuff_* dark_prismarine_* polished_sulfur_* polished_granite_* polished_diorite_*
+      polished_andesite_* polished_cinnabar_* polished_deepslate_* stone cobblestone bedrock dispenser bricks creaking_heart
+      stone_pressure_plate netherrack stone_bricks chiseled_stone_bricks mud_bricks resin_block resin_bricks chiseled_resin_bricks
+      nether_bricks nether_brick_fence enchanting_table end_portal_frame end_stone ender_chest chiseled_quartz_block dropper coal_block
+      red_sandstone_stairs stone_slab petrified_oak_slab end_stone_bricks magma_block observer stone_stairs smoker stonecutter
+      respawn_anchor polished_blackstone_bricks polished_blackstone_stairs polished_blackstone_slab polished_blackstone_pressure_plate
+      chiseled_tuff_bricks calcite dripstone_block pointed_dripstone deepslate polished_deepslate chiseled_deepslate
+      reinforced_deepslate vault
+    bass: *sign *banner stripped_* *shelf *gate *planks *log *wood *hyphae *campfire *_oak_door *_oak_fence *_oak_stairs *_oak_trapdoor
+      bamboo_mosaic_* *_mushroom_block *_oak_pressure_plate bamboo_mosaic mangrove_roots bamboo_block note_block oak_stairs chest
+      crafting_table oak_door oak_pressure_plate spruce_pressure_plate birch_pressure_plate jungle_pressure_plate acacia_pressure_plate
+      cherry_pressure_plate mangrove_pressure_plate poplar_pressure_plate bamboo_pressure_plate jukebox oak_fence oak_trapdoor
+      spruce_trapdoor birch_trapdoor jungle_trapdoor acacia_trapdoor cherry_trapdoor mangrove_trapdoor poplar_trapdoor bamboo_trapdoor
+      mushroom_stem spruce_stairs birch_stairs jungle_stairs trapped_chest daylight_detector acacia_stairs cherry_stairs mangrove_stairs
+      poplar_stairs bamboo_stairs oak_slab spruce_slab birch_slab jungle_slab acacia_slab cherry_slab dark_oak_slab pale_oak_slab
+      mangrove_slab poplar_slab bamboo_slab spruce_fence birch_fence jungle_fence acacia_fence cherry_fence mangrove_fence poplar_fence
+      bamboo_fence spruce_door birch_door jungle_door acacia_door cherry_door mangrove_door poplar_door bamboo_door loom barrel
+      cartography_table fletching_table lectern smithing_table warped_stem crimson_stem crimson_slab warped_slab crimson_pressure_plate
+      warped_pressure_plate crimson_fence warped_fence crimson_trapdoor warped_trapdoor crimson_stairs warped_stairs crimson_door
+      warped_door composter bee_nest beehive
+    snare: *powder *gravel sand suspicious_sand red_sand heavy_core
+    hat: *glass *pane beacon sea_lantern conduit
+    guitar: *wool *_wool_slab *_wool_stairs
+    bell: gold_block
+    iron_xylophone: iron_block
+    flute: clay
+    cow_bell: soul_sand
+    pling: glowstone
+    didgeridoo: pumpkin
+    bit: emerald_block
+    skeleton: skeleton_skull
+    wither_skeleton: wither_skeleton_skull
+    zombie: zombie_head
+    custom_head: player_head
+    creeper: creeper_head
+    dragon: dragon_head
+    piglin: piglin_head
+    banjo: hay_block
+    chime: packed_ice
+    xylophone: bone_block
+    trumpet: waxed_cut_* cut_copper_* copper_block waxed_copper_block cut_copper chiseled_copper waxed_chiseled_copper
+    trumpet_exposed: exposed_cut_* waxed_exposed_cut_* exposed_copper waxed_exposed_copper exposed_chiseled_copper
+      waxed_exposed_chiseled_copper
+    trumpet_weathered: weathered_cut_* waxed_weathered_cut_* weathered_copper waxed_weathered_copper weathered_chiseled_copper
+      waxed_weathered_chiseled_copper
+    trumpet_oxidized: oxidized_cut_* waxed_oxidized_cut_* oxidized_copper waxed_oxidized_copper oxidized_chiseled_copper
+      waxed_oxidized_chiseled_copper
+    """
+
+pub struct Hardness { hardness: Vec<f32>, needs_tool: Vec<bool>, instruments: Vec<str> }
+
+fn matches(pattern: str, name: str) -> bool {
+    if pattern.starts_with("*") { return name.ends_with(pattern[1..pattern.len()]) }
+    if pattern.ends_with("*") { name.starts_with(pattern[0..pattern.len() - 1]) } else { pattern == name }
+}
+
+fn groups(s: minecraft.block.States, table: str) -> Vec<str> {
+    let found: Vec<str> = Vec.filled(s.blocks.len(), "")
+    let group = ""
+    for line in table.lines() {
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            if word.ends_with(":") {
+                group = word[0..word.len() - 1].clone()
+                continue
+            }
+            for i in 0..s.blocks.len() {
+                if matches(word, s.blocks[i].name[10..s.blocks[i].name.len()]) { found[i] = group.clone() }
+            }
+        }
+    }
+    found
+}
+
+pub fn Hardness.new(s: minecraft.block.States) -> Hardness {
+    let hardness: Vec<f32> = []
+    let needs_tool: Vec<bool> = []
+    for group in groups(s, HARDNESS) {
+        let needs = group.ends_with("!")
+        needs_tool.push(needs)
+        hardness.push((try std.num.parse_f32(if needs { group[0..group.len() - 1] } else { group })).ok() ?? 0.0)
+    }
+    let instruments = groups(s, INSTRUMENTS)
+    for i in 0..instruments.len() {
+        if instruments[i].is_empty() { instruments[i] = "harp" }
+    }
+    Hardness { hardness: move hardness, needs_tool: move needs_tool, instruments: move instruments }
+}
+
+pub fn is_head(instrument: str) -> bool {
+    for head in ["zombie", "skeleton", "creeper", "dragon", "wither_skeleton", "piglin", "custom_head"] {
+        if head == instrument { return true }
+    }
+    false
+}

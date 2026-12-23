@@ -1,0 +1,191 @@
+// The items that placing, mining and loot need: every item that places a block, the tools, and whatever loot tables name.
+// Items have no components: a stack is an item, a count and how worn it is, so enchantments, names and contents don't exist here.
+namespace minecraft.items
+
+const UNPLACED: str = """
+    air void_air cave_air *_wall_banner *candle_cake *_wall_sign *_wall_hanging_sign *wall_torch *_wall_fan *_wall_skull *_wall_head
+    potted_* water lava tall_seagrass piston_head moving_piston fire soul_fire redstone_wire wheat nether_portal attached_*_stem
+    attached_pumpkin_stem attached_melon_stem pumpkin_stem melon_stem water_cauldron lava_cauldron powder_snow_cauldron end_portal
+    end_gateway cocoa tripwire carrots potatoes torchflower_crop pitcher_crop beetroots frosted_ice kelp_plant bamboo_sapling
+    bubble_column sweet_berry_bush weeping_vines_plant twisting_vines_plant powder_snow cave_vines cave_vines_plant big_dripleaf_stem
+    """
+
+const RENAMED: str = """
+    redstone>redstone_wire string>tripwire wheat_seeds>wheat powder_snow_bucket>powder_snow cocoa_beans>cocoa pumpkin_seeds>pumpkin_stem
+    melon_seeds>melon_stem carrot>carrots potato>potatoes torchflower_seeds>torchflower_crop pitcher_pod>pitcher_crop
+    beetroot_seeds>beetroots sweet_berries>sweet_berry_bush glow_berries>cave_vines
+    """
+
+const MATERIALS: [(str, str, f32, i32); 7] = [
+    ("wooden", "wooden", 2.0, 59), ("stone", "stone", 4.0, 131), ("copper", "copper", 5.0, 190), ("iron", "iron", 6.0, 250),
+    ("diamond", "diamond", 8.0, 1561), ("golden", "gold", 12.0, 32), ("netherite", "netherite", 9.0, 2031),
+]
+
+@derive(Copy, Eq)
+pub struct Stack { item: u32, count: i32, damage: i32 = 0 }
+
+pub const NONE: Stack = Stack { item: 0, count: 0 }
+
+@derive(Copy)
+pub struct Drop { at: minecraft.phys.Vec3, stack: Stack }
+
+@derive(Copy)
+enum Kind { Digger { denied: u64, mines: u64, speed: f32 }, Sword, Shears, Blunt }
+
+@derive(Copy)
+struct Tool { kind: Kind, durability: i32 }
+
+pub struct Items {
+    names: Vec<str>
+    ids: Map<str, u32>
+    limits: Vec<i32>
+    places: Vec<Option<minecraft.block.State>>
+    of_block: Vec<u32>
+    tools: Map<u32, Tool>
+    sets: Vec<minecraft.block_tags.BlockSet>
+    cobweb: minecraft.block.State
+    hardness: minecraft.hardness.Hardness
+}
+
+fn limit_of(name: str) -> i32 {
+    if name.ends_with("shulker_box") || name.ends_with("cake") || name == "powder_snow_bucket" { return 1 }
+    if name.ends_with("banner") || name.ends_with("sign") || name == "bucket" || name == "snowball" || name == "straw_bed" { return 16 }
+    if name.ends_with("_bed") { 1 } else { 64 }
+}
+
+fn Items.intern(mut t: Items, name: str) -> u32 {
+    let short = if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+    if t.ids.lookup(short) is .Some(id) { return id }
+    let id = t.names.len().to_u32()
+    t.limits.push(limit_of(short))
+    t.places.push(.None)
+    t.names.push(short.clone())
+    let _ = t.ids.insert(short, id)
+    id
+}
+
+pub fn Items.new(root: str, s: minecraft.block.States) -> Items
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let t = Items {
+        names: [], ids: Map.new(), limits: [], places: [], of_block: [], tools: Map.new(), sets: [], cobweb: s.intern("cobweb")
+        hardness: minecraft.hardness.Hardness.new(s)
+    }
+    let _ = t.intern("air")
+    let _ = t.intern("bucket")
+    for b in 0..s.blocks.len() {
+        let name = s.blocks[b].name[10..s.blocks[b].name.len()].clone()
+        let bare = false
+        for word in UNPLACED.replace("\n", " ").split(" ") { bare = bare || (!word.trim().is_empty() && minecraft.hardness.matches(word.trim(), name)) }
+        if bare {
+            t.of_block.push(0)
+            continue
+        }
+        let id = t.intern(name)
+        t.places[id.to_u64()] = .Some(s.intern(name))
+        t.of_block.push(id)
+    }
+    for b in 0..s.blocks.len() {
+        let name = s.blocks[b].name[10..s.blocks[b].name.len()].clone()
+        if t.of_block[b] == 0 && name.contains("wall_") { t.of_block[b] = t.ids.lookup(name.replace("wall_", "")) ?? 0 }
+    }
+    for line in RENAMED.lines() {
+        for word in line.trim().split(" ") {
+            let cut = word.find(">") ?? continue
+            let state = s.intern(word[cut + 1..word.len()].clone())
+            let id = t.intern(word[0..cut].clone())
+            t.places[id.to_u64()] = .Some(state)
+            t.of_block[s.block(state)] = id
+        }
+    }
+    t.add_tools(root, s)?
+    t
+}
+
+fn Items.add_tools(mut t: Items, root: str, s: minecraft.block.States)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let tags = minecraft.block_tags.Tags.new(root)
+    for name in ["sword_instantly_mines", "sword_efficient", "shears_extreme_breaking_speed", "shears_major_breaking_speed", "shears_minor_breaking_speed"] {
+        t.sets.push(tags.get(s, name)?)
+    }
+    let jobs = ["pickaxe", "axe", "shovel", "hoe"]
+    for job in jobs { t.sets.push(tags.get(s, "mineable/$job")?) }
+    for i in 0..MATERIALS.len() {
+        let (prefix, tag, speed, durability) = MATERIALS[i]
+        let denied = t.sets.len()
+        t.sets.push(tags.get(s, "incorrect_for_${tag}_tool")?)
+        for j in 0..jobs.len() {
+            t.add_tool("${prefix}_${jobs[j]}", .Digger { denied: denied, mines: 5 + j, speed: speed }, durability)
+        }
+        t.add_tool("${prefix}_sword", .Sword, durability)
+    }
+    t.add_tool("shears", .Shears, 238)
+    t.add_tool("mace", .Blunt, 500)
+    t.add_tool("trident", .Blunt, 250)
+}
+
+fn Items.add_tool(mut t: Items, name: str, kind: Kind, durability: i32) {
+    let id = t.intern(name)
+    t.limits[id.to_u64()] = 1
+    let _ = t.tools.insert(id, Tool { kind: kind, durability: durability })
+}
+
+pub fn Items.find(t: Items, name: str) -> Option<u32> {
+    t.ids.lookup(if name.starts_with("minecraft:") { name[10..name.len()] } else { name })
+}
+
+pub fn Items.name(t: Items, item: u32) -> str { t.names[item.to_u64()].clone() }
+
+pub fn Items.stack(t: Items, name: str, count: i32 = 1) -> Stack {
+    let .Some(item) = t.find(name) else { return NONE }
+    Stack { item: item, count: count }
+}
+
+pub fn Items.limit(t: Items, item: u32) -> i32 { t.limits[item.to_u64()] }
+
+pub fn Items.block(t: Items, item: u32) -> Option<minecraft.block.State> { t.places[item.to_u64()] }
+
+pub fn Stack.is_empty(s: Stack) -> bool { s.item == 0 || s.count <= 0 }
+
+pub fn Items.is_tool(t: Items, held: Stack) -> bool { t.tools.lookup(held.item).is_some() }
+
+pub fn Items.speed(t: Items, held: Stack, state: minecraft.block.State) -> f32 {
+    let .Some(tool) = t.tools.lookup(held.item) else { return 1.0 }
+    match tool.kind {
+        .Digger { denied: _, mines, speed } => if t.sets[mines].contains(state) { speed } else { 1.0 },
+        .Sword => if state == t.cobweb { 15.0 } else if t.sets[0].contains(state) { std.f32.MAX } else if t.sets[1].contains(state) { 1.5 } else { 1.0 },
+        .Shears => if state == t.cobweb || t.sets[2].contains(state) { 15.0 } else if t.sets[3].contains(state) { 5.0 } else if t.sets[4].contains(state) { 2.0 } else { 1.0 },
+        .Blunt => 1.0,
+    }
+}
+
+pub fn Items.is_right(t: Items, s: minecraft.block.States, held: Stack, state: minecraft.block.State) -> bool {
+    if !t.hardness.needs_tool[s.block(state)] { return true }
+    let .Some(tool) = t.tools.lookup(held.item) else { return false }
+    match tool.kind {
+        .Digger { denied, mines, speed: _ } => !t.sets[denied].contains(state) && t.sets[mines].contains(state),
+        .Sword | .Shears => state == t.cobweb,
+        .Blunt => false,
+    }
+}
+
+pub fn Items.breaks_in_creative(t: Items, held: Stack) -> bool {
+    let .Some(tool) = t.tools.lookup(held.item) else { return true }
+    match tool.kind {
+        .Sword | .Blunt => false,
+        _ => true,
+    }
+}
+
+pub fn Items.worn(t: Items, held: Stack, resisted: bool) -> Stack {
+    let .Some(tool) = t.tools.lookup(held.item) else { return held }
+    if !resisted { return held }
+    let damage = held.damage + (match tool.kind {
+        .Sword | .Blunt => 2,
+        _ => 1,
+    })
+    if damage >= tool.durability { NONE } else { Stack { damage: damage, ..held } }
+}

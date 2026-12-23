@@ -1,0 +1,409 @@
+// What a broken block leaves: the block loot tables of the player's own copy, with one random sequence for each, as the game's server keeps.
+// It covers what those tables use without explosions, enchantments or components, and fails at load on anything it doesn't know.
+namespace minecraft.loot
+
+const NO_TABLE: str = """
+    air void_air cave_air bedrock water lava piston_head moving_piston end_portal end_portal_frame command_block *_command_block barrier
+    light end_gateway structure_void bubble_column structure_block jigsaw test_block test_instance_block
+    """
+
+const SHERDS: u32 = std.u32.MAX
+
+@derive(Copy)
+enum Test {
+    Always
+    Never
+    Luck(f32)
+    Matches(u64)
+    Held(u64)
+    Any(u64)
+    All(u64)
+    Not(u64)
+    Breaker
+    Near { up: bool, states: u64 }
+}
+
+@derive(Copy)
+enum Change {
+    Set { least: i32, most: i32, add: bool }
+    Coins { times: i32, chance: f32, add: bool }
+    Extra { times: i32, chance: f32 }
+    Bonus
+    Clamp { least: i32, most: i32 }
+}
+
+@derive(Copy)
+struct Modifier { when: u64, change: Change }
+
+struct Entry { item: u32, when: u64, modifiers: Vec<Modifier>, options: Vec<Entry> }
+
+struct Pool { when: u64, entries: Vec<Entry>, modifiers: Vec<Modifier> }
+
+struct Table { random: minecraft.random.RandomSource, pools: Vec<Pool>, modifiers: Vec<Modifier> }
+
+struct Matching { first: u64, hits: Vec<bool> }
+
+pub struct Broken {
+    state: minecraft.block.State
+    above: minecraft.block.State
+    below: minecraft.block.State
+    tool: u32
+    breaker: bool
+}
+
+pub struct Loot {
+    root: str
+    tables: Vec<Table>
+    of_block: Vec<Option<u64>>
+    tests: Vec<Test>
+    named: Map<str, u64>
+    lists: Vec<Vec<u64>>
+    matching: Vec<Matching>
+}
+
+fn Loot.read(l: Loot, path: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed }
+{
+    std.sys.Fs.read_text("${l.root}/minecraft/$path.json")?
+}
+
+pub fn Loot.new(root: str, s: minecraft.block.States, mut items: minecraft.items.Items, seed: i64) -> Loot
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = Loot { root: root.clone(), tables: [], of_block: [], tests: [.Always, .Never], named: Map.new(), lists: [], matching: [] }
+    let known: Map<str, u64> = Map.new()
+    for b in 0..s.blocks.len() {
+        let name = s.blocks[b].name[10..s.blocks[b].name.len()].clone()
+        let bare = false
+        for word in NO_TABLE.replace("\n", " ").split(" ") { bare = bare || (!word.trim().is_empty() && minecraft.hardness.matches(word.trim(), name)) }
+        if bare {
+            l.of_block.push(.None)
+            continue
+        }
+        let path = if name.contains("wall_") { name.replace("wall_", "") } else { name }
+        if known.lookup(path) is .None {
+            let table = l.table(s, mut items, seed, path)?
+            l.tables.push(move table)
+            let _ = known.insert(path.clone(), l.tables.len() - 1)
+        }
+        l.of_block.push(known.lookup(path))
+    }
+    l
+}
+
+@overflow(wrap)
+fn sequence(seed: i64, name: str) -> minecraft.random.RandomSource {
+    let low = seed.to_u64() ^ minecraft.random.SILVER_RATIO_64
+    let high = low + minecraft.random.GOLDEN_RATIO_64
+    let own = minecraft.random.seed_from_hash_of(name)
+    minecraft.random.RandomSource.xoroshiro_state(minecraft.random.mix_stafford13(low ^ own.lo), minecraft.random.mix_stafford13(high ^ own.hi))
+}
+
+fn Loot.table(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, seed: i64, name: str) -> Table
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = l.read("loot_table/blocks/$name")?
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let random = sequence(seed, c.field("random_sequence")?.as_str()?)
+    let modifiers = l.modifiers(s, mut items, c)?
+    let pools: Vec<Pool> = []
+    if c.get_field("pools")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(pool) {
+            if pool.i64_or("rolls", 1)? != 1 { fail minecraft.density_json.Unsupported { what: "several rolls in a block's loot" } }
+            let entries: Vec<Entry> = []
+            let each = pool.field("entries")?
+            while each.next_elem()? is .Some(entry) { entries.push(l.entry(s, mut items, entry)?) }
+            pools.push(Pool { when: l.condition(s, mut items, pool)?, entries: move entries, modifiers: l.modifiers(s, mut items, pool)? })
+        }
+    }
+    Table { random: move random, pools: move pools, modifiers: move modifiers }
+}
+
+fn Loot.entry(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor) -> Entry
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let options: Vec<Entry> = []
+    let kind = c.field("type")?.as_str()?
+    let item = match kind {
+        "minecraft:item" => items.intern(c.field("name")?.as_str()?),
+        "minecraft:dynamic" => SHERDS,
+        "minecraft:alternatives" => {
+            let list = c.field("children")?
+            while list.next_elem()? is .Some(child) { options.push(l.entry(s, mut items, child)?) }
+            0
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "$kind in a block's loot" },
+    }
+    Entry { item: item, when: l.condition(s, mut items, c)?, modifiers: l.modifiers(s, mut items, c)?, options: move options }
+}
+
+fn Loot.add(mut l: Loot, made: Test) -> u64 {
+    l.tests.push(made)
+    l.tests.len() - 1
+}
+
+fn Loot.condition(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    match c.get_field("condition")? {
+        .Some(found) => l.parse_test(s, mut items, found)?,
+        .None => 0,
+    }
+}
+
+fn Loot.group(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found: Vec<u64> = []
+    let list = c
+    while list.next_elem()? is .Some(term) { found.push(l.parse_test(s, mut items, term)?) }
+    l.lists.push(move found)
+    l.lists.len() - 1
+}
+
+fn Loot.parse_test(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    match c.kind()? {
+        .Str => {
+            let name = c.as_str()?
+            if l.named.lookup(name) is .Some(known) { return known }
+            let text = l.read("predicate/${name[10..name.len()]}")?
+            let made = l.parse_test(s, mut items, std.json.Cursor.new(std.bytes.of_str(text)))?
+            let _ = l.named.insert(name.clone(), made)
+            return made
+        },
+        .Array => {
+            let all = l.group(s, mut items, c)?
+            return l.add(.All(all))
+        },
+        _ => (),
+    }
+    let kind = c.field("type")?.as_str()?
+    let made: Test = match kind {
+        "minecraft:survives_explosion" => return 0,
+        "minecraft:any_of" => .Any(l.group(s, mut items, c.field("terms")?)?),
+        "minecraft:all_of" => .All(l.group(s, mut items, c.field("terms")?)?),
+        "minecraft:inverted" => .Not(l.parse_test(s, mut items, c.field("term")?)?),
+        "minecraft:random_chance" => .Luck(c.field("chance")?.as_f64()?.to_f32()),
+        "minecraft:table_bonus" => .Luck(c.field("chances")?.index(0)?.as_f64()?.to_f32()),
+        "minecraft:match_block" => .Matches(l.states(s, c)?),
+        "minecraft:match_tool" => {
+            let wanted = c.field("predicate")?.get_field("items")? ?? return 1
+            .Held(l.held(mut items, wanted)?)
+        },
+        "minecraft:entity_properties" => .Breaker,
+        "minecraft:location_check" => .Near { up: c.i64_or("offsetY", 0)? == 1, states: l.states(s, c.field("predicate")?.field("block")?)? },
+        _ => fail minecraft.density_json.Unsupported { what: "$kind in a block's loot" },
+    }
+    l.add(made)
+}
+
+fn Loot.held(mut l: Loot, mut items: minecraft.items.Items, c: std.json.Cursor) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let found: Vec<u64> = []
+    let name = c.as_str()?
+    if name.starts_with("#") {
+        let text = l.read("tags/item/${name[11..name.len()]}")?
+        let values = std.json.Cursor.new(std.bytes.of_str(text)).field("values")?
+        while values.next_elem()? is .Some(v) { found.push(items.intern(v.as_str()?).to_u64()) }
+    } else {
+        found.push(items.intern(name).to_u64())
+    }
+    l.lists.push(move found)
+    l.lists.len() - 1
+}
+
+fn Loot.states(mut l: Loot, s: minecraft.block.States, c: std.json.Cursor) -> u64
+    fails { std.json.Bad, std.NotFound }
+{
+    let sample = s.find(c.field("blocks")?.as_str()?) ?? fail std.NotFound {}
+    let block = s.block(sample)
+    let first = s.blocks[block].first
+    let hits: Vec<bool> = []
+    for id in first..first + s.kinds[s.blocks[block].kind].traits.len() {
+        let fits = true
+        if c.get_field("state")? is .Some(found) {
+            let wanted = found
+            while wanted.next_field()? is .Some(field) {
+                let has = s.get(s.at(id), field.key_str()?) ?? ""
+                if field.value.kind()? == std.json.Kind.Object {
+                    let n = (try std.num.parse_i64(has)).ok() ?? 0
+                    let lo = (try std.num.parse_i64(field.value.str_or("min", "0")?)).ok() ?? 0
+                    let hi = (try std.num.parse_i64(field.value.str_or("max", "999")?)).ok() ?? 999
+                    fits = fits && n >= lo && n <= hi
+                } else {
+                    fits = fits && has == field.value.as_str()?
+                }
+            }
+        }
+        hits.push(fits)
+    }
+    l.matching.push(Matching { first: first, hits: move hits })
+    l.matching.len() - 1
+}
+
+fn Loot.modifiers(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor) -> Vec<Modifier>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found: Vec<Modifier> = []
+    let .Some(given) = c.get_field("modifier")? else { return found }
+    if given.kind()? != std.json.Kind.Array {
+        l.modifier(s, mut items, given, mut found)?
+        return found
+    }
+    let list = given
+    while list.next_elem()? is .Some(each) { l.modifier(s, mut items, each, mut found)? }
+    found
+}
+
+fn Loot.modifier(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items.Items, c: std.json.Cursor, mut out: Vec<Modifier>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let kind = c.field("type")?.as_str()?
+    let change: Change = match kind {
+        "minecraft:explosion_decay" | "minecraft:copy_components" | "minecraft:copy_state" => return,
+        "minecraft:set_count" => {
+            let count = c.field("count")?
+            let add = c.bool_or("add", false)?
+            if count.kind()? != std.json.Kind.Object {
+                .Set { least: count.as_i64()?.to_i32(), most: count.as_i64()?.to_i32(), add: add }
+            } else if count.field("type")?.as_str()? == "minecraft:binomial" {
+                .Coins { times: count.field("n")?.as_i64()?.to_i32(), chance: count.field("p")?.as_f64()?.to_f32(), add: add }
+            } else {
+                .Set { least: count.field("min")?.as_i64()?.to_i32(), most: count.field("max")?.as_i64()?.to_i32(), add: add }
+            }
+        },
+        "minecraft:limit_count" => {
+            let limit = c.field("limit")?
+            .Clamp { least: limit.i64_or("min", -2147483648)?.to_i32(), most: limit.i64_or("max", 2147483647)?.to_i32() }
+        },
+        "minecraft:apply_bonus" => {
+            let formula = c.field("formula")?.as_str()?
+            match formula {
+                "minecraft:ore_drops" => return,
+                "minecraft:uniform_bonus_count" => .Bonus,
+                "minecraft:binomial_with_bonus_count" => {
+                    let p = c.field("parameters")?
+                    .Extra { times: p.field("extra")?.as_i64()?.to_i32(), chance: p.field("probability")?.as_f64()?.to_f32() }
+                },
+                _ => fail minecraft.density_json.Unsupported { what: "$formula in a block's loot" },
+            }
+        },
+        _ => fail minecraft.density_json.Unsupported { what: "$kind in a block's loot" },
+    }
+    out.push(Modifier { when: l.condition(s, mut items, c)?, change: change })
+}
+
+fn Matching.has(m: Matching, state: minecraft.block.State) -> bool {
+    let id = state.id.to_u64()
+    id >= m.first && id < m.first + m.hits.len() && m.hits[id - m.first]
+}
+
+fn Loot.passes(l: Loot, mut random: minecraft.random.RandomSource, when: u64, b: Broken) -> bool {
+    match l.tests[when] {
+        .Always => true,
+        .Never => false,
+        .Luck(chance) => random.next_float() < chance,
+        .Matches(states) => l.matching[states].has(b.state),
+        .Held(list) => l.lists[list].contains(b.tool.to_u64()),
+        .Any(list) => {
+            for each in l.lists[list] {
+                if l.passes(mut random, each, b) { return true }
+            }
+            false
+        },
+        .All(list) => {
+            for each in l.lists[list] {
+                if !l.passes(mut random, each, b) { return false }
+            }
+            true
+        },
+        .Not(inner) => !l.passes(mut random, inner, b),
+        .Breaker => b.breaker,
+        .Near { up, states } => l.matching[states].has(if up { b.above } else { b.below }),
+    }
+}
+
+fn coins(mut random: minecraft.random.RandomSource, times: i32, chance: f32) -> i32 {
+    let won: i32 = 0
+    for _ in 0..times {
+        if random.next_float() < chance { won += 1 }
+    }
+    won
+}
+
+fn Loot.counted(l: Loot, mut random: minecraft.random.RandomSource, modifiers: Vec<Modifier>, start: i32, b: Broken) -> i32 {
+    let count = start
+    for m in modifiers {
+        if !l.passes(mut random, m.when, b) { continue }
+        match m.change {
+            .Set { least, most, add } => {
+                let n = if least >= most { least } else { random.next_int_bounded(most - least + 1) + least }
+                count = if add { count + n } else { n }
+            },
+            .Coins { times, chance, add } => {
+                let n = coins(mut random, times, chance)
+                count = if add { count + n } else { n }
+            },
+            .Extra { times, chance } => { count += coins(mut random, times, chance) },
+            .Bonus => { count += random.next_int_bounded(1) },
+            .Clamp { least, most } => { count = std.num.min(std.num.max(count, least), most) },
+        }
+    }
+    count
+}
+
+fn Loot.expand(l: Loot, mut random: minecraft.random.RandomSource, e: Entry, b: Broken, mut out: Vec<(u32, Vec<Modifier>)>) -> bool {
+    if !l.passes(mut random, e.when, b) { return false }
+    if e.options.is_empty() {
+        out.push((e.item, e.modifiers.clone()))
+        return true
+    }
+    for option in e.options {
+        if l.expand(mut random, option, b, mut out) { return true }
+    }
+    false
+}
+
+pub fn Loot.roll(mut l: Loot, items: minecraft.items.Items, block: u64, b: Broken) -> Vec<minecraft.items.Stack> {
+    let stacks: Vec<minecraft.items.Stack> = []
+    let index = l.of_block[block] ?? return stacks
+    let random = l.tables[index].random.clone()
+    let brick = items.find("brick") ?? 0
+    for pool in l.tables[index].pools {
+        if !l.passes(mut random, pool.when, b) { continue }
+        let found: Vec<(u32, Vec<Modifier>)> = []
+        for e in pool.entries { let _ = l.expand(mut random, e, b, mut found) }
+        if found.is_empty() { continue }
+        let pick = if found.len() == 1 { 0 } else { random.next_int_bounded(found.len().to_i32()).to_u64() }
+        let sherds = found[pick].0 == SHERDS
+        for _ in 0..(if sherds { 4u64 } else { 1 }) {
+            let count = l.counted(mut random, found[pick].1, 1, b)
+            count = l.counted(mut random, pool.modifiers, count, b)
+            count = l.counted(mut random, l.tables[index].modifiers, count, b)
+            let item = if sherds { brick } else { found[pick].0 }
+            let limit = items.limit(item)
+            if count <= 0 { stacks.push(minecraft.items.NONE) }
+            while count > 0 {
+                let part = std.num.min(count, limit)
+                stacks.push(minecraft.items.Stack { item: item, count: part })
+                count -= part
+            }
+        }
+    }
+    l.tables[index].random = random
+    stacks
+}
