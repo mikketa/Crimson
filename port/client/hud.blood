@@ -1,4 +1,5 @@
 // What Hud draws over the world: the crosshair and the bar of nine slots, in units of the interface scale. `slot_corner` is where an item goes, in pixels.
+// `wear` gives the length and the color of the line under a damaged item, from Item.getBarWidth and Item.getBarColor.
 // The wheel changes the slot like MouseHandler. The marks of an attack are missing, because nobody can hit anything yet.
 namespace minecraft.hud
 
@@ -30,6 +31,21 @@ pub fn pieces(width: i32, height: i32, slot: i32) -> [Piece; 3] {
 pub fn slot_corner(width: i32, height: i32, slot: i32) -> (i32, i32) {
     let s = scale(width, height)
     (((width + s - 1) / s / 2 - 88 + slot * 20) * s, ((height + s - 1) / s - 19) * s)
+}
+
+pub fn wear(damage: i32, durability: i32) -> (i32, u32) {
+    let left = (durability.to_f32() - damage.to_f32()) / durability.to_f32()
+    let width = minecraft.mth.floor((13.0 - damage.to_f32() * 13.0 / durability.to_f32() + 0.5).to_f64())
+    let hue = minecraft.mth.max(0.0, left) / 3.0 * 6.0
+    let whole = hue.to_i32() % 6
+    let part = hue - whole.to_f32()
+    let falling = ((1.0 - part) * 255.0).to_u32()
+    let rising = ((1.0 - (1.0 - part)) * 255.0).to_u32()
+    (std.num.clamp(width, 0, 13), 0xFF00_0000 | match whole {
+        0 => 0xFF_0000 | rising << 8,
+        1 => falling << 16 | 0xFF00,
+        _ => 0xFF00 | rising,
+    })
 }
 
 pub struct Wheel { x: f64 = 0.0, y: f64 = 0.0 }

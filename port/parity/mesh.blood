@@ -257,8 +257,9 @@ fn dump_props(mut b: std.bytes.Bytes, shop: minecraft.props.Shop, looks: minecra
             h = minecraft.parity.mix(h, letter.to_u64())
         }
         for i in next..next + spot.quads.to_u64() * 28 { h = minecraft.parity.mix(h, (if i % 7 < 3 { (std.f32.from_bits(props.vertices[i]) + 0.0).to_bits() } else { props.vertices[i] }).to_u64()) }
-        next += spot.quads.to_u64() * 28
         minecraft.parity.line(mut b, "prop", h)
+        minecraft.marks_parity.dump_prop(mut b, props, next / 28, spot)
+        next += spot.quads.to_u64() * 28
     }
 }
 
@@ -318,6 +319,8 @@ pub fn run(args: Vec<str>)
     dump_animations(mut b)?
     dump_models(mut b, states, mesher.atlas, mesher.models)
     dump_looks(mut b, states, mesher.looks)
+    minecraft.marks_parity.dump(mut b, states, mesher.looks, mesher.models)
+    minecraft.marks_parity.dump_wear(mut b)
     let scenes: Vec<Scene> = []
     let maker = Maker { states: states.clone(), r: minecraft.parity.source(false, 26), biomes: names.len() }
     for i in 0..made {

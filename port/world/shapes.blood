@@ -770,6 +770,58 @@ pub fn Shapes.edges(s: Shapes, p: Placed, axis: minecraft.phys.Axis) -> Vec<f64>
     out
 }
 
+fn Shape.corner(s: Shape, along: u64, a: i32, b: i32, c: i32) -> bool {
+    let full: i32 = 0
+    let odd: i32 = 0
+    for da in 0..2i32 {
+        for db in 0..2i32 {
+            let x = a + da - 1
+            let y = b + db - 1
+            let inside = match along {
+                0 => s.full(x, y, c),
+                1 => s.full(y, c, x),
+                _ => s.full(c, x, y),
+            }
+            if !inside { continue }
+            full += 1
+            odd = odd ^ da ^ db
+        }
+    }
+    full == 1 || full == 3 || (full == 2 && odd == 0)
+}
+
+fn Placed.knot(p: Placed, s: Shape, along: u64, a: i32, b: i32, c: i32) -> minecraft.phys.Vec3 {
+    let at: [i32; 3] = match along {
+        0 => [a, b, c],
+        1 => [b, c, a],
+        _ => [c, a, b],
+    }
+    minecraft.phys.Vec3 { x: p.edge(s, .X, at[0]), y: p.edge(s, .Y, at[1]), z: p.edge(s, .Z, at[2]) }
+}
+
+pub fn Shapes.lines(shapes: Shapes, p: Placed) -> Vec<(minecraft.phys.Vec3, minecraft.phys.Vec3)> {
+    let out: Vec<(minecraft.phys.Vec3, minecraft.phys.Vec3)> = []
+    if p.shape == EMPTY { return out }
+    let s: view Shape = shapes.list[p.shape.to_u64()]
+    let sizes = [s.size(.X), s.size(.Y), s.size(.Z)]
+    for along in 0..3u64 {
+        for a in 0..=sizes[[0u64, 2, 1][along]] {
+            for b in 0..=sizes[[1u64, 0, 2][along]] {
+                let start = -1i32
+                for c in 0..=sizes[[2u64, 1, 0][along]] {
+                    if s.corner(along, a, b, c) {
+                        if start == -1 { start = c }
+                    } else if start != -1 {
+                        out.push((p.knot(s, along, a, b, start), p.knot(s, along, a, b, c)))
+                        start = -1
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 @inline
 fn Shape.edge(s: Shape, axis: minecraft.phys.Axis, i: u64) -> f64 {
     match axis {

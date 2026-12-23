@@ -6,6 +6,7 @@ import com.mojang.blaze3d.platform.Transparency;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -440,6 +441,7 @@ public class MeshOracle {
             renderer.extractRenderState(entity, made, 0.5F, Vec3.ZERO, null);
             PoseStack poses = new PoseStack();
             poses.translate((float) x, (float) y, (float) z);
+            PoseStack.Pose place = poses.last().copy();
             long[] h = {mix(mix((long) x, (long) y), (long) z)};
             VertexConsumer out = ViewOracle.stub(VertexConsumer.class, Map.of("addVertex", a -> {
                 for (int i = 0; i < 3; i++) h[0] = mix(h[0], (Float) a[i] + 0.0F);
@@ -452,9 +454,12 @@ public class MeshOracle {
                 for (char letter : ((SpriteId) a[6]).texture().getPath().toCharArray()) h[0] = mix(h[0], (long) letter);
                 ((Model) a[0]).setupAnim(a[1]);
                 ((Model) a[0]).renderToBuffer((PoseStack) a[2], out, (Integer) a[3], (Integer) a[4], (Integer) a[5]);
+                MarksOracle.hash = 0;
+                ((Model) a[0]).renderToBuffer((PoseStack) a[2], new SheetedDecalTextureGenerator(MarksOracle.POINTS, place, 1.0F), (Integer) a[3], (Integer) a[4], (Integer) a[5]);
                 return null;
             })), null);
             line("prop", h[0]);
+            line("cracked", MarksOracle.hash);
         }
     }
 
@@ -598,6 +603,8 @@ public class MeshOracle {
         ResourceManager data = new MultiPackResourceManager(PackType.SERVER_DATA, List.of(new PathPackResources(info, root)));
         for (Registry.PendingTags<?> tags : TagLoader.loadTagsForExistingRegistries(data, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY))) tags.apply();
         dumpLooks();
+        MarksOracle.dump(models);
+        MarksOracle.dumpWear();
         prepareProps();
         dumpScenes(Path.of(args[2]), resources, models, new FluidStateModelSet(FluidStateModelSet.bake(materials), baked.missingModels().fluid()));
         try (PrintStream out = new PrintStream(Files.newOutputStream(Path.of(args[1])))) { out.print(OUT); }

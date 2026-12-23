@@ -1,0 +1,45 @@
+// The lines around every shape and the cracks on every model, in the same order as tools/MarksOracle.java.
+namespace minecraft.marks_parity
+
+fn place(id: u64) -> minecraft.pos.Pos { minecraft.pos.at((id * 31 % 1009).to_i32() - 500, (id % 97).to_i32(), (id * 17 % 911).to_i32() - 400) }
+
+fn mixed(vertices: Vec<u32>, start: u64) -> u64 {
+    let h = start
+    for i in 0..vertices.len() { if i % 6 != 5 { h = minecraft.parity.mix(h, (f32.from_bits(vertices[i]) + 0.0).to_bits().to_u64()) } }
+    h
+}
+
+pub fn dump(mut b: std.bytes.Bytes, states: minecraft.block.States, looks: minecraft.looks.Looks, models: minecraft.models.Models) {
+    let shapes = minecraft.shapes.Shapes.new(states)
+    for block in states.blocks {
+        let lines: u64 = 0
+        let cracks: u64 = 0
+        let soft: u64 = 0
+        for id in block.first..block.first + states.kinds[block.kind].traits.len() {
+            let at = place(id)
+            let shape = minecraft.shapes.Placed { pos: minecraft.phys.Pos { x: 0, y: 0, z: 0 }, ..shapes.outline(states.at(id), minecraft.phys.Pos { x: at.x, y: at.y, z: at.z }, minecraft.shapes.Viewer.nobody()) }
+            lines = mixed(minecraft.marks.outline(shapes, shape, 2.5), lines)
+            cracks = mixed(minecraft.marks.crack(looks, models, id.to_u16(), at, (id % 16).to_f32(), (id / 16 % 16).to_f32(), (id / 7 % 16).to_f32()), cracks)
+            soft = minecraft.parity.mix(soft, if minecraft.marks.is_soft(models, id.to_u16()) { 1 } else { 0 })
+        }
+        minecraft.parity.line(mut b, "lines", lines)
+        minecraft.parity.line(mut b, "cracks", cracks)
+        minecraft.parity.line(mut b, "soft", soft)
+    }
+}
+
+pub fn dump_wear(mut b: std.bytes.Bytes) {
+    for durability in [32i32, 59, 131, 238, 1561, 2031] {
+        let h: u64 = 0
+        for damage in 0..=durability {
+            let (width, color) = minecraft.hud.wear(damage, durability)
+            h = minecraft.parity.mix(minecraft.parity.mix(h, width.to_u64()), color.to_u64())
+        }
+        minecraft.parity.line(mut b, "wear", h)
+    }
+}
+
+pub fn dump_prop(mut b: std.bytes.Bytes, props: minecraft.props.Props, first: u64, spot: minecraft.props.Spot) {
+    let marks = minecraft.marks.crack_prop(props.vertices, first, spot.quads.to_u64(), (spot.x & 15).to_f32(), (spot.y & 15).to_f32(), (spot.z & 15).to_f32())
+    minecraft.parity.line(mut b, "cracked", mixed(marks, 0))
+}
