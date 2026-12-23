@@ -3,6 +3,7 @@
 // those three away have all their trees, plants, ores and structures, and will never change again.
 // Moving is telling a new center, which interrupts what isn't needed any more. What is too far is forgotten, on both sides by the same rule,
 // except that minecraft.explorer keeps every chunk it touched, packed, and gives it back as it was when the player returns.
+// What the player changes stays in window.world: here the world is only as it was generated.
 // With `bare`, chunks stop at the terrain step.
 namespace window.builder
 
@@ -22,11 +23,11 @@ pub enum News {
     Ground { x: i32, z: i32, column: minecraft.terrain.Column },
     Built { at: minecraft.sections.Place, section: minecraft.mesh.Section, props: minecraft.props.Props },
     Empty { at: minecraft.sections.Place },
-    Peopled { crowd: minecraft.crowd.Crowd },
+    Peopled { crowd: minecraft.crowd.Crowd, animals: Vec<minecraft.nbt.Compound> },
     Rested { jobs: u64 },
 }
 
-pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items }
+pub struct Crew { spawner: minecraft.spawn.Spawner, wardrobe: minecraft.mobs.Wardrobe, items: minecraft.item_models.Items, mesher: minecraft.mesh.Mesher, shop: minecraft.props.Shop }
 
 struct Slot { column: minecraft.terrain.Column, lit: bool }
 
@@ -147,14 +148,14 @@ fn is_empty(c: minecraft.chunk.Chunk, section: i32) -> bool {
     true
 }
 
-fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> minecraft.crowd.Crowd {
+fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> Vec<minecraft.nbt.Compound> {
     if !b.explorer.bare && !b.herded.contains(key(at.x, at.z)) {
         b.herded.insert(key(at.x, at.z), true)
         for dz in -1..2i32 { for dx in -1..2i32 { let _ = b.explorer.slot(at.x + dx, at.z + dz) } }
         let light: view minecraft.light.Light = b.light
         crew.spawner.populate(mut b.explorer.decorator.level, b.seed, at.x, at.z, { x, y, z => light.brightness(x, y, z, 0) })
     }
-    let out = minecraft.crowd.Crowd.new(at.x, at.z)
+    let out: Vec<minecraft.nbt.Compound> = []
     let slot = b.explorer.slot(at.x, at.z)
     let level: view minecraft.level.Level = b.explorer.decorator.level
     let states: view minecraft.block.States = level.terrain.generator.states
@@ -167,6 +168,15 @@ fn Builder.gather(mut b: Builder, at: Center, crew: Crew) -> minecraft.crowd.Cro
             let under = c.blocks[c.index(minecraft.mth.floor(p[0]) & 15, minecraft.mth.floor(p[1]), minecraft.mth.floor(p[2]) & 15)]
             if states.name(under) == "minecraft:rail" { e.put("rail", minecraft.nbt.Tag.text(states.get(under, "shape") ?? "")) }
         }
+        out.push(move e)
+    }
+    out
+}
+
+fn Builder.crowd(b: Builder, at: Center, animals: Vec<minecraft.nbt.Compound>, crew: Crew) -> minecraft.crowd.Crowd {
+    let out = minecraft.crowd.Crowd.new(at.x, at.z)
+    let states: view minecraft.block.States = b.explorer.decorator.level.terrain.generator.states
+    for e in animals {
         out.add(crew.wardrobe, crew.items, e, false, { x, y, z => b.light.sky_light(x, y, z) << 20 | b.light.block_light(x, y, z) << 4 }) { x, y, z =>
             let c: view minecraft.chunk.Chunk = b.slots[b.places.lookup(key(x >> 4, z >> 4)) ?? return false].column.chunk
             y >= c.min_y && y < c.min_y + c.height && states.full_collision(c.blocks[c.index(x & 15, y, z & 15)])
@@ -213,13 +223,15 @@ fn Builder.build(mut b: Builder, at: Center, crew: Crew, from: Supply, centers: 
         for dz in -1..2i32 {
             for dx in -1..2i32 {
                 let slot = b.places.lookup(key(at.x + dx, at.z + dz)) ?? continue
-                around.fill(b.slots[slot].column, b.light, dx, dz)
+                around.fill(b.slots[slot].column.chunk, b.slots[slot].column.biomes, b.light, dx, dz)
             }
         }
         if jobs.send(Job { at: place, around: move around }).is_err() { return false }
     }
     b.jobs += 1
-    if news.send(News.Peopled { crowd: b.gather(at, crew) }).is_err() { return false }
+    let animals = b.gather(at, crew)
+    let crowd = b.crowd(at, animals, crew)
+    if news.send(News.Peopled { crowd: move crowd, animals: move animals }).is_err() { return false }
     b.built.insert(key(at.x, at.z), at)
     true
 }
@@ -256,11 +268,11 @@ pub fn build(
     }
 }
 
-pub fn mesh(mesher: minecraft.mesh.Mesher, shop: minecraft.props.Shop, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) {
+pub fn mesh(crew: Crew, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
-        let section = mesher.build(job.around, minecraft.matrix.vector(8.0, 8.0, 8.0))
-        let props = shop.build(mesher.looks, job.around)
+        let section = crew.mesher.build(job.around, minecraft.matrix.vector(8.0, 8.0, 8.0))
+        let props = crew.shop.build(crew.mesher.looks, job.around)
         if news.send(News.Built { at: job.at, section: move section, props: move props }).is_err() { return }
     }
 }

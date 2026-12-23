@@ -40,4 +40,8 @@ draw original --seed 12 --chunks 3 --fly --at 129.5,76.2,62 --look 200,15
 draw original --seed 1 --chunks 3 --dimension nether --fly --at 13,34,47 --look 0,25
 draw original --seed 3 --chunks 3 --dimension end --fly --at 1731,88,1077.6 --look -65,0
 draw original --seed 42 --chunks 2 --bare --bar stone,diamond_sword,grass_block,oak_stairs,apple,red_stained_glass,torch,filled_map,slime_block
+above=(--seed 42 --chunks 2 --fly --at -88.5,69.2,-86.5)
+draw original "${above[@]}" --items iron_shovel,torch=5 --do "look 60,60;click left;press left;wait 6"
+draw original "${above[@]}" --items chest --do "look 60,60;click left;click right;press left;wait 30"
+draw original "${above[@]}" --items red_stained_glass=3,iron_pickaxe --do "look 60,60;click left;click right;press left;wait 8"
 echo "shaders: $count pictures, identical with the client's own shaders"

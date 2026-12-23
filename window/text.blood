@@ -1,4 +1,4 @@
-// The text of the F3 screen, drawn with the letters of the player's copy, on the same boxes and with the same colors as the game.
+// The text of the F3 screen and the numbers of the bar (`label`, with its shadow), drawn with the letters of the player's copy, on the same boxes and with the same colors as the game.
 // Only the letters of ascii.png are known. A few of the game's lines are shown, with its wording.
 namespace window.text
 
@@ -52,6 +52,19 @@ pub fn Font.letters(f: Font, lines: Vec<str>) -> Vec<u32> {
         }
     }
     out
+}
+
+pub fn Font.label(f: Font, mut out: Vec<u32>, text: str, right: f32, y: f32) {
+    let width: u32 = 0
+    for letter in std.bytes.of_str(text) { width += f.widths[letter.to_u64()] }
+    for (aside, color) in [(1.0f32, 0xFF3F_3F3Fu32), (0.0, 0xFFFF_FFFF)] {
+        let x = right - width.to_f32() + aside
+        for letter in std.bytes.of_str(text) {
+            let at = letter.to_u64()
+            quad(mut out, x, y + aside, 8.0, 8.0, (at % 16).to_f32() / 16.0, (at / 16).to_f32() / 16.0, 0.0625, 0.0625, color)
+            x += f.widths[at].to_f32()
+        }
+    }
 }
 
 pub fn fixed(v: f64, digits: u32) -> str {

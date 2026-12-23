@@ -1,7 +1,9 @@
 // The items of the bar: each is drawn with its own depth in the square of its slot, lit by the two lamps of the interface, like GuiItemAtlas.
 // `Icons.fill` keeps the vertices until the bar or the size of the window changes. A name that no item has leaves its slot empty.
-// Counts, wear, enchanted glints and items that only an entity model shows (chests, shields, heads, banners) aren't ported.
+// `notes` gives the lines of worn items and the counts, which come over the icons. Enchanted glints and items that only an entity model shows (chests, shields, heads, banners) aren't ported.
 namespace window.icons
+
+pub struct Held { name: str, count: i32 = 1, damage: i32 = 0, durability: i32 = 0 }
 
 @derive(Copy)
 struct Run { cloth: u64, soft: bool, flat: bool, first: u32, quads: u32, x: i32, y: i32 }
@@ -10,30 +12,53 @@ pub struct Icons { names: Vec<str>, width: u32, height: u32, size: i32, vertices
 
 pub fn Icons.new(solid: u64, soft: u64) -> Icons { Icons { names: [], width: 0, height: 0, size: 0, vertices: 0, runs: [], solid: solid, soft: soft } }
 
-pub fn Icons.fill(mut i: Icons, g: window.gpu.Gpu, pass: u64, items: minecraft.item_models.Items, names: Vec<str>, width: u32, height: u32) needs { window.sdl.Sdl } {
+pub fn Icons.fill(mut i: Icons, g: window.gpu.Gpu, pass: u64, items: minecraft.item_models.Items, held: Vec<Held>, width: u32, height: u32) needs { window.sdl.Sdl } {
+    let names: Vec<str> = []
+    for h in held { names.push(h.name.clone()) }
     if i.width == width && i.height == height && i.names == names { return }
     g.drop(i.vertices)
     i.vertices = 0
     i.width = width
     i.height = height
-    i.names = names.clone()
+    i.names = move names
     i.runs = []
     i.size = 16 * minecraft.hud.scale(width.to_i32(), height.to_i32())
     let out: Vec<u32> = []
-    for slot in 0..names.len() {
-        if !items.knows(names[slot]) { continue }
+    for slot in 0..i.names.len() {
+        let name = i.names[slot].clone()
+        if !items.knows(name) { continue }
         let (x, y) = minecraft.hud.slot_corner(width.to_i32(), height.to_i32(), slot.to_i32())
         let faces = minecraft.item_models.Faces.new()
-        items.icon(mut faces, names[slot], x.to_f32(), y.to_f32(), i.size.to_f32())
+        items.icon(mut faces, name, x.to_f32(), y.to_f32(), i.size.to_f32())
         for k in 0..4u64 {
             if faces.groups[k].is_empty() { continue }
             i.runs.push(Run {
-                cloth: k % 2, soft: k >= 2, flat: items.is_flat(names[slot]), first: (out.len() / 8).to_u32(), quads: (faces.groups[k].len() / 32).to_u32(), x: x, y: y
+                cloth: k % 2, soft: k >= 2, flat: items.is_flat(name), first: (out.len() / 8).to_u32(), quads: (faces.groups[k].len() / 32).to_u32(), x: x, y: y
             })
             for v in 0..faces.groups[k].len() { out.push(if v % 8 == 7 { minecraft.crowd.swapped(faces.groups[k][v]) } else { faces.groups[k][v] }) }
         }
     }
     if !out.is_empty() { i.vertices = g.buffer(pass, out, window.gpu.VERTICES) }
+}
+
+pub fn notes(held: Vec<Held>, font: window.text.Font, width: u32, height: u32) -> (Vec<u32>, Vec<u32>) {
+    let lines: Vec<u32> = []
+    let numbers: Vec<u32> = []
+    let scale = minecraft.hud.scale(width.to_i32(), height.to_i32())
+    for slot in 0..held.len() {
+        let h: view Held = held[slot]
+        if h.name.is_empty() { continue }
+        let (left, top) = minecraft.hud.slot_corner(width.to_i32(), height.to_i32(), slot.to_i32())
+        let x = (left / scale).to_f32()
+        let y = (top / scale).to_f32()
+        if h.damage > 0 && h.durability > 0 {
+            let (length, color) = minecraft.hud.wear(h.damage, h.durability)
+            window.text.quad(mut lines, x + 2.0, y + 13.0, 13.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0xFF00_0000)
+            window.text.quad(mut lines, x + 2.0, y + 13.0, length.to_f32(), 1.0, 0.0, 0.0, 0.0, 0.0, color)
+        }
+        if h.count != 1 { font.label(mut numbers, "${h.count}", x + 17.0, y + 9.0) }
+    }
+    (move lines, move numbers)
 }
 
 pub fn Icons.draw(i: Icons, commands: u64, pass: u64, cloths: [u64; 2], sampler: u64, white: u64) needs { window.sdl.Sdl } {

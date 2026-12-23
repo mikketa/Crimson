@@ -1,53 +1,259 @@
-// What the player can touch: the generated chunks the builder sent, as the `Level` that movement and the camera read.
+// The world that the player stands in and changes: the chunks that the builder sent, alive in minecraft.play.
+// Chunks wait in line and enter from the nearest, a few per frame, because their light is computed here too. A chunk is lit once its eight
+// neighbors are there. One that the player changed, or where something still has to happen, is put aside whole when it gets too far,
+// and comes back as it was: what the builder sends in its place is ignored.
+// `stale` lists the sections to draw again, by the game's rule: those within one block of a change, and those whose light was written.
+// Sections drawn from here once are always drawn from here, since the builder knows nothing of what changed.
+// Dropped items go straight to the inventory, because entities that lie on the ground aren't ported.
 namespace window.world
 
-pub struct World { columns: Vec<minecraft.terrain.Column>, places: Map<u64, u64>, free: Vec<u64>, low: i32 }
+@derive(Copy)
+pub struct Hands { attacks: i32 = 0, uses: i32 = 0, picks: i32 = 0, attacking: bool = false, using: bool = false }
 
-pub fn World.new(low: i32) -> World { World { columns: [], places: Map.new(), free: [], low: low } }
+struct Kept { chunk: minecraft.chunk.Chunk, biomes: Vec<u32>, blocks: Vec<minecraft.ticks.Due>, fluids: Vec<minecraft.ticks.Due>, left: i64 }
 
-pub fn World.put(mut w: World, x: i32, z: i32, move column: minecraft.terrain.Column) {
-    let k = window.builder.key(x, z)
-    let at = w.places.lookup(k) ?? w.free.pop() ?? w.columns.len()
-    if at == w.columns.len() { w.columns.push(move column) } else { w.columns[at] = move column }
-    w.places.insert(k, at)
+pub struct Herd { x: i32, z: i32, animals: Vec<minecraft.nbt.Compound> }
+
+pub struct World {
+    play: minecraft.play.Play
+    low: i32
+    zoom: u64
+    dim_sky: bool
+    waiting: Vec<minecraft.terrain.Column>
+    unlit: Map<u64, bool>
+    edited: Map<u64, bool>
+    kept: Map<u64, Kept>
+    stale: Vec<minecraft.sections.Place>
+    ours: Set<u64>
+    touched: Set<u64>
+    herds: Vec<Herd>
+    moved: Vec<u64>
 }
 
-pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) {
-    for k in w.places.keys() {
-        let at = w.places.lookup(k) ?? continue
-        if !window.builder.far(center, w.columns[at].chunk.x, w.columns[at].chunk.z, reach) { continue }
-        w.columns[at] = minecraft.terrain.Column { chunk: minecraft.chunk.Chunk.new(0, 0, 0, 0), biomes: [] }
-        w.free.push(at)
-        let _ = w.places.remove(k)
+pub fn World.new(move play: minecraft.play.Play, low: i32, zoom: u64, dim_sky: bool) -> World {
+    World {
+        play: move play, low: low, zoom: zoom, dim_sky: dim_sky, waiting: [], unlit: Map.new(), edited: Map.new(), kept: Map.new(), stale: [], ours: Set.new(), touched: Set.new(), herds: [], moved: []
     }
 }
 
-impl minecraft.collision.Level for World {
-    fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State {
-        let at = s.places.lookup(window.builder.key(pos.x >> 4, pos.z >> 4)) ?? return minecraft.block.AIR
-        s.columns[at].chunk.get(pos.x & 15, pos.y, pos.z & 15)
-    }
-    fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.places.contains(window.builder.key(x >> 4, z >> 4)) }
-    fn min_y(s: Self) -> i32 { s.low }
+fn World.slot(w: World, x: i32, z: i32) -> u64 { w.play.world.level.slot(x, z) }
+
+fn World.has(w: World, x: i32, z: i32) -> bool { w.slot(x, z) != minecraft.level.UNLOADED }
+
+pub fn World.put(mut w: World, move column: minecraft.terrain.Column) {
+    let x = column.chunk.x
+    let z = column.chunk.z
+    if w.has(x, z) || (w.waiting.any { c => c.chunk.x == x && c.chunk.z == z }) { return }
+    w.waiting.push(move column)
 }
 
-pub fn World.is_ready(w: World, x: i32, z: i32) -> bool {
+fn World.surrounded(w: World, x: i32, z: i32) -> bool {
     for i in 0..9i32 {
-        if !w.places.contains(window.builder.key(x + i % 3 - 1, z + i / 3 - 1)) { return false }
+        if !w.has(x + i % 3 - 1, z + i / 3 - 1) { return false }
     }
     true
 }
 
+fn World.nearest(w: World, center: window.builder.Center) -> u64 {
+    let best: u64 = 0
+    let least = std.i32.MAX
+    for i in 0..w.waiting.len() {
+        let dx = w.waiting[i].chunk.x - center.x
+        let dz = w.waiting[i].chunk.z - center.z
+        if dx * dx + dz * dz >= least { continue }
+        least = dx * dx + dz * dz
+        best = i
+    }
+    best
+}
+
+fn World.enter(mut w: World, move column: minecraft.terrain.Column) {
+    let k = window.builder.key(column.chunk.x, column.chunk.z)
+    w.unlit.insert(k, true)
+    let .Some(kept) = w.kept.remove(k) else {
+        let minecraft.terrain.Column { chunk, biomes } = move column
+        w.play.world.add(move chunk, move biomes)
+        w.play.world.unlit.clear()
+        return
+    }
+    let Kept { chunk, biomes, blocks, fluids, left } = move kept
+    w.play.world.add(move chunk, move biomes)
+    w.play.world.unlit.clear()
+    let late = w.play.world.time - left
+    for due in blocks { let _ = w.play.world.blocks.ask(minecraft.ticks.Due { when: due.when + late, ..due }) }
+    for due in fluids { let _ = w.play.world.fluids.ask(minecraft.ticks.Due { when: due.when + late, ..due }) }
+}
+
+pub fn World.advance(mut w: World, center: window.builder.Center, most: u64) {
+    if w.waiting.is_empty() { return }
+    for _ in 0..std.num.min(most, w.waiting.len()) {
+        let at = w.nearest(center)
+        w.enter((try w.waiting.swap_remove(at)).ok() ?? break)
+    }
+    for k in w.unlit.keys() {
+        let x = k.to_u32().to_i32()
+        let z = (k >> 32).to_u32().to_i32()
+        if !w.surrounded(x, z) { continue }
+        let _ = w.unlit.remove(k)
+        w.play.world.unlit.push((x, z))
+    }
+    w.play.world.settle()
+}
+
+pub fn World.follow(mut w: World, center: window.builder.Center, reach: i32) {
+    let gone: Vec<(i32, i32)> = []
+    for s in w.play.world.level.slots { if window.builder.far(center, s.chunk.x, s.chunk.z, reach) { gone.push((s.chunk.x, s.chunk.z)) } }
+    for (x, z) in gone {
+        let minecraft.level.Slot { chunk, biomes, .. } = w.play.world.level.take(x, z) ?? continue
+        let k = window.builder.key(x, z)
+        w.play.world.light.unload(x, z)
+        let _ = w.unlit.remove(k)
+        let blocks = w.play.world.blocks.leave(x, z)
+        let fluids = w.play.world.fluids.leave(x, z)
+        if w.edited.contains(k) || !blocks.is_empty() || !fluids.is_empty() {
+            w.kept.insert(k, Kept { chunk: move chunk, biomes: move biomes, blocks: move blocks, fluids: move fluids, left: w.play.world.time })
+        }
+    }
+    w.waiting.retain { c => !window.builder.far(center, c.chunk.x, c.chunk.z, reach) }
+    w.herds.retain { h => !window.builder.far(center, h.x, h.z, reach) }
+    w.stale.retain { p => !window.builder.far(center, p.x, p.z, reach) }
+    w.moved.retain { k => !window.builder.far(center, k.to_u32().to_i32(), (k >> 32).to_u32().to_i32(), reach) }
+}
+
+fn spot(x: i32, y: i32, z: i32) -> u64 { (x & 0x3FF_FFFF).to_u64() | (z & 0x3FF_FFFF).to_u64() << 26 | (y & 0xFFF).to_u64() << 52 }
+
+fn World.mark(mut w: World, x: i32, y: i32, z: i32) {
+    let _ = w.ours.insert(spot(x, y, z))
+    let _ = w.touched.insert(window.builder.key(x, z))
+    if !(w.stale.any { p => p.x == x && p.y == y && p.z == z }) { w.stale.push(minecraft.sections.place(x, y, z)) }
+    let k = window.builder.key(x, z)
+    if !w.moved.contains(k) && (w.herds.any { h => h.x == x && h.z == z }) { w.moved.push(k) }
+}
+
+pub fn World.mark_all(mut w: World) {
+    let all: Vec<(i32, i32)> = []
+    for s in w.play.world.level.slots { if w.is_clear(s.chunk.x, s.chunk.z) { all.push((s.chunk.x, s.chunk.z)) } }
+    let low = w.low >> 4
+    let high = low + (w.play.world.level.terrain.generator.world_height >> 4)
+    for (x, z) in all { for y in low..high { w.mark(x, y, z) } }
+}
+
+pub fn World.arrived(mut w: World, at: minecraft.sections.Place) -> bool {
+    if !w.ours.contains(spot(at.x, at.y, at.z)) { return false }
+    w.mark(at.x, at.y, at.z)
+    true
+}
+
+pub fn World.settle_herd(mut w: World, move herd: Herd) -> bool {
+    let k = window.builder.key(herd.x, herd.z)
+    let known = w.touched.contains(k)
+    w.herds.retain { h => h.x != herd.x || h.z != herd.z }
+    w.herds.push(move herd)
+    if known && !w.moved.contains(k) { w.moved.push(k) }
+    known
+}
+
+pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) -> Option<f64> {
+    for _ in 0..hands.attacks { w.play.attack(player) }
+    for _ in 0..hands.uses { w.play.use_once(player) }
+    for _ in 0..hands.picks { w.play.pick_block(player) }
+    w.play.world.light.watch(true)
+    w.play.tick(player, hands.attacking, hands.using)
+    w.play.world.light.watch(false)
+    for p in std.mem.replace(mut w.play.world.changed, []) {
+        w.edited.insert(window.builder.key(p.x >> 4, p.z >> 4), true)
+        for y in p.y - 1 >> 4..=p.y + 1 >> 4 { for z in p.z - 1 >> 4..=p.z + 1 >> 4 { for x in p.x - 1 >> 4..=p.x + 1 >> 4 { w.mark(x, y, z) } } }
+    }
+    for p in w.play.world.light.take_touched() { w.mark(p.x, p.y, p.z) }
+    let lifted: Option<f64> = .None
+    for event in std.mem.replace(mut w.play.world.events, []) {
+        match event {
+            .Dropped(drop) => { let _ = w.play.pick_up(drop.stack) },
+            .Thrown(stack) => { let _ = w.play.pick_up(stack) },
+            .Lifted { to } => { lifted = .Some(to) },
+            _ => {},
+        }
+    }
+    lifted
+}
+
+pub fn World.is_clear(w: World, x: i32, z: i32) -> bool {
+    for i in 0..9i32 {
+        let near = (x + i % 3 - 1, z + i / 3 - 1)
+        if !w.has(near.0, near.1) || w.unlit.contains(window.builder.key(near.0, near.1)) { return false }
+    }
+    true
+}
+
+pub fn World.is_done(w: World) -> bool {
+    if !w.waiting.is_empty() || (w.stale.any { p => w.is_clear(p.x, p.z) }) { return false }
+    !(w.moved.any { k => w.is_clear(k.to_u32().to_i32(), (k >> 32).to_u32().to_i32()) })
+}
+
+pub fn World.next_stale(mut w: World) -> Option<minecraft.sections.Place> {
+    for i in 0..w.stale.len() {
+        let at = w.stale[i]
+        if !w.is_clear(at.x, at.z) { continue }
+        let _ = try w.stale.remove(i)
+        return .Some(at)
+    }
+    .None
+}
+
+pub fn World.next_moved(mut w: World) -> Option<u64> {
+    for i in 0..w.moved.len() {
+        let k = w.moved[i]
+        let herd: u64 = 0
+        while herd < w.herds.len() && window.builder.key(w.herds[herd].x, w.herds[herd].z) != k { herd += 1 }
+        if herd == w.herds.len() || !w.is_clear(w.herds[herd].x, w.herds[herd].z) { continue }
+        let _ = try w.moved.remove(i)
+        return .Some(herd)
+    }
+    .None
+}
+
+pub fn World.surroundings(w: World, at: minecraft.sections.Place) -> minecraft.surroundings.Surroundings {
+    let around = minecraft.surroundings.Surroundings.new(at.x * 16, at.y * 16, at.z * 16, w.zoom)
+    around.dim_sky = w.dim_sky
+    for dz in -1..2i32 {
+        for dx in -1..2i32 {
+            let slot = w.slot(at.x + dx, at.z + dz)
+            if slot == minecraft.level.UNLOADED { continue }
+            let s: view minecraft.level.Slot = w.play.world.level.slots[slot]
+            around.fill(s.chunk, s.biomes, w.play.world.light, dx, dz)
+        }
+    }
+    around
+}
+
+pub fn World.crowd(w: World, herd: u64, crew: window.builder.Crew) -> minecraft.crowd.Crowd {
+    let from: view Herd = w.herds[herd]
+    let out = minecraft.crowd.Crowd.new(from.x, from.z)
+    let light: view minecraft.light.Light = w.play.world.light
+    let level: view minecraft.level.Level = w.play.world.level
+    for e in from.animals {
+        out.add(crew.wardrobe, crew.items, e, false, { x, y, z => light.sky_light(x, y, z) << 20 | light.block_light(x, y, z) << 4 }) { x, y, z =>
+            level.inside(y) && level.terrain.generator.states.full_collision(level.get(minecraft.pos.at(x, y, z)))
+        }
+    }
+    out
+}
+
+pub fn World.is_ready(w: World, x: i32, z: i32) -> bool { w.is_clear(x, z) }
+
 pub fn World.biome(w: World, x: i32, y: i32, z: i32) -> u64 {
-    let at = w.places.lookup(window.builder.key(x >> 2, z >> 2)) ?? return 0
-    let height = w.columns[at].chunk.height >> 2
+    let slot = w.slot(x >> 2, z >> 2)
+    if slot == minecraft.level.UNLOADED { return 0 }
+    let s: view minecraft.level.Slot = w.play.world.level.slots[slot]
+    let height = s.chunk.height >> 2
     let level = std.num.clamp(y - (w.low >> 2), 0, height - 1)
-    w.columns[at].biomes[((x & 3) + ((z & 3) + level * 4) * 4).to_u64()].to_u64()
+    s.biomes[((x & 3) + ((z & 3) + level * 4) * 4).to_u64()].to_u64()
 }
 
 pub fn World.floor(w: World, states: minecraft.block.States, x: i32, z: i32, covered: bool) -> Option<i32> {
-    let at = w.places.lookup(window.builder.key(x >> 4, z >> 4)) ?? return .None
-    let chunk: view minecraft.chunk.Chunk = w.columns[at].chunk
+    let slot = w.slot(x >> 4, z >> 4)
+    if slot == minecraft.level.UNLOADED { return .None }
+    let chunk: view minecraft.chunk.Chunk = w.play.world.level.slots[slot].chunk
     if covered {
         for y in w.low + 32..w.low + 120 {
             let ground = chunk.get(x & 15, y - 1, z & 15)

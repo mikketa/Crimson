@@ -51,6 +51,11 @@ ICONS = (
     .replace("normalize(vec3(0.2, 1.0, -0.7))", "lamp")
     .replace("normalize(vec3(-0.2, lower, 0.7))", "other")
 )
+LINES = (
+    "layout(set = 1, binding = 1) uniform Screen { vec2 ScreenSize; };\nlayout(location = 0) in vec3 Position;\nlayout(location = 1) in vec2 axis_and_width;\n"
+    "layout(location = 2) in vec4 Color;\n#define Normal vec3(equal(ivec3(axis_and_width.x), ivec3(0, 1, 2)))\n#define LineWidth axis_and_width.y\n"
+)
+CRACKS = "layout(location = 0) in vec3 Position;\nlayout(location = 1) in vec2 UV0;\nlayout(location = 2) in vec4 Color;\n"
 
 
 def paint(binding):
@@ -75,7 +80,7 @@ def build(jar, path, values, out, defines=()):
         text = re.sub(r"uniform sampler2D \w+;", "", text).replace("textureLod(", "texel(")
     if path == "item.vsh":
         text = text.replace("uniform sampler2D Sampler1;", "").replace("texelFetch(Sampler1, UV1, 0)", "vec4(1.0)")
-    if PROPS in values or MOBS in values or ICONS in values:
+    if PROPS in values or MOBS in values or ICONS in values or LINES in values or CRACKS in values:
         text = re.sub(r"layout\(location = \d\) in \w+ \w+;", "", text)
     samplers = 0 if stage == "vert" else 2
     text = re.sub(r"uniform sampler2D", f"layout(set = {samplers}, binding = 0) uniform sampler2D", text)
@@ -110,5 +115,9 @@ with zipfile.ZipFile(jar_path) as client:
     for name, values in [("items", MOBS), ("icons", ICONS)]:
         build(client, "item.vsh", FRAME + values, f"{folder}/{name}")
         build(client, "item.fsh", plain, f"{folder}/{name}", ["ALPHA_CUTOUT=0.1"])
+    build(client, "rendertype_lines.vsh", FRAME + LINES, f"{folder}/lines")
+    build(client, "rendertype_lines.fsh", plain, f"{folder}/lines")
+    build(client, "rendertype_crumbling.vsh", FRAME + CRACKS, f"{folder}/cracks")
+    build(client, "rendertype_crumbling.fsh", plain, f"{folder}/cracks")
     build(client, "rendertype_entity_shadow.vsh", FRAME + MOBS, f"{folder}/shadow")
     build(client, "rendertype_entity_shadow.fsh", plain, f"{folder}/shadow")

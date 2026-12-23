@@ -3,7 +3,7 @@
 set -euo pipefail
 from="$(cd "$(dirname "$0")/../shaders" && pwd)"
 mkdir -p "$1"
-for shader in lights.vert lights.frag terrain.vert sky.vert sky.frag picture.vert picture.frag clouds.vert clouds.frag moving.vert moving.frag props.vert props.frag mobs.vert mobs.frag shadow.vert shadow.frag; do glslc -O "$from/$shader" -o "$1/$shader.spv"; done
+for shader in lights.vert lights.frag terrain.vert sky.vert sky.frag picture.vert picture.frag clouds.vert clouds.frag moving.vert moving.frag props.vert props.frag mobs.vert mobs.frag shadow.vert shadow.frag lines.vert lines.frag cracks.vert cracks.frag; do glslc -O "$from/$shader" -o "$1/$shader.spv"; done
 glslc -O "$from/terrain.frag" -o "$1/solid.frag.spv"
 glslc -O -DCUTOFF=0.5 "$from/terrain.frag" -o "$1/cutout.frag.spv"
 glslc -O -DCUTOFF=0.1 "$from/terrain.frag" -o "$1/translucent.frag.spv"

@@ -4,9 +4,14 @@
 // --bare for the terrain without trees, ores nor structures,
 // --at X,Y,Z and --look YAW,PITCH to choose where to start, --size WIDTH,HEIGHT.
 // --shot FILE.bmp draws one picture without any window, once everything around is built, after walking forward for --walk TICKS.
-// --bar NAME,NAME... shows these items in the bar, from the left; an empty name leaves a slot empty.
+// --items NAME=COUNT,NAME... puts these blocks and tools in the inventory, from the left of the bar; --creative builds without using them up.
+// --do "STEP; STEP..." plays before that picture: press, release or click with left, middle or right, slot N, wait TICKS, look YAW,PITCH, go X,Y,Z,
+// redraw, to draw every section again, and tell, which prints the block in sight and what is held. The first click only takes the mouse, as in the window.
+// --bar NAME,NAME... shows these items in the bar instead of the inventory, only to look at them; an empty name leaves a slot empty.
 // --fade SHARE, from 0 to 1, stops the appearance of new sections there in that picture.
 namespace window.launch
+
+pub enum Step { Press(u32), Release(u32), Slot(u32), Wait(i32), Look { yaw: f32, pitch: f32 }, Go(minecraft.phys.Vec3), Redraw, Tell }
 
 pub struct Launch {
     assets: str
@@ -29,6 +34,44 @@ pub struct Launch {
     bare: bool = false
     fade: f32 = 1.0
     bar: Vec<str> = []
+    items: Vec<(str, i32)> = []
+    creative: bool = false
+    steps: Vec<Step> = []
+}
+
+fn button(name: str) -> u32 fails { std.Malformed } {
+    match name {
+        "left" => 1,
+        "middle" => 2,
+        "right" => 3,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+fn add_step(mut out: Vec<Step>, text: str) fails { std.Malformed } {
+    let words = text.trim().split(" ")
+    let what = if words.len() > 1 { words[1].clone() } else { "" }
+    match words[0] {
+        "press" => out.push(.Press(button(what)?)),
+        "release" => out.push(.Release(button(what)?)),
+        "click" => {
+            out.push(.Press(button(what)?))
+            out.push(.Release(button(what)?))
+        },
+        "slot" => out.push(.Slot(whole(what, 1, 9)?.to_u32())),
+        "wait" => out.push(.Wait(whole(what, 1, 24000)?.to_i32())),
+        "look" => {
+            let v = numbers(what, 2)?
+            out.push(.Look { yaw: v[0].to_f32(), pitch: v[1].to_f32() })
+        },
+        "go" => {
+            let v = numbers(what, 3)?
+            out.push(.Go(minecraft.phys.Vec3 { x: v[0], y: v[1], z: v[2] }))
+        },
+        "redraw" => out.push(.Redraw),
+        "tell" => out.push(.Tell),
+        _ => fail std.Malformed { at: 0 },
+    }
 }
 
 fn whole(text: str, low: i64, high: i64) -> i64 fails { std.Malformed } {
@@ -50,11 +93,15 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
     while i < args.len() {
         let name = args[i].clone()
         i += 1
-        if name == "--fly" || name == "--details" {
-            if name == "--fly" { l.fly = true } else { l.details = true }
+        if name == "--fly" || name == "--details" || name == "--creative" {
+            match name {
+                "--fly" => { l.fly = true },
+                "--creative" => { l.creative = true },
+                _ => { l.details = true },
+            }
             continue
         }
-        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade", "--bar"]
+        let own = ["--seed", "--chunks", "--time", "--at", "--look", "--size", "--shot", "--walk", "--fade", "--bar", "--items", "--do"]
         if !(own.any { o => o == name }) {
             rest.push(name)
             continue
@@ -69,6 +116,13 @@ pub fn Launch.read(args: Vec<str>) -> Launch fails { std.Malformed, minecraft.de
             "--walk" => { l.walk = whole(value, 0, 24000)?.to_i32() },
             "--fade" => { l.fade = std.num.parse_f32(value)? },
             "--bar" => { for name in value.split(",") { if l.bar.len() < 9 { l.bar.push(name.clone()) } } },
+            "--do" => { for step in value.split(";") { add_step(mut l.steps, step)? } },
+            "--items" => {
+                for one in value.split(",") {
+                    let words = one.split("=")
+                    l.items.push((words[0].clone(), if words.len() > 1 { whole(words[1], 1, 64)?.to_i32() } else { 1 }))
+                }
+            },
             "--shot" => { l.shot = .Some(value) },
             "--at" => {
                 let v = numbers(value, 3)?

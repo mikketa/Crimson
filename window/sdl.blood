@@ -18,6 +18,7 @@ pub extern service Sdl {
     fn full_screen(window: u64, on: u8) -> u8 = "SDL_SetWindowFullscreen";
     fn grab(window: u64, on: u8) -> u8 = "SDL_SetWindowRelativeMouseMode";
     fn poll(@ptr mut event: [u32]) -> u8 = "SDL_PollEvent";
+    fn push(@ptr mut event: [u32]) -> u8 = "SDL_PushEvent";
     fn device(formats: u32, debug: u8, name: u64) -> u64 = "SDL_CreateGPUDevice";
     fn claim(device: u64, window: u64) -> u8 = "SDL_ClaimWindowForGPUDevice";
     fn screen_format(device: u64, window: u64) -> u32 = "SDL_GetGPUSwapchainTextureFormat";
