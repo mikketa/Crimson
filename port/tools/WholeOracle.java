@@ -1,16 +1,16 @@
 // Checks the whole worlds saved by `crimson world`, with real servers without network. Arguments: pairs of a world folder and its radius in chunks.
 // A first server makes the same world from nothing. It decorates one chunk at a time in the order of minecraft.decorated_save, because servers
-// otherwise let threads choose. Every chunk of the folder must equal, field by field, what this server would save.
-// Then it lights the requested square, and the light of every chunk must be equal too.
+// otherwise let threads choose, then lights and finishes the requested square, one chunk at a time too. Every chunk of the folder and every chunk
+// of entities must equal, field by field, what this server would save, and the light must be equal too.
 // A second server opens the folder. Both go on: they decorate the chunks around in the same order, then light and finish them, and each chunk
-// must again be equal in both, with its light. So nothing is cut, missing or placed twice where Crimson stopped.
+// must again be equal in both, with its light and its entities. So nothing is cut, missing or placed twice where Crimson stopped.
 // A third server opens the untouched folder as a player would, finishes every chunk, keeps them loaded for a few hundred ticks and saves.
 // A fourth one reads everything again. Neither may log a warning or an error, except that a server is late after the long work asked here.
-// Light is asked for one chunk at a time too: a server lights whatever is waiting together, and its result then changes from run to run.
+// Light is asked for one chunk at a time: a server lights whatever is waiting together, and its result then changes from run to run.
 // The worlds must not have two mineshafts that cross at the border: the game places them in the order of a hash set, which changes when it reads
 // a chunk again, even its own. Rails and cobwebs then move, but nothing is cut.
 // Left out: after a reload, the box of jigsaw pieces, which the game computes again when it reads them, and the order of references, which it keeps
-// in a hash set. Everywhere, the time of the save, the status, which a server doesn't stop at "light", the order of block entities, and what StructureMobsOracle
+// in a hash set. Everywhere, the time of the save, the status of chunks that aren't full, the order of block entities, and what StructureMobsOracle
 // leaves out of entities.
 import java.nio.file.*;
 import java.util.*;
@@ -28,7 +28,9 @@ import net.minecraft.world.level.*;
 import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.*;
+import net.minecraft.world.level.entity.*;
 import net.minecraft.world.level.storage.*;
+import net.minecraft.util.ProblemReporter;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.*;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
@@ -69,9 +71,12 @@ class WholeOracle {
             .sorted(Comparator.<CompoundTag>comparingInt(t -> t.getIntOr("y", 0)).thenComparingInt(t -> t.getIntOr("z", 0)).thenComparingInt(t -> t.getIntOr("x", 0)))
             .forEach(blocks::add);
         out.put("block_entities", blocks);
-        ListTag mobs = new ListTag();
-        for (Tag t : out.getListOrEmpty("entities")) mobs.add(StructureMobsOracle.known((CompoundTag) t, true));
-        out.put("entities", mobs);
+        for (String name : new String[]{"entities", "Entities"}) {
+            if (!out.contains(name)) continue;
+            ListTag mobs = new ListTag();
+            for (Tag t : out.getListOrEmpty(name)) mobs.add(StructureMobsOracle.known((CompoundTag) t, true));
+            out.put(name, mobs);
+        }
         return out;
     }
 
@@ -92,7 +97,10 @@ class WholeOracle {
             }
         }
         String first = String.valueOf(a), second = String.valueOf(b);
-        return path + ": " + first.substring(0, Math.min(80, first.length())) + " instead of " + second.substring(0, Math.min(80, second.length()));
+        int same = 0;
+        while (same < Math.min(first.length(), second.length()) && first.charAt(same) == second.charAt(same)) same++;
+        int from = Math.max(0, same - 40);
+        return path + ": " + first.substring(from, Math.min(from + 120, first.length())) + " instead of " + second.substring(from, Math.min(from + 120, second.length()));
     }
 
     static void equal(CompoundTag expected, CompoundTag found, String what) { same(known(expected), known(found), what); }
@@ -141,18 +149,54 @@ class WholeOracle {
         for (int z = -radius - 1; z <= radius + 1; z++) for (int x = -radius - 1; x <= radius + 1; x++) level.getChunkSource().getChunk(x, z, ChunkStatus.INITIALIZE_LIGHT, true);
         settle(level);
         for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
-            level.getChunkSource().getChunk(x, z, ChunkStatus.LIGHT, true);
+            level.getChunk(x, z);
             settle(level);
         }
     }
 
     static void finish(ServerLevel level, int radius, BiConsumer<Place, CompoundTag> work) {
         light(level, radius);
-        for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) level.getChunk(x, z);
-        settle(level);
         for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
-            work.accept(new Place(level.dimension(), new ChunkPos(x, z)), light(SerializableChunkData.copyOf(level, level.getChunk(x, z)).write()));
+            CompoundTag all = new CompoundTag(), chunk = saved(level, x, z);
+            all.put("light", light(chunk));
+            all.put("chunk", reread(known(chunk)));
+            all.put("mobs", known(mobs(level, x, z)));
+            work.accept(new Place(level.dimension(), new ChunkPos(x, z)), all);
         }
+    }
+
+    static <T> T field(Object owner, Class<?> type, String name) {
+        try {
+            java.lang.reflect.Field f = type.getDeclaredField(name);
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked") T value = (T) f.get(owner);
+            return value;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static CompoundTag mobs(ServerLevel level, int x, int z) {
+        PersistentEntitySectionManager<Entity> manager = field(level, ServerLevel.class, "entityManager");
+        EntitySectionStorage<Entity> storage = field(manager, PersistentEntitySectionManager.class, "sectionStorage");
+        ChunkPos pos = new ChunkPos(x, z);
+        long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PATIENCE);
+        level.getServer().managedBlock(() -> {
+            manager.processPendingLoads();
+            return manager.areEntitiesLoaded(pos.pack()) || System.nanoTime() > limit;
+        });
+        WorldOracle.check(manager.areEntitiesLoaded(pos.pack()), "the entities of " + pos + " are never loaded");
+        ListTag entities = new ListTag();
+        storage.getExistingSectionsInChunk(pos.pack()).flatMap(s -> s.getEntities().filter(EntityAccess::shouldBeSaved)).forEach(e -> {
+            TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, e.registryAccess());
+            if (e.save(output)) entities.add(output.buildResult());
+        });
+        CompoundTag out = new CompoundTag();
+        if (entities.isEmpty()) return out;
+        NbtUtils.addCurrentDataVersion(out);
+        out.put("Entities", entities);
+        out.store("Position", ChunkPos.CODEC, pos);
+        return out;
     }
 
     static CompoundTag saved(ServerLevel level, int x, int z) {
@@ -176,9 +220,10 @@ class WholeOracle {
         return chunks;
     }
 
-    static void compare(ServerLevel level, Map<ChunkPos, CompoundTag> chunks, int radius) {
+    static void compare(ServerLevel level, Map<ChunkPos, CompoundTag> chunks, Map<ChunkPos, CompoundTag> mobs, int radius) {
         Map<String, Integer> statuses = new TreeMap<>();
         Map<String, Integer> kept = new TreeMap<>();
+        Map<String, Integer> kinds = new TreeMap<>();
         int whole = 0;
         for (Map.Entry<ChunkPos, CompoundTag> e : chunks.entrySet()) {
             ChunkPos pos = e.getKey();
@@ -191,8 +236,14 @@ class WholeOracle {
                 continue;
             }
             equal(ours, tag, what);
+            same(light(ours), light(tag), "light of " + what);
             int far = Math.max(Math.abs(pos.x()), Math.abs(pos.z())) - radius;
-            WorldOracle.same(far <= 0 ? "minecraft:light" : far == 1 ? "minecraft:initialize_light" : "minecraft:terrain", tag.getStringOr("Status", ""), what + "status");
+            if (far <= 0) {
+                WorldOracle.same("minecraft:full", ours.getStringOr("Status", ""), what + "status of the server");
+                same(known(mobs(level, pos.x(), pos.z())), known(mobs.getOrDefault(pos, new CompoundTag())), "entities of " + what);
+                for (Tag t : mobs.getOrDefault(pos, new CompoundTag()).getListOrEmpty("Entities")) kinds.merge(((CompoundTag) t).getStringOr("id", "").substring(10), 1, Integer::sum);
+            } else WorldOracle.check(!mobs.containsKey(pos), what + "has entities apart");
+            WorldOracle.same(far <= 0 ? "minecraft:full" : far == 1 ? "minecraft:initialize_light" : "minecraft:terrain", tag.getStringOr("Status", ""), what + "status");
             WorldOracle.same(far <= 0, tag.getBooleanOr("isLightOn", false), what + "light");
             whole++;
             for (String list : new String[]{"block_entities", "entities", "block_ticks", "fluid_ticks"}) kept.merge(list, tag.getListOrEmpty(list).size(), Integer::sum);
@@ -207,7 +258,7 @@ class WholeOracle {
                 WorldOracle.check(!start.isValid() || !box.intersects(low, low, high, high), "the structure that starts in " + pos + " was placed in part, but not saved");
             }
         }
-        System.out.println("whole: " + level.dimension().identifier() + ", " + whole + " chunks saved like a real server does " + statuses + " " + kept);
+        System.out.println("whole: " + level.dimension().identifier() + ", " + whole + " chunks saved like a real server does " + statuses + " " + kept + ", with " + kinds);
     }
 
     static Path apart(Path world, String suffix) throws Exception {
@@ -287,9 +338,11 @@ class WholeOracle {
     }
 
     static void verify(Path world, int radius) throws Exception {
-        Map<ResourceKey<net.minecraft.world.level.Level>, Map<ChunkPos, CompoundTag>> ours = new LinkedHashMap<>();
+        Map<ResourceKey<net.minecraft.world.level.Level>, Map<ChunkPos, CompoundTag>> ours = new LinkedHashMap<>(), mobs = new LinkedHashMap<>();
         for (ResourceKey<net.minecraft.world.level.Level> level : WorldOracle.levels()) {
-            ours.put(level, read(world.resolve("dimensions/minecraft").resolve(level.identifier().getPath()).resolve("region")));
+            Path folder = world.resolve("dimensions/minecraft").resolve(level.identifier().getPath());
+            ours.put(level, read(folder.resolve("region")));
+            mobs.put(level, read(folder.resolve("entities")));
         }
         Path empty = WorldOracle.emptyCopy(world);
         Path continued = apart(world, "-continued");
@@ -299,11 +352,8 @@ class WholeOracle {
         open(empty, server -> ours.forEach((key, chunks) -> {
             ServerLevel level = server.getLevel(key);
             decorate(level, radius);
-            compare(level, chunks, radius);
             light(level, radius);
-            for (int z = -radius - 2; z <= radius + 2; z++) for (int x = -radius - 2; x <= radius + 2; x++) {
-                same(light(saved(level, x, z)), light(chunks.get(new ChunkPos(x, z))), "light of chunk [" + x + ", " + z + "] of " + key.identifier() + " ");
-            }
+            compare(level, chunks, mobs.get(key), radius);
             decorate(level, wide);
             for (int z = -wide - 2; z <= wide + 2; z++) for (int x = -wide - 2; x <= wide + 2; x++) made.put(new Place(key, new ChunkPos(x, z)), saved(level, x, z));
             finish(level, wide, lit::put);
@@ -317,7 +367,7 @@ class WholeOracle {
             made.forEach((place, tag) -> equal(reread(tag), reread(saved(server.getLevel(place.level()), place.pos().x(), place.pos().z())),
                 "chunk " + place.pos() + " of " + place.level().identifier() + ", in the world that a server went on with, "));
             for (ResourceKey<net.minecraft.world.level.Level> key : ours.keySet()) {
-                finish(server.getLevel(key), wide, (place, light) -> same(lit.get(place), light, "light of chunk " + place.pos() + " of " + key.identifier() + ", in the world that a server went on with, "));
+                finish(server.getLevel(key), wide, (place, all) -> same(lit.get(place), all, "finished chunk " + place.pos() + " of " + key.identifier() + ", in the world that a server went on with, "));
             }
         });
         agreed();
