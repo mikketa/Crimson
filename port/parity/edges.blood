@@ -1,0 +1,174 @@
+// Cases that structures rarely meet, in the same order as tools/EdgesOracle.java, each on ground made for it: the pillars and chains of mineshafts,
+// their rails, the vines of ruined portals, dried ghasts, mean heights below zero, and the ticks of flowing fluids.
+namespace minecraft.edges_parity
+
+const X: i32 = 5
+const Z: i32 = -9
+const BELOW: [str; 10] = [
+    "stone", "lava", "lava", "water", "gravel", "oak_slab", "oak_leaves", "soul_sand", "oak_slab[type=top]", "dirt",
+]
+const ABOVE: [str; 10] = [
+    "stone", "gravel", "white_concrete_powder", "glass", "oak_slab", "oak_slab[type=top]", "lava", "oak_fence", "stone", "mud",
+]
+const FLOORS: [str; 8] = ["stone", "stone", "air", "glass", "oak_planks", "cave_air", "oak_slab", "gravel"]
+const WALLS: [str; 12] = [
+    "mud", "soul_sand", "stone", "farmland", "oak_slab", "oak_stairs", "chest", "oak_leaves", "glass", "ice", "oak_fence", "vine[north=true]",
+]
+const FACINGS: [minecraft.structure_template.Direction; 4] = [.South, .West, .North, .East]
+
+fn noise(x: i32, y: i32, z: i32) -> u64 { minecraft.structure_blocks_parity.noise(x, y, z).to_u64() }
+
+fn less(n: u64, bound: u64) -> i32 { (n % bound).to_i32() }
+
+fn scene(mut l: minecraft.level.Level, state_at: (i32, i32, i32) -> str) {
+    let g: view minecraft.generator.Generator = l.terrain.generator
+    let made: Vec<minecraft.chunk.Chunk> = []
+    let known: Map<str, minecraft.block.State> = Map.new()
+    for x in X - 1..=X + 1 {
+        for z in Z - 1..=Z + 1 {
+            let c = minecraft.chunk.Chunk.new(x, z, g.world_min_y, g.world_height)
+            for bz in 0..16i32 {
+                for bx in 0..16i32 {
+                    let column = (bz * 16 + bx).to_u64()
+                    for y in -60..130i32 {
+                        let name = state_at(x * 16 + bx, y, z * 16 + bz)
+                        if name == "air" { continue }
+                        if known.lookup(name).is_none() { known.insert(name.clone(), minecraft.structure_piece.state(l, name)) }
+                        let state = known.lookup(name) ?? minecraft.block.STONE
+                        let i = c.index(bx, y, bz)
+                        c.blocks[i] = state
+                        c.world_surface[column] = y + 1
+                        if state.blocks_motion() { c.ocean_floor[column] = y + 1 }
+                    }
+                }
+            }
+            made.push(move c)
+        }
+    }
+    l.clear()
+    for c in move made {
+        let cells: Vec<u32> = Vec.filled((c.height / 4 * 16).to_u64(), 0)
+        let _ = l.keep(move c, move cells)
+    }
+    l.center(X, Z)
+}
+
+fn center(l: minecraft.level.Level) -> minecraft.structure_template.Box {
+    let g: view minecraft.generator.Generator = l.terrain.generator
+    minecraft.structure_template.Box {
+        min_x: X * 16, min_y: g.world_min_y, min_z: Z * 16, max_x: X * 16 + 15, max_y: g.world_min_y + g.world_height - 1, max_z: Z * 16 + 15
+    }
+}
+
+fn show(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    minecraft.structure_blocks_parity.dump_slot(mut b, l, l.near[4])
+    minecraft.parity.line(mut b, "edges_random", l.random.next_long().to_u64())
+}
+
+fn pillars(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    for r in 0..6i32 {
+        scene(mut l, { x, y, z =>
+            let low = 69 - less(noise(x, r, z), 24)
+            let high = 71 + less(noise(x, r + 100, z), 54)
+            if y < low { "stone" } else if y == low { BELOW[noise(x, r + 200, z) % 10] } else if y == high { ABOVE[noise(x, r + 300, z) % 10] } else { "air" }
+        })
+        let w = minecraft.mineshaft_blocks.wood(false)
+        for z in 0..16i32 { for x in 0..16i32 { minecraft.mineshaft_blocks.hold(mut l, w, minecraft.pos.at(X * 16 + x, 70, Z * 16 + z)) } }
+        show(mut b, mut l)
+    }
+}
+
+fn corridors(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    for r in 0..24i32 {
+        scene(mut l, { x, y, z =>
+            let open = noise(x, r, z) % 4 == 0
+            if y <= 40 { "stone" } else if y <= 48 { if noise(x, r + 100, z) % 3 == 0 { "stone" } else { "air" } } else if y == 49 {
+                FLOORS[noise(x, r + 200, z) % 8]
+            } else if open || y > 60 { "air" } else if y <= 52 && noise(x, r + 300 + y, z) % 2 == 0 { "cave_air" } else { "stone" }
+        })
+        let facing = FACINGS[(r % 4).to_u64()]
+        let long_x = r % 2 == 1
+        let x = X * 16 + if long_x { 0 } else { 6 }
+        let z = Z * 16 + if long_x { 6 } else { 0 }
+        let box = minecraft.structure_template.Box {
+            min_x: x, min_y: 50, min_z: z, max_x: x + if long_x { 14 } else { 2 }, max_y: 52, max_z: z + if long_x { 2 } else { 14 }
+        }
+        let p = minecraft.mineshaft.Piece { room: .Corridor, box: box, facing: facing, depth: 0, rails: true, spider: r % 3 == 2, sections: 3 }
+        let random = minecraft.random.RandomSource.legacy(r.to_i64())
+        let area = center(l)
+        minecraft.mineshaft_blocks.place(mut p, mut l, mut random, area)
+        show(mut b, mut l)
+        minecraft.parity.line(mut b, "edges_random", random.next_long().to_u64())
+    }
+}
+
+fn vines(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    for r in 0..4i32 {
+        scene(mut l, { x, y, z => if y == 60 && (x + z) & 1 == 0 { WALLS[noise(x, r, z) % 12] } else { "air" } })
+        let random = minecraft.random.RandomSource.legacy(r.to_i64())
+        for z in 0..16i32 { for x in 0..16i32 { minecraft.template_pieces.grow_vine(mut l, mut random, minecraft.pos.at(X * 16 + x, 60, Z * 16 + z)) } }
+        show(mut b, mut l)
+        minecraft.parity.line(mut b, "edges_random", random.next_long().to_u64())
+    }
+}
+
+fn some_box(r: i32, spans: u64) -> minecraft.structure_template.Box {
+    let x = X * 16 - 4 + less(noise(r, 1, 0), 16)
+    let z = Z * 16 - 4 + less(noise(r, 2, 0), 16)
+    let y = 20 + less(noise(r, 3, 0), 60)
+    minecraft.structure_template.Box {
+        min_x: x, min_y: y, min_z: z, max_x: x + less(noise(r, 4, 0), spans), max_y: y + 5, max_z: z + less(noise(r, 5, 0), spans)
+    }
+}
+
+fn ghasts(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    scene(mut l, { _, _, _ => "air" })
+    let area = center(l)
+    for r in 0..100i32 { minecraft.template_pieces.dry_ghast(mut l, some_box(r, 9), area) }
+    show(mut b, mut l)
+}
+
+fn means(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    for low in [-50i32, -6, 20] {
+        scene(mut l, { x, y, z => if y < low + less(noise(x, low, z), 9) { "stone" } else { "air" } })
+        let area = center(l)
+        let hash: u64 = 0
+        for r in 0..40i32 {
+            let box = some_box(r, 12)
+            let mean = minecraft.scattered_pieces.on_average(l, box, area) ?? 1000
+            hash = minecraft.parity.mix(hash, mean.to_i64().to_u64())
+            let random = minecraft.random.RandomSource.legacy(0)
+            let size = minecraft.structure_template.Pos { x: box.max_x - box.min_x + 1, y: 6, z: box.max_z - box.min_z + 1 }
+            let at = minecraft.structure_template.Pos { x: box.min_x, y: 90, z: box.min_z }
+            let height = minecraft.template_pieces.wreck_height(l, mut random, at, size, false)
+            hash = minecraft.parity.mix(hash, height.to_i64().to_u64())
+        }
+        minecraft.parity.line(mut b, "mean_heights", hash)
+    }
+}
+
+fn flows(mut b: std.bytes.Bytes, mut l: minecraft.level.Level) {
+    scene(mut l, { _, _, _ => "air" })
+    for n in 0..64i32 {
+        let kind = if n & 1 == 0 { "water" } else { "lava" }
+        let state = minecraft.structure_piece.state(l, "$kind[level=${(n >> 1) % 16}]")
+        let p = minecraft.pos.at(X * 16 + n % 16, 60, Z * 16 + (n >> 4) % 2)
+        let _ = l.set(p, state)
+        l.schedule_fluid(p)
+    }
+    let states: view minecraft.block.States = l.terrain.generator.states
+    minecraft.parity.line(mut b, "flowing_ticks", minecraft.world_parity.tag_hash(minecraft.decorated_save.ticks(states, l.slots[l.near[4]].ticks, true)))
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", minecraft.parity.DENSITY_SEEDS[0])?)?
+    pillars(mut b, mut l)
+    corridors(mut b, mut l)
+    vines(mut b, mut l)
+    ghasts(mut b, mut l)
+    means(mut b, mut l)
+    flows(mut b, mut l)
+}
