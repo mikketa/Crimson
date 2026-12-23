@@ -1,5 +1,6 @@
 // What a block or the player keeps, slot by slot: port of the containers under net.minecraft.world, of net.minecraft.world.entity.player.Inventory with
 // its armor, and of AbstractFurnaceBlockEntity tick by tick. The two halves of a double chest are joined in one Store for as long as its menu is open.
+// The right half comes first: other_half says where the other one is, and whether the half that was opened is the first.
 // Items and experience that end up in the world are only listed: who calls spawns them.
 namespace minecraft.store
 
@@ -34,6 +35,15 @@ pub struct Owner {
 pub fn Store.new(size: u64) -> Store { Store { slots: Vec.filled(size, minecraft.item_stack.nothing()) } }
 
 pub fn Store.furnace(station: u64) -> Store { Store { slots: Vec.filled(3, minecraft.item_stack.nothing()), oven: .Some(Oven { station: station }) } }
+
+pub fn other_half(half: str, facing: minecraft.block.Side) -> Option<(minecraft.block.Side, bool)> {
+    let side = minecraft.neighbors.clockwise(facing)
+    match half {
+        "right" => .Some((minecraft.survival.opposite(side), true)),
+        "left" => .Some((side, false)),
+        _ => .None,
+    }
+}
 
 pub fn Store.join(move first: Store, move second: Store) -> Store {
     let slots = first.slots.clone()

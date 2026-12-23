@@ -206,7 +206,7 @@ fn level_side(side: minecraft.block.Side) -> bool { side != .Up && side != .Down
 
 fn on_x(side: minecraft.block.Side) -> bool { side == .West || side == .East }
 
-fn clockwise(side: minecraft.block.Side) -> minecraft.block.Side {
+pub fn clockwise(side: minecraft.block.Side) -> minecraft.block.Side {
     match side {
         .North => .East,
         .East => .South,
