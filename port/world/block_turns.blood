@@ -1,0 +1,116 @@
+// Block states turned and mirrored, like Block.rotate and Block.mirror.
+// A block that names directions in its properties turns with them, and FIXED lists the ones whose class doesn't.
+namespace minecraft.block
+
+@derive(Copy, Eq)
+pub enum Mirror { None, LeftRight, FrontBack }
+
+const TURN_FIXED: [str; 2] = ["fire", "chorus_plant"]
+const MIRROR_FIXED: [str; 5] = ["fire", "chorus_plant", "anvil", "chipped_anvil", "damaged_anvil"]
+const RING: [str; 4] = ["north", "east", "south", "west"]
+
+fn quarter_turns(r: minecraft.structure_template.Rotation) -> u64 {
+    match r {
+        .Zero => 0,
+        .Clockwise90 => 1,
+        .Clockwise180 => 2,
+        .Counterclockwise90 => 3,
+    }
+}
+
+fn turned_word(word: str, quarters: u64) -> str {
+    for i in 0..4u64 {
+        if RING[i] == word { return RING[(i + quarters) % 4].clone() }
+    }
+    if quarters % 2 == 1 && word == "x" { return "z".clone() }
+    if quarters % 2 == 1 && word == "z" { return "x".clone() }
+    word.clone()
+}
+
+fn mirrored_word(word: str, m: Mirror) -> str {
+    match m {
+        .LeftRight => {
+            if word == "north" { "south".clone() } else if word == "south" { "north".clone() } else { word.clone() }
+        },
+        .FrontBack => {
+            if word == "east" { "west".clone() } else if word == "west" { "east".clone() } else { word.clone() }
+        },
+        .None => word.clone(),
+    }
+}
+
+fn mapped(text: str, quarters: u64, m: Mirror) -> str {
+    let out = ""
+    for word in text.split("_") {
+        if !out.is_empty() { out.push("_") }
+        out.push(turned_word(mirrored_word(word, m), quarters))
+    }
+    out
+}
+
+fn swapped(text: str) -> str {
+    let cut = text.find("_") ?? return text.clone()
+    "${text[cut + 1..text.len()]}_${text[0..cut]}"
+}
+
+fn whole(text: str) -> i32 { (std.text.parse_i64(text) ?? 0).to_i32() }
+
+fn turned_rotation(value: i32, quarters: u64) -> i32 { (value + 4 * quarters.to_i32()) % 16 }
+
+fn mirrored_rotation(value: i32, m: Mirror) -> i32 {
+    let signed = if value > 8 { value - 16 } else { value }
+    match m {
+        .LeftRight => (24 - signed) % 16,
+        .FrontBack => (16 - signed) % 16,
+        .None => value,
+    }
+}
+
+fn is_listed(list: [str], name: str) -> bool {
+    for one in list {
+        if name[10..name.len()] == one { return true }
+    }
+    false
+}
+
+fn States.carried(s: States, state: State, quarters: u64, m: Mirror) -> State {
+    let out = state
+    for p in s.properties(state) {
+        let value = s.get(state, p.name) ?? continue
+        let changed = match p.name {
+            "facing" | "axis" | "orientation" => mapped(value, quarters, m),
+            "shape" => if value.contains("inner") || value.contains("outer") || value == "straight" { value.clone() } else { mapped(value, quarters, m) },
+            "rotation" => "${turned_rotation(mirrored_rotation(whole(value), m), quarters)}",
+            _ => value.clone(),
+        }
+        out = s.try_with(out, mapped(p.name, quarters, m), changed) ?? s.try_with(out, p.name, swapped(changed)) ?? out
+    }
+    out
+}
+
+pub fn States.turned(s: States, state: State, r: minecraft.structure_template.Rotation) -> State {
+    let quarters = quarter_turns(r)
+    if quarters == 0 || is_listed(TURN_FIXED, s.name(state)) { return state }
+    s.carried(state, quarters, .None)
+}
+
+fn other_hand(shape: str) -> str {
+    if shape.ends_with("_left") { shape.replace("_left", "_right") } else { shape.replace("_right", "_left") }
+}
+
+fn States.mirrored_stairs(s: States, state: State, m: Mirror) -> State {
+    let shape = s.get(state, "shape") ?? return state
+    let out = s.carried(state, 0, m)
+    if out == state { return state }
+    let kept = shape == "straight" || (m == Mirror.FrontBack && shape.starts_with("inner"))
+    if kept { out } else { s.with(out, "shape", other_hand(shape)) }
+}
+
+pub fn States.mirrored(s: States, state: State, m: Mirror) -> State {
+    let name = s.name(state)
+    if m == Mirror.None || is_listed(MIRROR_FIXED, name) { return state }
+    if name.ends_with("_stairs") { return s.mirrored_stairs(state, m) }
+    let out = s.carried(state, 0, m)
+    if !name.ends_with("_door") { return out }
+    s.with(out, "hinge", if (s.get(state, "hinge") ?? "") == "left" { "right" } else { "left" })
+}
