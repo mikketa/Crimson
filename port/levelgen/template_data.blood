@@ -1,0 +1,136 @@
+// Block entities of structure files, as the game writes them back once loaded: BlockEntity.loadWithComponents, then saveWithFullMetadata.
+// Only what the structure files of the game hold is known. A container keeps its items or its loot table, never both.
+namespace minecraft.template_data
+
+const BURNING: [str; 4] = ["cooking_time_spent", "cooking_total_time", "lit_time_remaining", "lit_total_time"]
+const USUAL_REWARD: str = "minecraft:chests/trial_chambers/reward"
+
+fn found(c: minecraft.nbt.Compound, name: str) -> Option<minecraft.nbt.Tag> {
+    for e in c.entries {
+        if e.name == name { return .Some(e.value.clone()) }
+    }
+    .None
+}
+
+fn copy(mut to: minecraft.nbt.Compound, from: minecraft.nbt.Compound, names: [str]) {
+    for name in names {
+        if found(from, name) is .Some(value) { to.put(name, move value) }
+    }
+}
+
+fn items(mut to: minecraft.nbt.Compound, from: minecraft.nbt.Compound) { to.put("Items", found(from, "Items") ?? minecraft.nbt.Tag.List([])) }
+
+fn whole(mut to: minecraft.nbt.Compound, from: minecraft.nbt.Compound, name: str) {
+    let value: i32 = match found(from, name) ?? minecraft.nbt.Tag.Int(0) {
+        .Byte(v) => v.to_i32(),
+        .Short(v) => v.to_i32(),
+        .Int(v) => v,
+        _ => 0,
+    }
+    to.put(name, .Int(value))
+}
+
+fn plain(line: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
+    if line is .Compound(c) && c.entries.len() == 1 && c.entries[0].name == "text" { return c.entries[0].value.clone() }
+    line.clone()
+}
+
+fn side(given: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
+    let .Compound(from) = given else { return given.clone() }
+    let to = minecraft.nbt.Compound.new()
+    for e in from.entries {
+        if e.name == "filtered_messages" { continue }
+        if e.value is .List(lines) {
+            let own: Vec<minecraft.nbt.Tag> = []
+            for line in lines { own.push(plain(line)) }
+            to.put(e.name, .List(move own))
+        } else { to.put(e.name, e.value.clone()) }
+    }
+    .Compound(move to)
+}
+
+fn vault(given: minecraft.nbt.Tag) -> minecraft.nbt.Tag {
+    let .Compound(from) = given else { return given.clone() }
+    let to = minecraft.nbt.Compound.new()
+    for e in from.entries {
+        if e.value is .String(table) {
+            if e.name == "loot_table" && table == USUAL_REWARD { continue }
+        }
+        to.put(e.name, e.value.clone())
+    }
+    .Compound(move to)
+}
+
+fn quiet() -> minecraft.nbt.Compound {
+    let selector = minecraft.nbt.Compound.new()
+    selector.put("tick", .Long(-1))
+    let c = minecraft.nbt.Compound.new()
+    c.put("event_delay", .Int(0))
+    c.put("selector", .Compound(move selector))
+    c
+}
+
+pub fn loaded(id: str, p: minecraft.pos.Pos, from: minecraft.nbt.Compound, seed: i64) -> minecraft.nbt.Compound {
+    let c = minecraft.block_entity.filled(id, p)
+    if found(from, "components") is .Some(own) { c.put("components", move own) }
+    let table = found(from, "LootTable")
+    if table is .Some(name) && minecraft.structure_template.holds_items(id) {
+        c.put("LootTable", name.clone())
+        if seed != 0 { c.put("LootTableSeed", .Long(seed)) }
+        if id == "minecraft:decorated_pot" { copy(mut c, from, ["sherds"]) }
+        if id == "minecraft:hopper" { whole(mut c, from, "TransferCooldown") }
+        return c
+    }
+    match id {
+        "minecraft:brushable_block" => copy(mut c, from, ["LootTable", "LootTableSeed"]),
+        "minecraft:decorated_pot" => copy(mut c, from, ["sherds", "item"]),
+        "minecraft:hopper" => {
+            items(mut c, from)
+            whole(mut c, from, "TransferCooldown")
+        },
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            items(mut c, from)
+            copy(mut c, from, ["RecipesUsed"])
+            for name in BURNING { whole(mut c, from, name) }
+            c.put("speed_multiplier", .Float(1.0))
+        },
+        "minecraft:brewing_stand" => {
+            items(mut c, from)
+            whole(mut c, from, "BrewTime")
+            whole(mut c, from, "Fuel")
+            c.put("total_brew_time", .Int(400))
+            c.put("total_fuel", .Int(20))
+            c.put("speed_multiplier", .Float(1.0))
+        },
+        "minecraft:campfire" => {
+            items(mut c, from)
+            copy(mut c, from, ["CookingTimes", "CookingTotalTimes"])
+        },
+        "minecraft:comparator" => copy(mut c, from, ["OutputSignal"]),
+        "minecraft:banner" => {
+            if found(from, "patterns") is .Some(t) && t is .List(patterns) && !patterns.is_empty() { copy(mut c, from, ["patterns"]) }
+        },
+        "minecraft:sign" => {
+            for name in ["front_text", "back_text"] {
+                if found(from, name) is .Some(text) { c.put(name, side(text)) }
+            }
+            copy(mut c, from, ["allow_op_features"])
+            c.put("is_waxed", minecraft.nbt.Tag.bool(false))
+        },
+        "minecraft:sculk_sensor" => {
+            c.put("last_vibration_frequency", .Int(0))
+            c.put("listener", .Compound(quiet()))
+        },
+        "minecraft:mob_spawner" => copy(mut c, from, [
+            "Delay", "MinSpawnDelay", "MaxSpawnDelay", "SpawnCount", "MaxNearbyEntities", "RequiredPlayerRange", "SpawnRange", "SpawnData", "SpawnPotentials"
+        ]),
+        "minecraft:trial_spawner" => copy(mut c, from, ["normal_config", "ominous_config"]),
+        "minecraft:vault" => {
+            if found(from, "config") is .Some(config) { c.put("config", vault(config)) }
+            c.put("server_data", .Compound(minecraft.nbt.Compound.new()))
+            c.put("shared_data", .Compound(minecraft.nbt.Compound.new()))
+        },
+        _ => { if minecraft.structure_template.holds_items(id) { items(mut c, from) } },
+    }
+    c
+}

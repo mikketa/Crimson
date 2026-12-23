@@ -191,7 +191,11 @@ pub fn reorient(l: minecraft.level.Level, p: minecraft.pos.Pos, state: minecraft
     s.with(state, "facing", minecraft.survival.side_name(facing))
 }
 
-pub fn loot_with(mut l: minecraft.level.Level, p: minecraft.pos.Pos, table: str, seed: i64) {}
+pub fn loot_with(mut l: minecraft.level.Level, p: minecraft.pos.Pos, table: str, seed: i64) {
+    let .Some(kind) = l.block_entity(p) else { return }
+    let full = if table.starts_with("minecraft:") { table.clone() } else { "minecraft:$table" }
+    l.fill_entity(p, minecraft.block_entity.looted(kind, p, full, seed))
+}
 
 pub fn loot(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, p: minecraft.pos.Pos, table: str) {
     if minecraft.structure_template.holds_items(l.terrain.generator.states.name(l.get(p))) { loot_with(mut l, p, table, random.next_long()) }
@@ -227,9 +231,10 @@ pub fn Frame.dispenser(
 pub fn spawner(mut l: minecraft.level.Level, p: minecraft.pos.Pos, mob: str) {
     let placed = state(l, "spawner")
     let _ = l.set(p, placed)
+    l.fill_entity(p, minecraft.block_entity.spawner(p, "minecraft:$mob"))
 }
 
-pub fn spawn(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) {}
+pub fn spawn(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) { minecraft.structure_mobs.spawned(mut l, mob, p) }
 
 pub fn saved(id: str, box: minecraft.structure_template.Box, facing: Option<minecraft.block.Side>, depth: i32) -> minecraft.nbt.Compound {
     let c = minecraft.nbt.Compound.new()

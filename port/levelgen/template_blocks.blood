@@ -279,9 +279,9 @@ pub fn Body.place(
         if c.nbt != 0 { let _ = l.set(p, barrier, false) }
         if !l.set(p, state, s.later) { continue }
         laid.push(Laid { at: p, nbt: c.nbt })
-        if c.nbt != 0 && holds_items(l.terrain.generator.states.name(state)) { let _ = random.next_long() }
-        if c.nbt != 0 && l.block_entity(p) == .Some("minecraft:brushable_block") {
-            l.fill_entity(p, minecraft.block_entity.buried(p, minecraft.processors.data(b.nbts, made, c.nbt)))
+        if c.nbt != 0 && l.block_entity(p) is .Some(kind) {
+            let seed = if holds_items(kind) { random.next_long() } else { 0i64 }
+            l.fill_entity(p, minecraft.template_data.loaded(kind, p, minecraft.processors.data(b.nbts, made, c.nbt), seed))
         }
         if !s.soaks { continue }
         if is_source(l, state) { locked.push(p) } else if takes_liquid(l, state) {
@@ -296,6 +296,13 @@ pub fn Body.place(
             let state = l.get(c.at)
             let changed = settled(mut l, state, c.at)
             if changed != state { let _ = l.set(c.at, changed, false) }
+        }
+    }
+    if s.guests {
+        for g in b.guests {
+            let stands = s.moved(g.block)
+            let block = Pos { x: stands.x + at.x, y: stands.y + at.y, z: stands.z + at.z }
+            if s.box.has(block) { minecraft.structure_mobs.placed(mut l, g, at, block, s) }
         }
     }
     true

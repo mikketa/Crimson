@@ -1,0 +1,9 @@
+// Entities of structures, written like Entity.save.
+namespace minecraft.structure_mobs
+
+pub fn placed(
+    mut l: minecraft.level.Level, g: minecraft.structure_template.Guest, at: minecraft.structure_template.Pos, block: minecraft.structure_template.Pos,
+    s: minecraft.structure_template.Settings,
+) {}
+
+pub fn spawned(mut l: minecraft.level.Level, mob: str, p: minecraft.pos.Pos) {}

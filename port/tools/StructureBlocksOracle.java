@@ -28,6 +28,7 @@ class StructureBlocksOracle {
         "bamboo_in_structure", "flower_plain", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon",
         "pile_pumpkin", "pile_snow", "sculk_patch_ancient_city");
     static final Map<FeaturePoolElement, Holder<PlacedFeature>> UNPORTED = new IdentityHashMap<>();
+    static net.minecraft.core.RegistryAccess registries;
     static final Map<Long, ProtoChunk> CHUNKS = new LinkedHashMap<>();
 
     static long mix(long hash, long value) { return hash * 31 + value; }
@@ -95,50 +96,47 @@ class StructureBlocksOracle {
         for (Heightmap.Types type : WorldOracle.FINAL) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) hash = mix(hash, c.getHeight(type, x, z) + 1);
         Oracle.line("structure_heights", hash);
         FeaturesOracle.later(c);
+        kept(c);
     }
 
-    static String spelled(Tag tag) {
-        StringBuilder out = new StringBuilder();
-        switch (tag) {
-            case ByteTag t -> out.append('b').append(t.byteValue());
-            case ShortTag t -> out.append('s').append(t.shortValue());
-            case IntTag t -> out.append('i').append(t.intValue());
-            case LongTag t -> out.append('l').append(t.longValue());
-            case FloatTag t -> out.append('f').append(Integer.toUnsignedString(Float.floatToRawIntBits(t.floatValue())));
-            case DoubleTag t -> out.append('d').append(Long.toUnsignedString(Double.doubleToRawLongBits(t.doubleValue())));
-            case StringTag t -> out.append('\'').append(t.value()).append('\'');
-            case ByteArrayTag t -> out.append('B').append(t.size());
-            case IntArrayTag t -> {
-                out.append("I[");
-                for (int v : t.getAsIntArray()) out.append(v).append(',');
-                out.append(']');
+    static void kept(ProtoChunk c) {
+        List<BlockPos> places = new ArrayList<>(c.getBlockEntitiesPos());
+        places.sort(Comparator.comparingInt(p -> (p.getX() & 15) | (p.getZ() & 15) << 4 | (p.getY() & 0xFFFF) << 8));
+        long hash = places.size();
+        for (BlockPos p : places) hash = mix(hash, WorldOracle.hash(c.getBlockEntityNbtForSaving(p, registries)));
+        Oracle.line("structure_block_entities", hash);
+    }
+
+    static void templates(net.minecraft.server.packs.resources.ResourceManager resources) throws Exception {
+        Map<String, net.minecraft.server.packs.resources.Resource> files = new TreeMap<>();
+        resources.listResources("structure", id -> id.getPath().endsWith(".nbt")).forEach((id, file) -> files.put(id.getPath().substring(10), file));
+        for (var e : files.entrySet()) {
+            CompoundTag root;
+            try (var in = e.getValue().open()) {
+                root = NbtIo.readCompressed(in, NbtAccounter.unlimitedHeap());
             }
-            case LongArrayTag t -> {
-                out.append("L[");
-                for (long v : t.getAsLongArray()) out.append(Long.toUnsignedString(v)).append(',');
-                out.append(']');
+            ListTag palette = root.getList("palette").orElseGet(() -> (ListTag) root.getListOrEmpty("palettes").get(0));
+            long hash = 0;
+            for (Tag t : root.getListOrEmpty("blocks")) {
+                CompoundTag block = (CompoundTag) t;
+                if (block.getCompound("nbt").isEmpty()) continue;
+                BlockState state = BlockState.CODEC.parse(registries.createSerializationContext(NbtOps.INSTANCE), palette.get(block.getIntOr("state", 0))).getOrThrow();
+                if (state.is(Blocks.JIGSAW) || state.is(Blocks.STRUCTURE_BLOCK) || !(state.getBlock() instanceof EntityBlock kind)) continue;
+                ListTag at = block.getListOrEmpty("pos");
+                BlockPos p = new BlockPos(at.getIntOr(0, 0), at.getIntOr(1, 0), at.getIntOr(2, 0));
+                var entity = kind.newBlockEntity(p, state);
+                CompoundTag data = block.getCompound("nbt").get().copy();
+                if (entity instanceof net.minecraft.world.RandomizableContainer) data.putLong("LootTableSeed", p.getX() * 7L + p.getZ());
+                entity.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(net.minecraft.util.ProblemReporter.DISCARDING, registries, data));
+                hash += WorldOracle.hash(entity.saveWithFullMetadata(registries));
             }
-            case ListTag t -> {
-                out.append('[');
-                for (Tag v : t) out.append(spelled(v)).append(',');
-                out.append(']');
-            }
-            case CompoundTag t -> {
-                List<String> words = new ArrayList<>();
-                for (String key : t.keySet()) words.add(key + ":" + spelled(t.get(key)) + ",");
-                Collections.sort(words);
-                out.append('{');
-                words.forEach(out::append);
-                out.append('}');
-            }
-            default -> {}
+            Oracle.line("template_data", mix(hash, e.getKey().hashCode()));
         }
-        return out.toString();
     }
 
     static void saved(CompoundTag start) {
-        for (String key : List.of("id", "ChunkX", "ChunkZ", "references")) Oracle.line("saved_start", spelled(start.get(key)).hashCode());
-        for (Tag piece : (ListTag) start.get("Children")) Oracle.line("saved_piece", spelled(piece).hashCode());
+        for (String key : List.of("id", "ChunkX", "ChunkZ", "references")) Oracle.line("saved_start", WorldOracle.hash(start.get(key)));
+        for (Tag piece : (ListTag) start.get("Children")) Oracle.line("saved_piece", WorldOracle.hash(piece));
     }
 
     static void start(ServerLevel level, StructuresOracle.World world, StructureStart s, int most) {
@@ -191,6 +189,8 @@ class StructureBlocksOracle {
 
     static void starts(WorldOracle.Server server, List<String> spots) {
         try {
+            registries = server.registryAccess();
+            templates(server.getResourceManager());
             features(server);
             StructuresOracle.Game game = new StructuresOracle.Game(server.registryAccess(), server.getResourceManager());
             for (int w = 0; w < 3; w++) {

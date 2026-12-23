@@ -70,6 +70,55 @@ fn build(mut l: minecraft.level.Level, x: i32, z: i32, middle: i32) {
     let _ = l.keep(move chunk, Vec.filled((g.world_height / 4 * 16).to_u64(), 0))
 }
 
+fn dump_kept(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
+    let c: view minecraft.level.Slot = l.slots[slot]
+    let places = c.block_entities.keys()
+    places.sort()
+    let hash: u64 = places.len()
+    for place in places {
+        if c.block_entities.lookup(place) is .Some(found) { hash = minecraft.parity.mix(hash, minecraft.world_parity.tag_hash(.Compound(found.clone()))) }
+    }
+    minecraft.parity.line(mut b, "structure_block_entities", hash)
+}
+
+fn template_files(folder: str) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound }
+{
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? {
+        let path = "$folder/${entry.name}"
+        if entry.name.ends_with(".nbt") { out.push(path) } else { out.append_move(template_files(path)?) }
+    }
+    out
+}
+
+fn dump_templates(mut b: std.bytes.Bytes, states: minecraft.block.States, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.NotFound }
+{
+    let folder = "$root/minecraft/structure"
+    let files = template_files(folder)?
+    files.sort()
+    for path in files {
+        let packed = std.sys.Fs.read(path)?
+        let .Some(plain) = (try std.compress.gzip.decompress(packed, 1 << 26)).ok() else { continue }
+        let .Some(tag) = minecraft.nbt.read(plain) else { continue }
+        let .Compound(found) = tag else { continue }
+        let body = minecraft.structure_template.Body.read(states, found)
+        let hash: u64 = 0
+        for c in body.palettes[0] {
+            let name = states.name(c.state)
+            if c.nbt == 0 || name == "minecraft:jigsaw" || name == "minecraft:structure_block" { continue }
+            let .Some(kind) = minecraft.block_entity.kind_of(name) else { continue }
+            let seed = c.pos.x.to_i64() * 7 + c.pos.z.to_i64()
+            let data = minecraft.template_data.loaded(kind, c.pos.global(), body.nbts[(c.nbt - 1).to_u64()], seed)
+            hash = hash.wrapping_add(minecraft.world_parity.tag_hash(.Compound(move data)))
+        }
+        minecraft.parity.line(mut b, "template_data", minecraft.parity.mix(hash, minecraft.features_parity.text_hash(path[folder.len() + 1..path.len()])))
+    }
+}
+
 fn dump_slot(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
     let c: view minecraft.chunk.Chunk = l.slots[slot].chunk
     let hash: u64 = 0
@@ -79,6 +128,7 @@ fn dump_slot(mut b: std.bytes.Bytes, l: minecraft.level.Level, slot: u64) {
     for i in 0..1024u64 { hash = minecraft.parity.mix(hash, l.slots[slot].heights[i].to_i64().to_u64()) }
     minecraft.parity.line(mut b, "structure_heights", hash)
     minecraft.features_parity.dump_later(mut b, l, slot)
+    dump_kept(mut b, l, slot)
 }
 
 fn dump_start(mut b: std.bytes.Bytes, p: minecraft.structure_placer.Placer, mut l: minecraft.level.Level, r: minecraft.recipes.Recipes, spot: Spot) {
@@ -110,49 +160,12 @@ fn dump_start(mut b: std.bytes.Bytes, p: minecraft.structure_placer.Placer, mut 
     }
 }
 
-pub fn spelled(t: minecraft.nbt.Tag) -> str {
-    match t {
-        .End => "",
-        .Byte(v) => "b$v",
-        .Short(v) => "s$v",
-        .Int(v) => "i$v",
-        .Long(v) => "l$v",
-        .Float(v) => "f${v.to_bits()}",
-        .Double(v) => "d${v.to_bits()}",
-        .ByteArray(list) => "B${list.len()}",
-        .String(v) => "'$v'",
-        .IntArray(list) => {
-            let out = "I["
-            for v in list { out.push("$v,") }
-            "${out}]"
-        },
-        .LongArray(list) => {
-            let out = "L["
-            for v in list { out.push("$v,") }
-            "${out}]"
-        },
-        .List(list) => {
-            let out = "["
-            for v in list { out.push("${spelled(v)},") }
-            "${out}]"
-        },
-        .Compound(c) => {
-            let words: Vec<str> = []
-            for e in c.entries { words.push("${e.name}:${spelled(e.value)},") }
-            words.sort()
-            let out = "{"
-            for word in words { out.push(word) }
-            "${out}}"
-        },
-    }
-}
-
 fn dump_saved(mut b: std.bytes.Bytes, l: minecraft.level.Level, set: u64, x: i32, z: i32) {
     let .Some(start) = l.terrain.structures.start(set, x, z) else { return }
     for e in minecraft.structure_save.start(l.terrain.structures, start).entries {
         if e.value is .List(pieces) {
-            for piece in pieces { minecraft.parity.line(mut b, "saved_piece", minecraft.features_parity.text_hash(spelled(piece))) }
-        } else { minecraft.parity.line(mut b, "saved_start", minecraft.features_parity.text_hash(spelled(e.value))) }
+            for piece in pieces { minecraft.parity.line(mut b, "saved_piece", minecraft.world_parity.tag_hash(piece)) }
+        } else { minecraft.parity.line(mut b, "saved_start", minecraft.world_parity.tag_hash(e.value)) }
     }
 }
 
@@ -167,6 +180,7 @@ fn dump_starts(mut b: std.bytes.Bytes, root: str, starts: str)
         let r = minecraft.recipes.Recipes.new(root)
         let p = minecraft.structure_placer.Placer.load(root, mut l, mut r)?
         if world == 0 {
+            dump_templates(mut b, l.terrain.generator.states, root)?
             let names: Vec<str> = []
             for name in p.features.keys() { names.push(name.clone()) }
             names.sort()
