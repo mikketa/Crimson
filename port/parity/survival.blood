@@ -1,0 +1,87 @@
+// BlockState.canSurvive and the state providers of parity/providers.txt, in small random scenes hung in the sky of an empty chunk.
+// The same order as tools/SurvivalOracle.java. Scenes favor the block itself, air and fluids over the other blocks.
+namespace minecraft.survival_parity
+
+pub const CENTER: minecraft.pos.Pos = minecraft.pos.Pos { x: 8, y: 250, z: 8 }
+
+const EVERYWHERE: [str; 14] = [
+    "sea_pickle", "torch", "redstone_wire", "spore_blossom", "snow", "fire", "rail", "cake", "cactus_flower", "brown_mushroom", "kelp",
+    "oak_pressure_plate", "farmland", "pointed_dripstone",
+]
+
+pub fn random_state(s: minecraft.block.States, mut random: minecraft.random.RandomSource, block: u64) -> minecraft.block.State {
+    let b: view minecraft.block.Block = s.blocks[block]
+    let count = s.kinds[b.kind].traits.len().to_i32()
+    s.at(b.first + random.next_int_bounded(count).to_u64())
+}
+
+pub fn scene(mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, block: u64) {
+    for dx in -1..=1i32 {
+        for dy in -1..=1i32 {
+            for dz in -1..=1i32 {
+                let roll = random.next_int_bounded(20)
+                let state = if roll < 8 {
+                    random_state(l.terrain.generator.states, mut random, block)
+                } else if roll < 10 {
+                    minecraft.block.AIR
+                } else if roll < 12 {
+                    let at = if roll == 10 { minecraft.block.WATER } else { minecraft.block.LAVA }
+                    random_state(l.terrain.generator.states, mut random, l.terrain.generator.states.block(at))
+                } else {
+                    let other = random.next_int_bounded(l.terrain.generator.states.blocks.len().to_i32()).to_u64()
+                    random_state(l.terrain.generator.states, mut random, other)
+                }
+                l.set_in_section(CENTER.offset(dx, dy, dz), state)
+            }
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str, providers: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.level.Level.new(root, minecraft.terrain.Terrain.load(root, "minecraft:overworld", 0)?)?
+    l.center(0, 0)
+    let random = minecraft.random.RandomSource.xoroshiro(42)
+    for block in 0..l.terrain.generator.states.blocks.len() {
+        let hash: u64 = 0
+        for i in 0..(if l.survival.rules[block] is .Always { 4i32 } else { 300 }) {
+            scene(mut l, mut random, block)
+            l.sky = if i % 2 == 0 { 15 } else { 0 }
+            let state = random_state(l.terrain.generator.states, mut random, block)
+            hash = minecraft.parity.mix(hash, if minecraft.survival.survives(l, state, CENTER) { 1 } else { 0 })
+        }
+        minecraft.parity.line(mut b, "survives", hash)
+    }
+    l.sky = 0
+    l.set_in_section(CENTER, minecraft.block.AIR)
+    for name in EVERYWHERE {
+        let state = l.terrain.generator.states.intern(name)
+        let hash: u64 = 0
+        for id in 0..l.terrain.generator.states.len() {
+            let around = l.terrain.generator.states.at(id)
+            for d in minecraft.pos.DIRECTIONS { l.set_in_section(CENTER.plus(d), around) }
+            hash = minecraft.parity.mix(hash, if minecraft.survival.survives(l, state, CENTER) { 1 } else { 0 })
+            if id % 256 == 255 { minecraft.parity.line(mut b, "survives_beside", hash) }
+        }
+    }
+    let r = minecraft.recipes.Recipes.new(root)
+    for text in providers.lines() {
+        let bytes = std.bytes.of_str(text)
+        let provider = r.provider(mut l, std.json.Cursor.new(bytes))?
+        for _ in 0..12u64 {
+            let hash: u64 = 0
+            for _ in 0..40u64 {
+                let block = random.next_int_bounded(200).to_u64()
+                scene(mut l, mut random, block)
+                let found = r.optional_state(l, mut random, provider, CENTER)
+                hash = minecraft.parity.mix(hash, match found { .Some(state) => state.id.to_u64(), .None => 99999 })
+                let far = CENTER.offset(random.next_int_bounded(16), random.next_int_bounded(40), random.next_int_bounded(16))
+                hash = minecraft.parity.mix(hash, r.provided_state(l, mut random, provider, far).id.to_u64())
+            }
+            minecraft.parity.line(mut b, "provided", hash)
+        }
+        minecraft.parity.line(mut b, "provider_random", random.next_long().to_u64())
+    }
+}

@@ -97,6 +97,7 @@ pub fn Recipes.allows(r: Recipes, l: minecraft.level.Level, id: u64, p: minecraf
             }
             true
         },
+        .Survives { offset, state } => minecraft.survival.survives(l, state, p.plus(offset)),
     }
 }
 
@@ -147,6 +148,7 @@ pub fn Recipes.optional_state(
             }
             match rules.fallback { .Some(other) => r.optional_state(l, mut random, other, p), .None => .None }
         },
+        .Late(late) => .Some(r.late_state(l, mut random, late, p)),
     }
 }
 

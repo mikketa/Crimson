@@ -35,6 +35,8 @@ pub struct Level {
     center_x: i32
     center_z: i32
     world: minecraft.provider.World
+    survival: minecraft.survival.Survival
+    sky: i32
 }
 
 pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
@@ -43,9 +45,11 @@ pub fn Level.new(root: str, move terrain: minecraft.terrain.Terrain) -> Level
 {
     let t = move terrain
     let traits = minecraft.traits.Traits.new(root, t.generator.states)?
+    let survival = minecraft.survival.Survival.new(mut traits, t.generator.states)?
     let world = minecraft.provider.World { min_y: t.generator.min_y, height: t.generator.height, sea_level: t.generator.sea.level }
     Level {
         terrain: move t, traits: move traits, slots: [], places: Map.new(), near: [UNLOADED; 9], center_x: 0, center_z: 0, world: world
+        survival: move survival, sky: 15
     }
 }
 

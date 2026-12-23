@@ -24,6 +24,7 @@ pub fn Decorator.load(root: str, settings: str, seed: i64) -> Decorator
 {
     let terrain = minecraft.terrain.Terrain.load(root, settings, seed)?
     let level = minecraft.level.Level.new(root, move terrain)?
+    if settings == "minecraft:nether" { level.sky = 0 }
     let recipes = minecraft.recipes.Recipes.new(root)
     let biomes: Vec<Vec<Vec<u64>>> = []
     for i in 0..level.terrain.biomes.list.len() {

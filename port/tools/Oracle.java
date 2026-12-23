@@ -292,6 +292,7 @@ public class Oracle {
         StructuresOracle.dump();
         ShapesOracle.dump(lookup);
         PlayerOracle.dump(lookup);
+        SurvivalOracle.dump(Path.of(args[0]).resolveSibling("providers.txt"));
         out.write(OUT.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }

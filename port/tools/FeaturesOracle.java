@@ -1,7 +1,6 @@
 // The game's side of parity/features.blood. A server without network or structures decorates real chunks.
 // Every placed feature of the Overworld is wrapped: ported ones run as usual, others do nothing but keep their place and their seed.
-// When tracing, no feature runs, and the positions given by the placement modifiers are recorded instead,
-// except where they need the would_survive predicate, which isn't ported.
+// When tracing, no feature runs, and the positions given by the placement modifiers are recorded instead.
 import com.google.gson.JsonParser;
 import com.mojang.serialization.*;
 import java.lang.reflect.*;
@@ -53,14 +52,13 @@ class FeaturesOracle {
 
     static long mix(long hash, BlockPos p) { return mix(mix(mix(hash, p.getX()), p.getY()), p.getZ()); }
 
-    record Watched(Feature original, String name, boolean ported, boolean traced) implements Feature {
+    record Watched(Feature original, String name, boolean ported) implements Feature {
         @Override public MapCodec<? extends Feature> codec() { return original.codec(); }
         @Override public boolean equals(Object o) { return this == o; }
         @Override public int hashCode() { return name.hashCode(); }
 
         @Override public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
             if (tracing) {
-                if (!traced) return true;
                 TRACE.merge(name, mix(7, origin), (a, b) -> mix(a, origin));
                 return true;
             }
@@ -87,10 +85,8 @@ class FeaturesOracle {
                     PlacedFeature placed = h.value();
                     if (NAMES.containsKey(placed)) continue;
                     String name = h.unwrapKey().orElseThrow().identifier().toString();
-                    boolean traced = !PlacementModifier.CODEC.listOf().encodeStart(registries.createSerializationContext(JsonOps.INSTANCE), placed.placement())
-                        .getOrThrow().toString().contains("would_survive");
                     PlacedFeature watched = new PlacedFeature(
-                        Holder.direct(new Watched(placed.feature().value(), name, PORTED.contains(name.substring(10)), traced)), placed.placement());
+                        Holder.direct(new Watched(placed.feature().value(), name, PORTED.contains(name.substring(10)))), placed.placement());
                     value.set(h, watched);
                     NAMES.put(watched, name);
                 }

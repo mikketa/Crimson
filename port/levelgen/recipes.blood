@@ -1,6 +1,5 @@
 // Placed features, features and their parts, read from the player's copy of the game.
 // Parts refer to each other by index. A placed feature that needs something not ported keeps the reason and is never placed.
-// State providers based on noise or on block properties only serve vegetation: they come with it.
 namespace minecraft.recipes
 
 @derive(Copy)
@@ -33,6 +32,7 @@ pub enum Predicate {
     Not(u64)
     HeightRange { min: minecraft.provider.Anchor, max: minecraft.provider.Anchor }
     Volume { min: minecraft.pos.Pos, max: minecraft.pos.Pos, inner: u64 }
+    Survives { offset: minecraft.pos.Pos, state: minecraft.block.State }
 }
 
 @derive(Copy)
@@ -54,6 +54,7 @@ pub enum Provider {
     Weighted(u64)
     AnyBlock(u64)
     Rules(u64)
+    Late(LateProvider)
 }
 
 pub struct RuleTable { checks: Vec<u64>, results: Vec<u64>, fallback: Option<u64> }
@@ -138,6 +139,8 @@ pub struct Recipes {
     rules: Vec<Rule>
     providers: Vec<Provider>
     rule_tables: Vec<RuleTable>
+    noises: Vec<NoiseStates>
+    names: Vec<str>
     modifiers: Vec<Modifier>
     positions: Vec<Vec<minecraft.pos.Pos>>
     targets: Vec<Vec<Target>>
@@ -152,7 +155,7 @@ pub struct Recipes {
 pub fn Recipes.new(root: str) -> Recipes {
     Recipes {
         root: root.clone(), ints: [], heights: [], weights: [], lists: [], biome_sets: [], predicates: [], rules: [], providers: []
-        rule_tables: [], modifiers: [], positions: [], targets: [], dripstones: [], chances: [], features: [], placed: []
+        rule_tables: [], noises: [], names: [], modifiers: [], positions: [], targets: [], dripstones: [], chances: [], features: [], placed: []
         placed_ids: Map.new(), grown: []
     }
 }
@@ -281,6 +284,7 @@ fn Recipes.predicate(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.C
             let inner = r.predicate(mut l, c.field("match")?)?
             .Volume { min: vector(c.field("min")?)?, max: vector(c.field("max")?)?, inner: inner }
         },
+        "minecraft:would_survive" => .Survives { offset: offset(c)?, state: l.terrain.generator.states.read(c.field("state")?)? },
         _ => fail unsupported("block predicate $kind"),
     }
     r.predicates.push(found)
@@ -443,10 +447,10 @@ fn Recipes.provider(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cu
         },
         "minecraft:random_block" => {
             let list: Vec<u64> = []
-            let entries = c.field("blocks")?
-            if entries.kind()? == std.json.Kind.Str { fail unsupported("random_block of a tag") }
-            while entries.next_elem()? is .Some(entry) {
-                list.push(l.terrain.generator.states.read(entry)?.id.to_u64())
+            let set = l.traits.set_of(l.terrain.generator.states, c.field("blocks")?)?
+            for block in l.traits.sets[set].blocks {
+                let b: view minecraft.block.Block = l.terrain.generator.states.blocks[block]
+                list.push(b.first + l.terrain.generator.states.kinds[b.kind].fallback)
             }
             r.lists.push(move list)
             .AnyBlock(r.lists.len() - 1)
@@ -467,7 +471,7 @@ fn Recipes.provider(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cu
             r.rule_tables.push(move table)
             .Rules(r.rule_tables.len() - 1)
         },
-        _ => fail unsupported("block state provider $kind"),
+        _ => .Late(r.late_provider(mut l, kind, c)?),
     }
     r.providers.push(found)
     r.providers.len() - 1

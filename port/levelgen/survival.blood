@@ -1,0 +1,583 @@
+// BlockState.canSurvive for every block: where features, neighbor updates and the would_survive predicate let a block stay.
+// RULES gives each block its rule, then the tags that the rule needs. `#` stands for the sixteen colors, `~` for the ten woods with logs.
+// Before the light step the sky is the only light: `Level.sky` is 15 where the dimension has one, 0 elsewhere.
+namespace minecraft.survival
+
+const COLORS: [str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown",
+    "green", "red", "black",
+]
+const WOODS: [str; 10] = ["oak", "spruce", "birch", "jungle", "acacia", "cherry", "dark_oak", "pale_oak", "poplar", "mangrove"]
+
+const RULES: str = """
+    on=supports_vegetation: oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling cherry_sapling dark_oak_sapling
+      pale_oak_sapling poplar_sapling bush red_shrub open_eyeblossom closed_eyeblossom firefly_bush pink_petals wildflowers dandelion
+      golden_dandelion torchflower poppy blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip pink_tulip oxeye_daisy
+      cornflower lily_of_the_valley sweet_berry_bush short_grass fern
+    on=supports_wither_rose: wither_rose
+    on=supports_azalea: azalea flowering_azalea
+    on=supports_dry_vegetation: dead_bush short_dry_grass tall_dry_grass
+    on=supports_crimson_roots: crimson_roots
+    on=supports_warped_roots: warped_roots
+    on=supports_crimson_fungus: crimson_fungus
+    on=supports_warped_fungus: warped_fungus
+    on=supports_nether_sprouts: nether_sprouts
+    on=supports_nether_wart: nether_wart
+    on=supports_melon_stem: melon_stem attached_melon_stem
+    on=supports_pumpkin_stem: pumpkin_stem attached_pumpkin_stem
+    on=supports_bamboo: bamboo_sapling bamboo
+    on=soul_fire_base_blocks: soul_fire
+    tall=supports_vegetation: tall_grass large_fern pitcher_plant sunflower lilac rose_bush peony
+    crop=supports_crops: wheat carrots potatoes beetroots torchflower_crop
+    tall_crop=supports_crops: pitcher_crop
+    propagule=supports_mangrove_propagule+supports_hanging_mangrove_propagule: mangrove_propagule
+    small_dripleaf=supports_small_dripleaf+supports_vegetation: small_dripleaf
+    big_dripleaf=supports_big_dripleaf: big_dripleaf
+    dripleaf_stem=supports_big_dripleaf: big_dripleaf_stem
+    mushroom=overrides_mushroom_light_requirement: brown_mushroom red_mushroom
+    lily_pad=supports_lily_pad: lily_pad
+    lily_pad=supports_frogspawn: frogspawn
+    cactus_flower=support_override_cactus_flower: cactus_flower
+    cactus=supports_cactus: cactus
+    sugar_cane=supports_sugar_cane+supports_sugar_cane_adjacently: sugar_cane
+    seagrass=cannot_support_seagrass: seagrass
+    tall_seagrass=cannot_support_seagrass: tall_seagrass
+    sea_pickle: sea_pickle
+    full_below: tube_coral brain_coral bubble_coral fire_coral horn_coral dead_tube_coral dead_brain_coral dead_bubble_coral
+      dead_fire_coral dead_horn_coral tube_coral_fan brain_coral_fan bubble_coral_fan fire_coral_fan horn_coral_fan dead_tube_coral_fan
+      dead_brain_coral_fan dead_bubble_coral_fan dead_fire_coral_fan dead_horn_coral_fan leaf_litter
+    center_below: torch soul_torch copper_torch redstone_torch candle #_candle
+    rigid_below: rail powered_rail detector_rail activator_rail repeater comparator
+    plate: stone_pressure_plate ~_pressure_plate bamboo_pressure_plate crimson_pressure_plate warped_pressure_plate
+      polished_blackstone_pressure_plate light_weighted_pressure_plate heavy_weighted_pressure_plate
+    solid_below: #_banner cake candle_cake #_candle_cake ~_sign bamboo_sign crimson_sign warped_sign
+    not_floating: moss_carpet #_carpet
+    door: ~_door iron_door bamboo_door crimson_door warped_door copper_door exposed_copper_door weathered_copper_door
+      oxidized_copper_door waxed_copper_door waxed_exposed_copper_door waxed_weathered_copper_door waxed_oxidized_copper_door
+    redstone_wire: redstone_wire
+    full_above: hanging_roots
+    center_above: ~_hanging_sign bamboo_hanging_sign crimson_hanging_sign warped_hanging_sign
+    spore_blossom=unstable_bottom_center: spore_blossom
+    behind: amethyst_cluster large_amethyst_bud medium_amethyst_bud small_amethyst_bud tube_coral_wall_fan brain_coral_wall_fan
+      bubble_coral_wall_fan fire_coral_wall_fan horn_coral_wall_fan dead_tube_coral_wall_fan dead_brain_coral_wall_fan
+      dead_bubble_coral_wall_fan dead_fire_coral_wall_fan dead_horn_coral_wall_fan shelf_mushroom wall_torch soul_wall_torch
+      copper_wall_torch redstone_wall_torch ladder tripwire_hook
+    solid_behind: ~_wall_sign bamboo_wall_sign crimson_wall_sign warped_wall_sign #_wall_banner
+    cocoa=supports_cocoa: cocoa
+    attached: stone_button ~_button bamboo_button crimson_button warped_button polished_blackstone_button lever
+    bell=unstable_bottom_center: bell
+    lantern=unstable_bottom_center: lantern soul_lantern copper_lantern exposed_copper_lantern weathered_copper_lantern
+      oxidized_copper_lantern waxed_copper_lantern waxed_exposed_copper_lantern waxed_weathered_copper_lantern
+      waxed_oxidized_copper_lantern
+    snow: snow
+    vine: vine
+    multiface: glow_lichen resin_clump sculk_vein
+    pale_carpet: pale_moss_carpet
+    hanging_moss: pale_hanging_moss
+    growing=cannot_support_kelp: kelp kelp_plant
+    growing: twisting_vines twisting_vines_plant weeping_vines weeping_vines_plant cave_vines cave_vines_plant
+    chorus_plant=supports_chorus_plant: chorus_plant
+    chorus_flower=supports_chorus_flower: chorus_flower
+    fire: fire
+    speleothem=speleothems: pointed_dripstone sulfur_spike
+    bubble_column=enables_bubble_column_push_up+enables_bubble_column_drag_down: bubble_column
+    farmland=maintains_farmland: farmland
+    dirt_path: dirt_path
+    piston_head: piston_head
+    scaffolding: scaffolding
+    """
+
+const FLAMMABLE: str = """
+    ~_planks bamboo_planks bamboo_mosaic ~_slab bamboo_slab bamboo_mosaic_slab ~_fence_gate bamboo_fence_gate ~_fence bamboo_fence
+    ~_stairs bamboo_stairs bamboo_mosaic_stairs ~_log bamboo_block stripped_~_log stripped_bamboo_block stripped_~_wood ~_wood
+    mangrove_roots oak_leaves spruce_leaves birch_leaves jungle_leaves acacia_leaves cherry_leaves dark_oak_leaves pale_oak_leaves
+    mangrove_leaves red_poplar_leaves orange_poplar_leaves yellow_poplar_leaves bookshelf tnt short_grass fern dead_bush
+    short_dry_grass tall_dry_grass sunflower lilac rose_bush peony red_shrub tall_grass large_fern dandelion golden_dandelion poppy
+    open_eyeblossom closed_eyeblossom blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip pink_tulip oxeye_daisy
+    cornflower lily_of_the_valley torchflower pitcher_plant wither_rose pink_petals wildflowers leaf_litter cactus_flower #_wool
+    #_wool_stairs #_wool_slab vine coal_block hay_block target #_carpet pale_moss_block pale_moss_carpet pale_hanging_moss
+    dried_kelp_block bamboo scaffolding lectern composter sweet_berry_bush beehive bee_nest azalea_leaves flowering_azalea_leaves
+    cave_vines cave_vines_plant spore_blossom azalea flowering_azalea big_dripleaf big_dripleaf_stem small_dripleaf hanging_roots
+    glow_lichen firefly_bush bush ~_shelf bamboo_shelf straw_bed
+    """
+
+@derive(Copy)
+pub enum Rule {
+    Always
+    On(u64)
+    Tall(u64)
+    Crop(u64)
+    TallCrop(u64)
+    Propagule { below: u64, above: u64 }
+    SmallDripleaf { below: u64, wet: u64 }
+    BigDripleaf(u64)
+    DripleafStem(u64)
+    Mushroom(u64)
+    LilyPad(u64)
+    CactusFlower(u64)
+    Cactus(u64)
+    SugarCane { below: u64, beside: u64 }
+    Seagrass(u64)
+    TallSeagrass(u64)
+    SeaPickle
+    FullBelow
+    CenterBelow
+    RigidBelow
+    Plate
+    SolidBelow
+    NotFloating
+    Door
+    RedstoneWire
+    FullAbove
+    CenterAbove
+    SporeBlossom(u64)
+    Behind
+    SolidBehind
+    Cocoa(u64)
+    Attached
+    Bell(u64)
+    Lantern(u64)
+    Snow
+    Vine
+    Multiface
+    PaleCarpet
+    HangingMoss
+    Growing(Option<u64>)
+    ChorusPlant(u64)
+    ChorusFlower(u64)
+    Fire
+    Speleothem(u64)
+    BubbleColumn { up: u64, down: u64 }
+    Farmland(u64)
+    DirtPath
+    PistonHead
+    Scaffolding
+}
+
+pub struct Survival {
+    rules: Vec<Rule>
+    flammable: u64
+    big_dripleaf: minecraft.block.State
+    dripleaf_stem: minecraft.block.State
+    chorus_plant: minecraft.block.State
+    hopper: minecraft.block.State
+}
+
+pub fn Survival.new(mut t: minecraft.traits.Traits, s: minecraft.block.States) -> Survival
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let rules: Vec<Rule> = Vec.filled(s.blocks.len(), .Always)
+    let current: Rule = .Always
+    for line in RULES.lines() {
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            if word.ends_with(":") {
+                current = rule(mut t, s, word[0..word.len() - 1].clone())?
+                continue
+            }
+            for name in expand(word) { rules[s.block(s.intern(name))] = current }
+        }
+    }
+    let flammable = minecraft.block_tags.BlockSet.new(s)
+    for line in FLAMMABLE.lines() {
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            for name in expand(word) { flammable.add(s, s.block(s.intern(name))) }
+        }
+    }
+    t.sets.push(move flammable)
+    Survival {
+        rules: move rules, flammable: t.sets.len() - 1, big_dripleaf: s.intern("big_dripleaf"), dripleaf_stem: s.intern("big_dripleaf_stem")
+        chorus_plant: s.intern("chorus_plant"), hopper: s.intern("hopper")
+    }
+}
+
+pub fn expand(word: str) -> Vec<str> {
+    let names: Vec<str> = []
+    if word.contains("#") {
+        for color in COLORS { names.push(word.replace("#", color)) }
+    } else if word.contains("~") {
+        for wood in WOODS { names.push(word.replace("~", wood)) }
+    } else {
+        names.push(word.clone())
+    }
+    names
+}
+
+fn rule(mut t: minecraft.traits.Traits, s: minecraft.block.States, spec: str) -> Rule
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let parts = spec.split("=")
+    let sets: Vec<u64> = []
+    if parts.len() == 2 {
+        for tag in parts[1].split("+") { sets.push(t.tag(s, tag)?) }
+    }
+    let a = sets.get(0) ?? 0
+    let b = sets.get(1) ?? 0
+    let found: Rule = match parts[0] {
+        "on" => .On(a),
+        "tall" => .Tall(a),
+        "crop" => .Crop(a),
+        "tall_crop" => .TallCrop(a),
+        "propagule" => .Propagule { below: a, above: b },
+        "small_dripleaf" => .SmallDripleaf { below: a, wet: b },
+        "big_dripleaf" => .BigDripleaf(a),
+        "dripleaf_stem" => .DripleafStem(a),
+        "mushroom" => .Mushroom(a),
+        "lily_pad" => .LilyPad(a),
+        "cactus_flower" => .CactusFlower(a),
+        "cactus" => .Cactus(a),
+        "sugar_cane" => .SugarCane { below: a, beside: b },
+        "seagrass" => .Seagrass(a),
+        "tall_seagrass" => .TallSeagrass(a),
+        "sea_pickle" => .SeaPickle,
+        "full_below" => .FullBelow,
+        "center_below" => .CenterBelow,
+        "rigid_below" => .RigidBelow,
+        "plate" => .Plate,
+        "solid_below" => .SolidBelow,
+        "not_floating" => .NotFloating,
+        "door" => .Door,
+        "redstone_wire" => .RedstoneWire,
+        "full_above" => .FullAbove,
+        "center_above" => .CenterAbove,
+        "spore_blossom" => .SporeBlossom(a),
+        "behind" => .Behind,
+        "solid_behind" => .SolidBehind,
+        "cocoa" => .Cocoa(a),
+        "attached" => .Attached,
+        "bell" => .Bell(a),
+        "lantern" => .Lantern(a),
+        "snow" => .Snow,
+        "vine" => .Vine,
+        "multiface" => .Multiface,
+        "pale_carpet" => .PaleCarpet,
+        "hanging_moss" => .HangingMoss,
+        "growing" => .Growing(if sets.is_empty() { .None } else { .Some(a) }),
+        "chorus_plant" => .ChorusPlant(a),
+        "chorus_flower" => .ChorusFlower(a),
+        "fire" => .Fire,
+        "speleothem" => .Speleothem(a),
+        "bubble_column" => .BubbleColumn { up: a, down: b },
+        "farmland" => .Farmland(a),
+        "dirt_path" => .DirtPath,
+        "piston_head" => .PistonHead,
+        "scaffolding" => .Scaffolding,
+        _ => fail std.NotFound {},
+    }
+    found
+}
+
+pub const HORIZONTAL: [minecraft.block.Side; 4] = [
+    minecraft.block.Side.North, minecraft.block.Side.East, minecraft.block.Side.South, minecraft.block.Side.West,
+]
+
+pub fn step(side: minecraft.block.Side) -> minecraft.pos.Pos {
+    match side {
+        .Down => minecraft.pos.DOWN,
+        .Up => minecraft.pos.UP,
+        .North => minecraft.pos.NORTH,
+        .South => minecraft.pos.SOUTH,
+        .West => minecraft.pos.WEST,
+        .East => minecraft.pos.EAST,
+    }
+}
+
+pub fn opposite(side: minecraft.block.Side) -> minecraft.block.Side {
+    match side {
+        .Down => .Up,
+        .Up => .Down,
+        .North => .South,
+        .South => .North,
+        .West => .East,
+        .East => .West,
+    }
+}
+
+pub fn side_name(side: minecraft.block.Side) -> str {
+    match side {
+        .Down => "down",
+        .Up => "up",
+        .North => "north",
+        .South => "south",
+        .West => "west",
+        .East => "east",
+    }
+}
+
+pub fn side_in(s: minecraft.block.States, state: minecraft.block.State, property: str = "facing") -> minecraft.block.Side {
+    match s.get(state, property) ?? "north" {
+        "down" => .Down,
+        "up" => .Up,
+        "south" => .South,
+        "west" => .West,
+        "east" => .East,
+        _ => .North,
+    }
+}
+
+pub fn holds(s: minecraft.block.States, state: minecraft.block.State, property: str, value: str) -> bool {
+    match s.get(state, property) { .Some(found) => found == value, .None => false }
+}
+
+pub fn attaches(l: minecraft.level.Level, state: minecraft.block.State, side: minecraft.block.Side) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    s.sturdy(state, side, .Full) || s.full_collision(state)
+}
+
+pub fn vine_faces(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let updated = state
+    let above = l.get(p.above())
+    if holds(s, state, "up", "true") && !attaches(l, above, .Up) { updated = s.with(updated, "up", "false") }
+    for side in HORIZONTAL {
+        let name = side_name(side)
+        if !holds(s, state, name, "true") || attaches(l, l.get(p.plus(step(side))), opposite(side)) { continue }
+        if !(s.same_block(above, state) && holds(s, above, name, "true")) { updated = s.with(updated, name, "false") }
+    }
+    updated
+}
+
+pub fn has_faces(s: minecraft.block.States, state: minecraft.block.State) -> bool {
+    for side in ["down", "up", "north", "south", "west", "east"] {
+        if holds(s, state, side, "true") { return true }
+    }
+    false
+}
+
+fn hangs(l: minecraft.level.Level, p: minecraft.pos.Pos, unstable: u64) -> bool {
+    let above = l.get(p.above())
+    !l.traits.has(unstable, above) && l.terrain.generator.states.sturdy(above, .Down, .Center)
+}
+
+fn beside_support(l: minecraft.level.Level, p: minecraft.pos.Pos, side: minecraft.block.Side) -> bool {
+    l.terrain.generator.states.sturdy(l.get(p.plus(step(side))), opposite(side), .Full)
+}
+
+fn touches_top(s: minecraft.block.States, state: minecraft.block.State) -> bool {
+    if s.sturdy(state, .Up, .Full) { return true }
+    match s.kinds[s.blocks[s.block(state)].kind].family {
+        "leaves" | "shelf" | "door" | "ladder" | "wall_hanging_sign" | "fence" | "cauldron" | "layered_cauldron" | "dragon_egg" | "anvil"
+            | "hopper" | "chorus_flower" | "sniffer_egg" | "bamboo" | "composter" | "decorated_pot" => true,
+        "stairs" => holds(s, state, "half", "bottom"),
+        "trapdoor" => holds(s, state, "open", "true"),
+        "fence_gate" => holds(s, state, "open", "false"),
+        "wall" => {
+            if holds(s, state, "up", "true") { return true }
+            for side in HORIZONTAL {
+                if !holds(s, state, side_name(side), "none") { return true }
+            }
+            false
+        },
+        "chain" => holds(s, state, "axis", "y"),
+        "rod" | "lightning_rod" => side_in(s, state) == .Up || side_in(s, state) == .Down,
+        "amethyst_cluster" => side_in(s, state) == .Down,
+        "piston" => holds(s, state, "extended", "false") || side_in(s, state) != .Up,
+        "piston_head" => true,
+        "grindstone" => !holds(s, state, "face", "wall"),
+        "bell" => holds(s, state, "attachment", "floor") || holds(s, state, "attachment", "ceiling"),
+        "end_portal_frame" => holds(s, state, "eye", "true"),
+        "chorus_plant" => holds(s, state, "up", "true"),
+        "speleothem" => !(holds(s, state, "thickness", "tip") && holds(s, state, "vertical_direction", "up")),
+        _ => false,
+    }
+}
+
+pub fn Survival.burns(v: Survival, l: minecraft.level.Level, state: minecraft.block.State) -> bool {
+    l.traits.has(v.flammable, state) && !holds(l.terrain.generator.states, state, "waterlogged", "true")
+}
+
+pub fn scaffolding_distance(l: minecraft.level.Level, block: minecraft.block.State, p: minecraft.pos.Pos) -> i32 {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let below = l.get(p.below())
+    let distance: i32 = 7
+    if s.same_block(below, block) { distance = number_in(s, below, "distance") } else if s.sturdy(below, .Up, .Full) { return 0 }
+    for side in HORIZONTAL {
+        let beside = l.get(p.plus(step(side)))
+        if s.same_block(beside, block) { distance = std.num.min(distance, number_in(s, beside, "distance") + 1) }
+    }
+    distance
+}
+
+pub fn number_in(s: minecraft.block.States, state: minecraft.block.State, property: str) -> i32 {
+    (std.text.parse_i64(s.get(state, property) ?? "0") ?? 0).to_i32()
+}
+
+pub fn grows_up(s: minecraft.block.States, state: minecraft.block.State) -> bool {
+    let name = s.name(state)
+    name.starts_with("minecraft:kelp") || name.starts_with("minecraft:twisting")
+}
+
+pub fn same_growth(s: minecraft.block.States, a: minecraft.block.State, b: minecraft.block.State) -> bool {
+    s.same_block(a, b) || s.name(a) == "${s.name(b)}_plant" || s.name(b) == "${s.name(a)}_plant"
+}
+
+pub fn survives(l: minecraft.level.Level, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    let v: view Survival = l.survival
+    let t: view minecraft.traits.Traits = l.traits
+    let found = v.rules[s.block(state)]
+    if found is .Always { return true }
+    let below = l.get(p.below())
+    match found {
+        .Always => true,
+        .On(ground) => t.has(ground, below),
+        .Tall(ground) => if holds(s, state, "half", "upper") { stacked(s, state, below) } else { t.has(ground, below) },
+        .Crop(ground) => l.sky >= 8 && t.has(ground, below),
+        .TallCrop(ground) => {
+            if holds(s, state, "half", "upper") { stacked(s, state, below) } else { l.sky >= 8 && t.has(ground, below) }
+        },
+        .Propagule { below: ground, above: ceiling } => {
+            if holds(s, state, "hanging", "true") { t.has(ceiling, l.get(p.above())) } else { t.has(ground, below) }
+        },
+        .SmallDripleaf { below: ground, wet } => {
+            if holds(s, state, "half", "upper") { return stacked(s, state, below) }
+            t.has(ground, below) || (s.fluid(l.get(p)).kind == .Water && t.has(wet, below))
+        },
+        .BigDripleaf(ground) => s.same_block(below, state) || s.same_block(below, v.dripleaf_stem) || t.has(ground, below),
+        .DripleafStem(ground) => {
+            let above = l.get(p.above())
+            (s.same_block(below, state) || t.has(ground, below)) && (s.same_block(above, state) || s.same_block(above, v.big_dripleaf))
+        },
+        .Mushroom(anyway) => t.has(anyway, below) || (l.sky < 13 && s.solid_render(below)),
+        .LilyPad(ground) => (s.fluid(below).kind == .Water || t.has(ground, below)) && s.fluid(l.get(p)).kind == .Empty,
+        .CactusFlower(anyway) => t.has(anyway, below) || s.sturdy(below, .Up, .Center),
+        .Cactus(ground) => {
+            for side in HORIZONTAL {
+                let beside = l.get(p.plus(step(side)))
+                let kind = s.fluid(beside).kind
+                if s.legacy_solid(beside) || kind == .Lava || kind == .FlowingLava { return false }
+            }
+            let above = l.get(p.above())
+            let liquid = minecraft.traits.is_water(above) || minecraft.traits.is_lava(above) || s.name(above) == "minecraft:bubble_column"
+            (s.same_block(below, state) || t.has(ground, below)) && !liquid
+        },
+        .SugarCane { below: ground, beside: wet } => {
+            if s.same_block(below, state) { return true }
+            if !t.has(ground, below) { return false }
+            for side in HORIZONTAL {
+                let beside = l.get(p.below().plus(step(side)))
+                let kind = s.fluid(beside).kind
+                if kind == .Water || kind == .FlowingWater || t.has(wet, beside) { return true }
+            }
+            false
+        },
+        .Seagrass(never) => s.sturdy(below, .Up, .Full) && !t.has(never, below),
+        .TallSeagrass(never) => {
+            if holds(s, state, "half", "upper") { return stacked(s, state, below) }
+            let fluid = s.fluid(l.get(p))
+            s.sturdy(below, .Up, .Full) && !t.has(never, below) && (fluid.kind == .Water || fluid.kind == .FlowingWater) && fluid.amount == 8
+        },
+        .SeaPickle => touches_top(s, below),
+        .FullBelow => s.sturdy(below, .Up, .Full),
+        .CenterBelow => s.sturdy(below, .Up, .Center),
+        .RigidBelow => s.sturdy(below, .Up, .Rigid),
+        .Plate => s.sturdy(below, .Up, .Rigid) || s.sturdy(below, .Up, .Center),
+        .SolidBelow => s.legacy_solid(below),
+        .NotFloating => !below.is_air(),
+        .Door => if holds(s, state, "half", "lower") { s.sturdy(below, .Up, .Full) } else { s.same_block(below, state) },
+        .RedstoneWire => s.sturdy(below, .Up, .Full) || s.same_block(below, v.hopper),
+        .FullAbove => beside_support(l, p, .Up),
+        .CenterAbove => s.sturdy(l.get(p.above()), .Down, .Center),
+        .SporeBlossom(unstable) => {
+            let kind = s.fluid(l.get(p)).kind
+            hangs(l, p, unstable) && kind != .Water && kind != .FlowingWater
+        },
+        .Behind => beside_support(l, p, opposite(side_in(s, state))),
+        .SolidBehind => s.legacy_solid(l.get(p.plus(step(opposite(side_in(s, state)))))),
+        .Cocoa(trunk) => t.has(trunk, l.get(p.plus(step(side_in(s, state))))),
+        .Attached => match s.get(state, "face") ?? "" {
+            "ceiling" => beside_support(l, p, .Up),
+            "floor" => beside_support(l, p, .Down),
+            _ => beside_support(l, p, opposite(side_in(s, state))),
+        },
+        .Bell(unstable) => match s.get(state, "attachment") ?? "" {
+            "ceiling" => hangs(l, p, unstable),
+            "floor" => beside_support(l, p, .Down),
+            _ => beside_support(l, p, side_in(s, state)),
+        },
+        .Lantern(unstable) => if holds(s, state, "hanging", "true") { hangs(l, p, unstable) } else { s.sturdy(below, .Up, .Center) },
+        .Snow => t.holds_snow(s, below),
+        .Vine => has_faces(s, vine_faces(l, state, p)),
+        .Multiface => {
+            for side in SIDES {
+                if holds(s, state, side_name(side), "true") && !attaches(l, l.get(p.plus(step(side))), opposite(side)) { return false }
+            }
+            has_faces(s, state)
+        },
+        .PaleCarpet => if holds(s, state, "bottom", "true") { !below.is_air() } else { s.same_block(below, state) && holds(s, below, "bottom", "true") },
+        .HangingMoss => {
+            let above = l.get(p.above())
+            attaches(l, above, .Down) || s.same_block(above, state)
+        },
+        .Growing(never) => {
+            let up = grows_up(s, state)
+            let held = if up { below } else { l.get(p.above()) }
+            if never is .Some(set) {
+                if t.has(set, held) { return false }
+            }
+            same_growth(s, held, state) || s.sturdy(held, if up { .Up } else { .Down }, .Full)
+        },
+        .ChorusPlant(ground) => {
+            let crowded = !l.is_air(p.above()) && !below.is_air()
+            for side in HORIZONTAL {
+                let beside = p.plus(step(side))
+                if !s.same_block(l.get(beside), state) { continue }
+                if crowded { return false }
+                let under = l.get(beside.below())
+                if s.same_block(under, state) || t.has(ground, under) { return true }
+            }
+            s.same_block(below, state) || t.has(ground, below)
+        },
+        .ChorusFlower(ground) => {
+            if s.same_block(below, v.chorus_plant) || t.has(ground, below) { return true }
+            if !below.is_air() { return false }
+            let stems: i32 = 0
+            for side in HORIZONTAL {
+                let beside = l.get(p.plus(step(side)))
+                if s.same_block(beside, v.chorus_plant) { stems += 1 } else if !beside.is_air() { return false }
+            }
+            stems == 1
+        },
+        .Fire => {
+            if s.sturdy(below, .Up, .Full) { return true }
+            for d in minecraft.pos.DIRECTIONS {
+                if v.burns(l, l.get(p.plus(d))) { return true }
+            }
+            false
+        },
+        .Speleothem(group) => {
+            let tip = side_in(s, state, "vertical_direction")
+            let behind = l.get(p.plus(step(opposite(tip))))
+            s.sturdy(behind, tip, .Full) || (s.same_block(behind, state) && t.has(group, behind) && side_in(s, behind, "vertical_direction") == tip)
+        },
+        .BubbleColumn { up, down } => s.same_block(below, state) || t.has(up, below) || t.has(down, below),
+        .Farmland(anyway) => {
+            let above = l.get(p.above())
+            !s.legacy_solid(above) || t.has(anyway, above)
+        },
+        .DirtPath => {
+            let above = l.get(p.above())
+            !s.legacy_solid(above) || s.kinds[s.blocks[s.block(above)].kind].family == "fence_gate"
+        },
+        .PistonHead => {
+            let facing = side_in(s, state)
+            let base = l.get(p.plus(step(opposite(facing))))
+            let wanted = if holds(s, state, "type", "sticky") { "minecraft:sticky_piston" } else { "minecraft:piston" }
+            let name = s.name(base)
+            side_in(s, base) == facing && ((name == wanted && holds(s, base, "extended", "true")) || name == "minecraft:moving_piston")
+        },
+        .Scaffolding => scaffolding_distance(l, state, p) < 7,
+    }
+}
+
+pub const SIDES: [minecraft.block.Side; 6] = [
+    minecraft.block.Side.Down, minecraft.block.Side.Up, minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West,
+    minecraft.block.Side.East,
+]
+
+fn stacked(s: minecraft.block.States, state: minecraft.block.State, below: minecraft.block.State) -> bool {
+    s.same_block(below, state) && holds(s, below, "half", "lower")
+}

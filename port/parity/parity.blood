@@ -224,5 +224,6 @@ pub fn run(args: Vec<str>)
     minecraft.structures_parity.dump(mut b, args[0])?
     minecraft.shapes_parity.dump(mut b)
     minecraft.player_parity.dump(mut b, args[0])?
+    minecraft.survival_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "providers.txt"))?)?
     std.sys.Stdio.write_out(b)?
 }

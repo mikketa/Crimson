@@ -42,8 +42,11 @@ fn Loader.normal_noise(l: Loader, id: str) -> minecraft.synth.NormalNoise
 {
     let text = l.read("noise", id)?
     let bytes = std.bytes.of_str(text)
-    let c = std.json.Cursor.new(bytes)
-    if !c.bool_or("normalize", true)? { fail Unsupported { what: "noise without normalize: $id" } }
+    noise_of(std.json.Cursor.new(bytes), id)?
+}
+
+pub fn noise_of(c: std.json.Cursor, name: str) -> minecraft.synth.NormalNoise fails { std.json.Bad, Unsupported } {
+    if !c.bool_or("normalize", true)? { fail Unsupported { what: "noise without normalize: $name" } }
     let modifiers: Vec<f64> = []
     if c.get_field("amplitude_modifiers")? is .Some(list) {
         let items = list

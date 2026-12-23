@@ -1,0 +1,190 @@
+// The block state providers that vegetation uses: noises, random or copied properties, and random directions.
+namespace minecraft.recipes
+
+pub struct NoiseStates {
+    noise: minecraft.synth.NoiseStack
+    scale: f32
+    states: Vec<minecraft.block.State>
+    low: Vec<minecraft.block.State>
+    threshold: f32
+    high_chance: f32
+    fallback: minecraft.block.State
+    slow: Vec<minecraft.synth.NoiseStack>
+    slow_scale: f32
+    least: i32
+    most: i32
+}
+
+@derive(Copy)
+pub enum LateProvider {
+    Noise(u64)
+    NoiseThreshold(u64)
+    DualNoise(u64)
+    RandomNumber { source: u64, property: u64, values: u64 }
+    Rotated { source: u64, side: Option<minecraft.block.Side> }
+    Copied(u64)
+}
+
+fn state_list(s: minecraft.block.States, c: std.json.Cursor) -> Vec<minecraft.block.State> fails { std.json.Bad, std.NotFound } {
+    let states: Vec<minecraft.block.State> = []
+    let entries = c
+    while entries.next_elem()? is .Some(entry) { states.push(s.read(entry)?) }
+    states
+}
+
+fn seeded_noise(c: std.json.Cursor, seed: i64) -> minecraft.synth.NoiseStack
+    fails { std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let random = minecraft.random.RandomSource.legacy(seed)
+    minecraft.density_json.noise_of(c, "of a state provider")?.create(mut random)
+}
+
+fn variety(c: std.json.Cursor) -> (i32, i32) fails { std.json.Bad } {
+    match c.kind()? {
+        .Array => (c.index(0)?.as_i64()?.to_i32(), c.index(1)?.as_i64()?.to_i32()),
+        .Object => (whole(c, "min_inclusive")?, whole(c, "max_inclusive")?),
+        _ => (c.as_i64()?.to_i32(), c.as_i64()?.to_i32()),
+    }
+}
+
+fn Recipes.noise_states(mut r: Recipes, s: minecraft.block.States, c: std.json.Cursor) -> u64
+    fails { std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let seed = c.field("seed")?.as_i64()?
+    let n = NoiseStates {
+        noise: seeded_noise(c.field("noise")?, seed)?, scale: number(c, "scale")?, states: [], low: [], threshold: 0.0, high_chance: 0.0
+        fallback: minecraft.block.AIR, slow: [], slow_scale: 0.0, least: 0, most: 0
+    }
+    if c.get_field("threshold")?.is_some() {
+        n.threshold = number(c, "threshold")?
+        n.high_chance = number(c, "high_chance")?
+        n.fallback = s.read(c.field("default_state")?)?
+        n.low = state_list(s, c.field("low_states")?)?
+        n.states = state_list(s, c.field("high_states")?)?
+    } else {
+        n.states = state_list(s, c.field("states")?)?
+    }
+    if c.get_field("slow_noise")? is .Some(slow) {
+        n.slow.push(seeded_noise(slow, seed)?)
+        n.slow_scale = number(c, "slow_scale")?
+        let range = variety(c.field("variety")?)?
+        n.least = range.0
+        n.most = range.1
+    }
+    r.noises.push(move n)
+    r.noises.len() - 1
+}
+
+fn Recipes.late_provider(mut r: Recipes, mut l: minecraft.level.Level, kind: str, c: std.json.Cursor) -> LateProvider
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let found: LateProvider = match kind {
+        "minecraft:noise" => .Noise(r.noise_states(l.terrain.generator.states, c)?),
+        "minecraft:noise_threshold" => .NoiseThreshold(r.noise_states(l.terrain.generator.states, c)?),
+        "minecraft:dual_noise" => .DualNoise(r.noise_states(l.terrain.generator.states, c)?),
+        "minecraft:randomized_int" => {
+            let source = r.provider_field(mut l, c, "source")?
+            let values = r.int_field(c, "values")?
+            r.names.push(c.field("property")?.as_str()?.clone())
+            .RandomNumber { source: source, property: r.names.len() - 1, values: values }
+        },
+        "minecraft:rotated" => {
+            let source = r.provider_field(mut l, c, "state")?
+            let side: Option<minecraft.block.Side> = match c.get_field("direction")? {
+                .Some(name) => .Some(side_of(name.as_str()?)?),
+                .None => .None,
+            }
+            .Rotated { source: source, side: side }
+        },
+        "minecraft:copy_properties" => .Copied(r.provider_field(mut l, c, "source")?),
+        _ => fail unsupported("block state provider $kind"),
+    }
+    found
+}
+
+fn pick_state(states: Vec<minecraft.block.State>, noise: f32) -> minecraft.block.State {
+    let raw = (1.0f32 + noise) / 2.0
+    let placed = if raw < 0.0 { 0.0f32 } else if raw > 0.9999 { 0.9999f32 } else { raw }
+    states[(placed * states.len().to_f32()).to_u64()]
+}
+
+fn noise_at(n: minecraft.synth.NoiseStack, p: minecraft.pos.Pos, scale: f32) -> f32 {
+    n.get(p.x.to_f64() * scale.to_f64(), p.y.to_f64() * scale.to_f64(), p.z.to_f64() * scale.to_f64())
+}
+
+fn NoiseStates.slow_at(n: NoiseStates, p: minecraft.pos.Pos) -> f32 {
+    n.slow[0].get((p.x.to_f32() * n.slow_scale).to_f64(), (p.y.to_f32() * n.slow_scale).to_f64(), (p.z.to_f32() * n.slow_scale).to_f64())
+}
+
+fn any_state(states: Vec<minecraft.block.State>, mut random: minecraft.random.RandomSource) -> minecraft.block.State {
+    states[random.next_int_bounded(states.len().to_i32()).to_u64()]
+}
+
+pub fn with_property(
+    s: minecraft.block.States, state: minecraft.block.State, property: str, count: u64, value: str,
+) -> minecraft.block.State {
+    for p in s.properties(state) {
+        if p.name == property && p.values.len() == count { return s.try_with(state, property, value) ?? state }
+    }
+    state
+}
+
+pub fn copied(s: minecraft.block.States, from: minecraft.block.State, to: minecraft.block.State) -> minecraft.block.State {
+    let state = to
+    for p in s.properties(from) {
+        for q in s.properties(to) {
+            if q.name == p.name && q.values == p.values { state = s.try_with(state, p.name, s.get(from, p.name) ?? "") ?? state }
+        }
+    }
+    state
+}
+
+fn Recipes.late_state(
+    r: Recipes, l: minecraft.level.Level, mut random: minecraft.random.RandomSource, provider: LateProvider, p: minecraft.pos.Pos,
+) -> minecraft.block.State {
+    let s: view minecraft.block.States = l.terrain.generator.states
+    match provider {
+        .Noise(id) => pick_state(r.noises[id].states, noise_at(r.noises[id].noise, p, r.noises[id].scale)),
+        .NoiseThreshold(id) => {
+            let n: view NoiseStates = r.noises[id]
+            if noise_at(n.noise, p, n.scale) < n.threshold { return any_state(n.low, mut random) }
+            if random.next_float() < n.high_chance { any_state(n.states, mut random) } else { n.fallback }
+        },
+        .DualNoise(id) => {
+            let n: view NoiseStates = r.noises[id]
+            let factor = (n.slow_at(p).to_f64() + 1.0) / 2.0
+            let least = n.least.to_f64()
+            let most = (n.most + 1).to_f64()
+            let count = if factor < 0.0 { least } else if factor > 1.0 { most } else { least + factor * (most - least) }
+            let possible: Vec<minecraft.block.State> = []
+            for i in 0..count.to_i32() { possible.push(pick_state(n.states, n.slow_at(p.offset(i * 54545, 0, i * 34234)))) }
+            pick_state(possible, noise_at(n.noise, p, n.scale))
+        },
+        .RandomNumber { source, property, values } => {
+            let state = r.provided_state(l, mut random, source, p)
+            for q in s.properties(state) {
+                if q.name != r.names[property] || q.values[0].byte(0) < '0' || q.values[0].byte(0) > '9' { continue }
+                let value = r.sample(mut random, values)
+                return s.with(state, q.name, "$value")
+            }
+            state
+        },
+        .Rotated { source, side } => {
+            let to = match side {
+                .Some(fixed) => fixed,
+                .None => minecraft.survival.SIDES[random.next_int_bounded(6).to_u64()],
+            }
+            let state = r.provided_state(l, mut random, source, p)
+            let name = minecraft.survival.side_name(to)
+            let axis = match to {
+                .Down | .Up => "y",
+                .North | .South => "z",
+                .West | .East => "x",
+            }
+            let turned = with_property(s, with_property(s, state, "axis", 3, axis), "facing", 6, name)
+            if axis == "y" { turned } else { with_property(s, turned, "facing", 4, name) }
+        },
+        .Copied(source) => copied(s, l.get(p), r.provided_state(l, mut random, source, p)),
+    }
+}
