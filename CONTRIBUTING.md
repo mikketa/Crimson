@@ -158,6 +158,9 @@ To check that our shaders give the same pixels as the client's own:
 | [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
 | [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
 | [`play/loot`](port/play/loot.blood) | Block loot, tools and their wear, experience | Enchantments, explosions, item components |
+| [`mobs/creature`](port/mobs/creature.blood) | The tick of cows, pigs, sheep and chickens: [health, armor, blows, knockback, effects, death](port/mobs/life.blood), [loot](port/mobs/spoils.blood), [walking, swimming, falling, pushing](port/mobs/gait.blood), air, fire, frost, growing up | See [below](#what-creatures-dont-do-yet) |
+| [`mobs/path`](port/mobs/path.blood) | Path finding of walkers, and [following a path](port/mobs/navigate.blood) with the controls that move, look, jump and turn the body | Swimmers, fliers, climbers |
+| [`mobs/goals`](port/mobs/goals.blood) | Goals and their priorities: floating, panicking, breeding, following food, following parents, grazing, strolling, looking around; [breeding, wool and eggs](port/mobs/farm.blood) | Targets, attacks, creatures that use a brain |
 | [`play/menus/item_stack`](port/play/menus/item_stack.blood) | Stacks with all their components, how they compare and stack, bundles, NBT | What most components do. They are kept as they were |
 | [`play/menus/crafting`](port/play/menus/crafting.blood) | Every crafting, smelting, blasting, smoking, campfire and stonecutting recipe, with what is left in the grid | Brewing, the smithing table, extending a map |
 | [`play/menus/menu`](port/play/menus/menu.blood) | Every kind of click in the menus of the player, the crafting table, chests, barrels, shulker boxes and furnaces | Drawing, the recipe book, statistics, using them in a world |
@@ -193,6 +196,15 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/sound/events`](port/client/sound/events.blood) | [Sounds of every block](port/client/sound/blocks.blood), doors, levers and other changes, [steps, falls, swimming](port/client/sound/steps.blood), [fire, lava, water, rain, plants](port/client/sound/nature.blood) | Creaking hearts, dripping dripstone |
 | [`client/sound/mixer`](port/client/sound/mixer.blood) | Stereo mix like OpenAL Soft: direction, distance, pitch, fades | HRTF, the exact curve of its limiter above full scale |
 | [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, the hands, crosshair and hotbar, saved worlds, offline mode for developers | Account, menus, sounds, particles, moving entities, other block entities |
+
+## What creatures don't do yet
+
+- Only cows, pigs, sheep and chickens live. Monsters, natural spawning and the survival of the player (health, hunger, death) aren't ported.
+- The player is only a place that they look at and follow. Creatures and players don't push each other, and a click doesn't reach a creature: feeding and shearing are functions that nothing calls yet.
+- Milking, saddles, riding, leashes, name tags, equipment, lightning and the golden dandelion that stops growth.
+- Effects are speed, slowness, jump boost, regeneration, resistance, fire resistance, water breathing, poison, wither, absorption, levitation, slow falling, healing and harming. The game ticks the effects of one creature in an order that changes from run to run; the port keeps the order of the registry.
+- Saving writes only the part that every entity shares, and creatures aren't read back.
+- Sounds, particles and vibrations aren't emitted. What they draw from the random sources is.
 
 ## Blocks that don't react yet
 
