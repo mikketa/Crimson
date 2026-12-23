@@ -1,0 +1,252 @@
+// Port of what the pieces of net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces build (postProcess).
+// A piece builds nothing in a chunk where it would touch water or lava, or in the biomes of the tag mineshaft_blocking (the deep dark).
+namespace minecraft.mineshaft_blocks
+
+const LOOT: str = "minecraft:chests/abandoned_mineshaft"
+const DEEPEST_PILLAR: i32 = 20
+const LONGEST_CHAIN: i32 = 50
+const FALLING: [str; 7] = ["sand", "red_sand", "gravel", "anvil", "chipped_anvil", "damaged_anvil", "dragon_egg"]
+
+struct Wood { planks: str, log: str, fence: str }
+
+fn wood(mesa: bool) -> Wood {
+    if mesa { Wood { planks: "dark_oak_planks", log: "dark_oak_log", fence: "dark_oak_fence" } } else {
+        Wood { planks: "oak_planks", log: "oak_log", fence: "oak_fence" }
+    }
+}
+
+fn liquid(l: minecraft.level.Level, x: i32, y: i32, z: i32) -> bool {
+    let found = l.get(minecraft.pos.at(x, y, z))
+    if !found.is_fluid() { return false }
+    let name = l.terrain.generator.states.name(found)
+    name == "minecraft:water" || name == "minecraft:lava" || name == "minecraft:bubble_column"
+}
+
+fn blocked(l: minecraft.level.Level, box: minecraft.structure_template.Box, area: minecraft.structure_template.Box) -> bool {
+    let x0 = std.num.max(box.min_x - 1, area.min_x)
+    let y0 = std.num.max(box.min_y - 1, area.min_y)
+    let z0 = std.num.max(box.min_z - 1, area.min_z)
+    let x1 = std.num.min(box.max_x + 1, area.max_x)
+    let y1 = std.num.min(box.max_y + 1, area.max_y)
+    let z1 = std.num.min(box.max_z + 1, area.max_z)
+    let biome = l.biome(minecraft.pos.at((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2))
+    if l.terrain.biomes.list[biome].name == "minecraft:deep_dark" { return true }
+    for x in x0..=x1 {
+        for z in z0..=z1 { if liquid(l, x, y0, z) || liquid(l, x, y1, z) { return true } }
+    }
+    for y in y0..=y1 {
+        for x in x0..=x1 { if liquid(l, x, y, z0) || liquid(l, x, y, z1) { return true } }
+        for z in z0..=z1 { if liquid(l, x0, y, z) || liquid(l, x1, y, z) { return true } }
+    }
+    false
+}
+
+fn solid_top(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool { l.terrain.generator.states.sturdy(l.get(p), .Up, .Full) }
+
+fn floor(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, w: Wood, x: i32, y: i32, z: i32) {
+    if !f.is_inside(l, x, y, z) { return }
+    let p = f.at(x, y, z)
+    if solid_top(l, p) { return }
+    let planks = minecraft.structure_piece.state(l, w.planks)
+    let _ = l.set(p, planks)
+}
+
+fn maybe(
+    f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, chance: f32, x: i32, y: i32, z: i32,
+    name: str,
+) {
+    if random.next_float() >= chance { return }
+    let placed = minecraft.structure_piece.state(l, name)
+    f.set(mut l, x, y, z, placed)
+}
+
+pub fn place(
+    mut p: minecraft.mineshaft.Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource,
+    area: minecraft.structure_template.Box,
+) {
+    if blocked(l, p.box, area) { return }
+    let w = wood(p.mesa)
+    let f = minecraft.structure_piece.Frame {
+        box: p.box, area: area, facing: p.side(), keeps: [w.planks.clone(), w.log.clone(), w.fence.clone(), "iron_chain"]
+    }
+    match p.room {
+        .Hall => hall(p, f, mut l),
+        .Corridor => corridor(mut p, f, mut l, mut random, w),
+        .Crossing => crossing(p, f, mut l, w),
+        .Stairs => stairs(f, mut l),
+    }
+}
+
+fn hall(p: minecraft.mineshaft.Piece, f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let b = p.box
+    let cave = l.traits.cave_air
+    f.fill(mut l, [b.min_x, b.min_y + 1, b.min_z, b.max_x, std.num.min(b.min_y + 3, b.max_y), b.max_z], cave, cave)
+    for e in p.entrances { f.fill(mut l, [e.min_x, e.max_y - 2, e.min_z, e.max_x, e.max_y, e.max_z], cave, cave) }
+    f.dome(mut l, [b.min_x, b.min_y + 4, b.min_z, b.max_x, b.max_y, b.max_z], cave, false)
+}
+
+fn stairs(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level) {
+    let cave = l.traits.cave_air
+    f.fill(mut l, [0, 5, 0, 2, 7, 1], cave, cave)
+    f.fill(mut l, [0, 0, 7, 2, 2, 8], cave, cave)
+    for i in 0..5i32 { f.fill(mut l, [0, 5 - i - (if i < 4 { 1 } else { 0 }), 2 + i, 2, 7 - i, 2 + i], cave, cave) }
+}
+
+fn crossing(p: minecraft.mineshaft.Piece, f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, w: Wood) {
+    let b = p.box
+    let cave = l.traits.cave_air
+    let planks = minecraft.structure_piece.state(l, w.planks)
+    if b.y_span() > 3 {
+        f.fill(mut l, [b.min_x + 1, b.min_y, b.min_z, b.max_x - 1, b.min_y + 2, b.max_z], cave, cave)
+        f.fill(mut l, [b.min_x, b.min_y, b.min_z + 1, b.max_x, b.min_y + 2, b.max_z - 1], cave, cave)
+        f.fill(mut l, [b.min_x + 1, b.max_y - 2, b.min_z, b.max_x - 1, b.max_y, b.max_z], cave, cave)
+        f.fill(mut l, [b.min_x, b.max_y - 2, b.min_z + 1, b.max_x, b.max_y, b.max_z - 1], cave, cave)
+        f.fill(mut l, [b.min_x + 1, b.min_y + 3, b.min_z + 1, b.max_x - 1, b.min_y + 3, b.max_z - 1], cave, cave)
+    } else {
+        f.fill(mut l, [b.min_x + 1, b.min_y, b.min_z, b.max_x - 1, b.max_y, b.max_z], cave, cave)
+        f.fill(mut l, [b.min_x, b.min_y, b.min_z + 1, b.max_x, b.max_y, b.max_z - 1], cave, cave)
+    }
+    for x in [b.min_x + 1, b.max_x - 1] {
+        for z in [b.min_z + 1, b.max_z - 1] {
+            if !f.get(l, x, b.max_y + 1, z).is_air() { f.fill(mut l, [x, b.min_y, z, x, b.max_y, z], planks, cave) }
+        }
+    }
+    for x in b.min_x..=b.max_x {
+        for z in b.min_z..=b.max_z { floor(f, mut l, w, x, b.min_y - 1, z) }
+    }
+}
+
+fn corridor(
+    mut p: minecraft.mineshaft.Piece, f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource,
+    w: Wood,
+) {
+    let end = p.sections * 5 - 1
+    let cave = l.traits.cave_air
+    f.fill(mut l, [0, 0, 0, 2, 1, end], cave, cave)
+    f.scatter(mut l, mut random, 0.8, [0, 2, 0, 2, 2, end], cave, cave, false, false)
+    if p.spider {
+        let web = minecraft.structure_piece.state(l, "cobweb")
+        f.scatter(mut l, mut random, 0.6, [0, 0, 0, 2, 1, end], web, cave, false, true)
+    }
+    for section in 0..p.sections {
+        let z = 2 + section * 5
+        support(f, mut l, mut random, w, z)
+        for step in [-1i32, 1, -2, 2] {
+            for x in [0i32, 2] { web(f, mut l, mut random, if step.abs() == 1 { 0.1 } else { 0.05 }, x, z + step) }
+        }
+        if random.next_int_bounded(100) == 0 { cart(f, mut l, mut random, 2, z - 1) }
+        if random.next_int_bounded(100) == 0 { cart(f, mut l, mut random, 0, z + 1) }
+        if p.spider && !p.spawner_placed {
+            let at = z - 1 + random.next_int_bounded(3)
+            let q = f.at(1, 0, at)
+            if f.has(q) && f.is_inside(l, 1, 0, at) {
+                p.spawner_placed = true
+                minecraft.structure_piece.spawner(mut l, q, "cave_spider")
+            }
+        }
+    }
+    for x in 0..=2i32 {
+        for z in 0..=end { floor(f, mut l, w, x, -1, z) }
+    }
+    beams(f, mut l, w, 2)
+    if p.sections > 1 { beams(f, mut l, w, end - 2) }
+    if p.rails { rails(f, mut l, mut random, end) }
+}
+
+fn rails(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, end: i32) {
+    for z in 0..=end {
+        let below = f.get(l, 1, -1, z)
+        if below.is_air() || !l.terrain.generator.states.solid_render(below) { continue }
+        let chance: f32 = if f.is_inside(l, 1, 0, z) { 0.7 } else { 0.9 }
+        maybe(f, mut l, mut random, chance, 1, 0, z, "rail[shape=north_south]")
+    }
+}
+
+fn support(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, w: Wood, z: i32) {
+    for x in 0..=2i32 { if f.get(l, x, 3, z).is_air() { return } }
+    let cave = l.traits.cave_air
+    let planks = minecraft.structure_piece.state(l, w.planks)
+    let left = minecraft.structure_piece.state(l, "${w.fence}[west=true]")
+    let right = minecraft.structure_piece.state(l, "${w.fence}[east=true]")
+    f.fill(mut l, [0, 0, z, 0, 1, z], left, cave)
+    f.fill(mut l, [2, 0, z, 2, 1, z], right, cave)
+    if random.next_int_bounded(4) == 0 {
+        f.set(mut l, 0, 2, z, planks)
+        f.set(mut l, 2, 2, z, planks)
+        return
+    }
+    f.fill(mut l, [0, 2, z, 2, 2, z], planks, cave)
+    maybe(f, mut l, mut random, 0.05, 1, 2, z - 1, "wall_torch[facing=south]")
+    maybe(f, mut l, mut random, 0.05, 1, 2, z + 1, "wall_torch[facing=north]")
+}
+
+fn web(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, chance: f32, x: i32, z: i32) {
+    if !f.is_inside(l, x, 2, z) || random.next_float() >= chance { return }
+    let p = f.at(x, 2, z)
+    let walls: i32 = 0
+    for side in minecraft.structure_piece.SIDES {
+        let q = p.plus(minecraft.survival.step(side))
+        if f.has(q) && l.terrain.generator.states.sturdy(l.get(q), minecraft.survival.opposite(side), .Full) { walls += 1 }
+    }
+    if walls < 2 { return }
+    let placed = minecraft.structure_piece.state(l, "cobweb")
+    f.set(mut l, x, 2, z, placed)
+}
+
+fn cart(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, x: i32, z: i32) {
+    let p = f.at(x, 0, z)
+    if !f.has(p) || !l.is_air(p) || l.is_air(p.below()) { return }
+    let rail = minecraft.structure_piece.state(l, if random.next_boolean() { "rail[shape=north_south]" } else { "rail[shape=east_west]" })
+    f.set(mut l, x, 0, z, rail)
+    minecraft.structure_piece.minecart(mut l, p, LOOT, random.next_long())
+}
+
+fn beams(f: minecraft.structure_piece.Frame, mut l: minecraft.level.Level, w: Wood, z: i32) {
+    for x in [0i32, 2] {
+        let p = f.at(x, -1, z)
+        if f.has(p) && minecraft.structure_piece.named(l, p, w.planks) { hold(mut l, w, p) }
+    }
+}
+
+fn column(mut l: minecraft.level.Level, p: minecraft.pos.Pos, low: i32, end: i32, name: str) {
+    let placed = minecraft.structure_piece.state(l, name)
+    for y in low..end { let _ = l.set(p.with_y(y), placed) }
+}
+
+fn hangs(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
+    let name = l.terrain.generator.states.name(l.get(p))
+    let own = name[10..name.len()]
+    if own.ends_with("_concrete_powder") { return false }
+    for falling in FALLING { if own == falling { return false } }
+    minecraft.survival.survives(l, minecraft.structure_piece.state(l, "lantern[hanging=true]"), p.below())
+}
+
+fn hold(mut l: minecraft.level.Level, w: Wood, p: minecraft.pos.Pos) {
+    let lowest = l.terrain.generator.world_min_y
+    let highest = lowest + l.terrain.generator.world_height - 1
+    let down = true
+    let up = true
+    let far: i32 = 1
+    while down || up {
+        if down {
+            let q = p.below(far)
+            let empty = minecraft.structure_piece.gives_way(l, q) && !minecraft.structure_piece.named(l, q, "lava")
+            if !empty && solid_top(l, q) {
+                column(mut l, p, q.y + 1, p.y, w.log)
+                return
+            }
+            down = far <= DEEPEST_PILLAR && empty && q.y > lowest + 1
+        }
+        if up {
+            let q = p.above(far)
+            let empty = minecraft.structure_piece.gives_way(l, q)
+            if !empty && hangs(l, q) {
+                column(mut l, p, p.y + 1, p.y + 2, w.fence)
+                column(mut l, p, p.y + 2, q.y, "iron_chain")
+                return
+            }
+            up = far <= LONGEST_CHAIN && empty && q.y < highest
+        }
+        far += 1
+    }
+}

@@ -1,8 +1,9 @@
 // The blocks of structures, in the same order as tools/StructureBlocksOracle.java: every state turned and mirrored, then real starts
-// from parity/structure_blocks.txt (world, chunk, most chunks), placed chunk after chunk on a made-up ground with holes, water and lava, near the height of the structure.
+// from parity/structure_blocks.txt (world, chunk, most chunks), placed chunk after chunk on a made-up ground with holes, water and lava, near the
+// height of the structure. With "dry" at the end of the line, the ground buries most of the structure and only one chunk in four has fluids.
 namespace minecraft.structure_blocks_parity
 
-struct Spot { x: i32, z: i32, most: i32 }
+struct Spot { x: i32, z: i32, most: i32, dry: bool }
 
 const WORLDS: [str; 3] = ["minecraft:overworld", "minecraft:nether", "minecraft:end"]
 fn dump_turns(mut b: std.bytes.Bytes) {
@@ -36,12 +37,13 @@ fn ground(s: minecraft.block.States) -> [minecraft.block.State; 8] {
     ]
 }
 
-fn build(mut l: minecraft.level.Level, x: i32, z: i32, middle: i32) {
+fn build(mut l: minecraft.level.Level, x: i32, z: i32, middle: i32, dry: bool) {
     let g: view minecraft.generator.Generator = l.terrain.generator
     let chunk = minecraft.chunk.Chunk.new(x, z, g.world_min_y, g.world_height)
     let kinds = ground(g.states)
     let grass = g.states.intern("grass_block")
-    let pool = noise(x, 77, z) % 4
+    let drained = dry && noise(x, 78, z) % 4 != 0
+    let pool = if drained { 2 } else { noise(x, 77, z) % 4 }
     let low = std.num.max(g.world_min_y, middle - 20)
     for bz in 0..16i32 {
         for bx in 0..16i32 {
@@ -50,6 +52,7 @@ fn build(mut l: minecraft.level.Level, x: i32, z: i32, middle: i32) {
             let top = middle - 2 + (noise(wx, 1000, wz) % 5).to_i32()
             for y in low..=middle + 3 {
                 let state = kinds[(noise(wx, y >> 2, wz) % 8).to_u64()]
+                if drained && state.is_fluid() { state = minecraft.block.AIR }
                 if y == top { state = grass }
                 if y > top { state = if pool == 0 { minecraft.block.WATER } else if pool == 1 && y <= middle { minecraft.block.LAVA } else { minecraft.block.AIR } }
                 let i = chunk.index(bx, y, bz)
@@ -141,8 +144,9 @@ fn dump_start(mut b: std.bytes.Bytes, p: minecraft.structure_placer.Placer, mut 
         let random = minecraft.random.RandomSource.worldgen(0)
         minecraft.parity.line(mut b, "placed_start", minecraft.features_parity.text_hash(name))
         l.clear()
+        let middle = box.min_y + (box.max_y - box.min_y) * (if spot.dry { 3 } else { 1 }) / 4
         for x in (box.min_x >> 4) - 2..=(box.max_x >> 4) + 2 {
-            for z in (box.min_z >> 4) - 2..=(box.max_z >> 4) + 2 { build(mut l, x, z, box.min_y + (box.max_y - box.min_y) / 4) }
+            for z in (box.min_z >> 4) - 2..=(box.max_z >> 4) + 2 { build(mut l, x, z, middle, spot.dry) }
         }
         let done: i32 = 0
         for x in box.min_x >> 4..=box.max_x >> 4 {
@@ -191,8 +195,8 @@ fn dump_starts(mut b: std.bytes.Bytes, root: str, starts: str)
         }
         for line in starts.lines() {
             let words = line.trim().split(" ")
-            if words.len() != 4 || number(words[0]).to_u64() != world { continue }
-            dump_start(mut b, p, mut l, r, Spot { x: number(words[1]), z: number(words[2]), most: number(words[3]) })
+            if words.len() < 4 || number(words[0]).to_u64() != world { continue }
+            dump_start(mut b, p, mut l, r, Spot { x: number(words[1]), z: number(words[2]), dry: words.len() > 4, most: number(words[3]) })
         }
     }
 }

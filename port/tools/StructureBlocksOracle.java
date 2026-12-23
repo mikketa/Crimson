@@ -1,5 +1,5 @@
 // Prints the blocks of structures placed by Minecraft's own classes, in the same order as parity/structure_blocks.blood.
-// Features that aren't ported do nothing in the template pools. No structure reaches the one with mega_jungle_tree_checked.
+// No structure reaches the pool feature mega_jungle_tree_checked.
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -24,10 +24,6 @@ import net.minecraft.world.level.levelgen.structure.pools.*;
 class StructureBlocksOracle {
     static final List<ResourceKey<LevelStem>> WORLDS = List.of(LevelStem.OVERWORLD, LevelStem.NETHER, LevelStem.END);
     static final List<ResourceKey<Level>> LEVELS = List.of(Level.OVERWORLD, Level.NETHER, Level.END);
-    static final Set<String> PORTED = Set.of(
-        "bamboo_in_structure", "flower_plain", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon",
-        "pile_pumpkin", "pile_snow", "sculk_patch_ancient_city");
-    static final Map<FeaturePoolElement, Holder<PlacedFeature>> UNPORTED = new IdentityHashMap<>();
     static net.minecraft.core.RegistryAccess registries;
     static final Map<Long, ProtoChunk> CHUNKS = new LinkedHashMap<>();
 
@@ -64,17 +60,19 @@ class StructureBlocksOracle {
         return (h ^ h >>> 15) * (int) 2654435761L >>> 16;
     }
 
-    static void build(ServerLevel level, int x, int z, int middle) {
+    static void build(ServerLevel level, int x, int z, int middle, boolean dry) {
         ProtoChunk c = new ProtoChunk(new ChunkPos(x, z), UpgradeData.EMPTY, level, PalettedContainerFactory.create(level.registryAccess()), null);
         BlockState air = Blocks.AIR.defaultBlockState(), water = Blocks.WATER.defaultBlockState(), lava = Blocks.LAVA.defaultBlockState();
         BlockState stone = Blocks.STONE.defaultBlockState();
         BlockState[] kinds = {air, water, lava, Blocks.GRAVEL.defaultBlockState(), Blocks.DIRT.defaultBlockState(), Blocks.DEEPSLATE.defaultBlockState(), stone, stone};
-        int pool = noise(x, 77, z) % 4;
+        boolean drained = dry && noise(x, 78, z) % 4 != 0;
+        int pool = drained ? 2 : noise(x, 77, z) % 4;
         for (int bz = 0; bz < 16; bz++) for (int bx = 0; bx < 16; bx++) {
             int wx = x * 16 + bx >> 2, wz = z * 16 + bz >> 2;
             int top = middle - 2 + noise(wx, 1000, wz) % 5;
             for (int y = Math.max(level.getMinY(), middle - 20); y <= middle + 3; y++) {
                 BlockState state = kinds[noise(wx, y >> 2, wz) % 8];
+                if (drained && !state.getFluidState().isEmpty()) state = air;
                 if (y == top) state = Blocks.GRASS_BLOCK.defaultBlockState();
                 if (y > top) state = pool == 0 ? water : pool == 1 && y <= middle ? lava : air;
                 c.getSection(c.getSectionIndex(y)).setBlockState(bx, y & 15, bz, state, false);
@@ -89,7 +87,7 @@ class StructureBlocksOracle {
         long hash = 0;
         LevelChunkSection[] sections = c.getSections();
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) for (LevelChunkSection section : sections) {
-            for (int y = 0; y < 16; y++) hash = mix(hash, section.hasOnlyAir() ? 0 : Block.getId(section.getBlockState(x, y, z)));
+            for (int y = 0; y < 16; y++) hash = mix(hash, Block.getId(section.getBlockState(x, y, z)));
         }
         Oracle.line("structure_blocks", hash);
         hash = 0;
@@ -139,14 +137,14 @@ class StructureBlocksOracle {
         for (Tag piece : (ListTag) start.get("Children")) Oracle.line("saved_piece", WorldOracle.hash(piece));
     }
 
-    static void start(ServerLevel level, StructuresOracle.World world, StructureStart s, int most) {
+    static void start(ServerLevel level, StructuresOracle.World world, StructureStart s, int most, boolean dry) {
         var structures = level.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         BoundingBox box = s.getPieces().getFirst().getBoundingBox();
         for (StructurePiece p : s.getPieces()) box = BoundingBox.encapsulating(box, p.getBoundingBox());
         Oracle.line("placed_start", structures.getKey(s.getStructure()).toString().hashCode());
         CHUNKS.clear();
         for (int x = (box.minX() >> 4) - 2; x <= (box.maxX() >> 4) + 2; x++) for (int z = (box.minZ() >> 4) - 2; z <= (box.maxZ() >> 4) + 2; z++) {
-            build(level, x, z, box.minY() + (box.maxY() - box.minY()) / 4);
+            build(level, x, z, box.minY() + (box.maxY() - box.minY()) * (dry ? 3 : 1) / 4, dry);
         }
         ChunkStep step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
         WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(0));
@@ -163,28 +161,19 @@ class StructureBlocksOracle {
         for (ProtoChunk c : CHUNKS.values()) print(c);
     }
 
-    static void silence(boolean on) throws ReflectiveOperationException {
-        java.lang.reflect.Field field = FeaturePoolElement.class.getDeclaredField("feature");
-        field.setAccessible(true);
-        Holder<PlacedFeature> nothing = Holder.direct(new PlacedFeature(Holder.direct(new FeaturesOracle.Watched(null, "", false)), List.of()));
-        for (var e : UNPORTED.entrySet()) field.set(e.getKey(), on ? nothing : e.getValue());
-    }
-
     static void features(net.minecraft.server.MinecraftServer server) throws ReflectiveOperationException {
         java.lang.reflect.Field field = FeaturePoolElement.class.getDeclaredField("feature");
         field.setAccessible(true);
-        Map<String, Integer> names = new TreeMap<>();
+        Set<String> names = new TreeSet<>();
         for (StructureTemplatePool pool : server.registryAccess().lookupOrThrow(Registries.TEMPLATE_POOL)) {
             for (var e : pool.getTemplates()) {
                 if (!(e.getFirst() instanceof FeaturePoolElement element)) continue;
                 var name = ((Holder<PlacedFeature>) field.get(element)).unwrapKey();
                 if (name.isEmpty() || name.get().identifier().getPath().equals("mega_jungle_tree_checked")) continue;
-                boolean ported = PORTED.contains(name.get().identifier().getPath());
-                names.put(name.get().identifier().toString(), ported ? 1 : 0);
-                if (!ported) UNPORTED.put(element, (Holder<PlacedFeature>) field.get(element));
+                names.add(name.get().identifier().toString());
             }
         }
-        names.forEach((name, ported) -> Oracle.line("pool_feature", mix(name.hashCode(), ported)));
+        for (String name : names) Oracle.line("pool_feature", mix(name.hashCode(), 1));
     }
 
     static void starts(WorldOracle.Server server, List<String> spots) {
@@ -197,14 +186,12 @@ class StructureBlocksOracle {
                 StructuresOracle.World world = new StructuresOracle.World(game, server.getStructureTemplateManager(), Oracle.DENSITY_SEEDS[0], WORLDS.get(w));
                 for (String spot : spots) {
                     String[] words = spot.trim().split(" ");
-                    if (words.length != 4 || !words[0].equals(Integer.toString(w))) continue;
+                    if (words.length < 4 || !words[0].equals(Integer.toString(w))) continue;
                     for (var set : world.sets) {
                         if (!world.possible(set)) continue;
                         StructureStart s = world.start(set, Integer.parseInt(words[1]), Integer.parseInt(words[2]));
                         if (s == null) continue;
-                        silence(true);
-                        start(server.getLevel(LEVELS.get(w)), world, s, Integer.parseInt(words[3]));
-                        silence(false);
+                        start(server.getLevel(LEVELS.get(w)), world, s, Integer.parseInt(words[3]), words.length > 4);
                         saved(s.createTag(StructurePieceSerializationContext.fromLevel(server.getLevel(LEVELS.get(w))), s.getChunkPos()));
                     }
                 }

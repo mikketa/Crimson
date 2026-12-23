@@ -1,4 +1,5 @@
-// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces: rooms and their boxes, without blocks.
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces: rooms, their boxes and what they save.
+// Their blocks are in minecraft.mineshaft_blocks.
 namespace minecraft.mineshaft
 
 const MAX_DEPTH: i32 = 8
@@ -6,10 +7,20 @@ const MAX_REACH: i32 = 80
 const START_Y: i32 = 50
 
 @derive(Copy, Eq)
-enum Room { Hall, Corridor, Crossing, Stairs }
+pub enum Room { Hall, Corridor, Crossing, Stairs }
 
-@derive(Copy)
-pub struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+pub struct Piece {
+    room: Room
+    box: minecraft.structure_template.Box
+    facing: minecraft.structure_template.Direction
+    depth: i32
+    mesa: bool = false
+    rails: bool = false
+    spider: bool = false
+    spawner_placed: bool = false
+    sections: i32 = 0
+    entrances: Vec<minecraft.structure_template.Box> = []
+}
 
 struct Layout { pieces: Vec<Piece> }
 
@@ -60,8 +71,9 @@ fn Layout.choose(
     while sections > 0 {
         let box = along(at, facing, 0, sections * 5 - 1)
         if l.free(box) {
-            if r.next_int_bounded(3) != 0 { let _ = r.next_int_bounded(23) }
-            return .Some(Piece { room: Room.Corridor, box: box, facing: facing, depth: depth })
+            let rails = r.next_int_bounded(3) == 0
+            let spider = !rails && r.next_int_bounded(23) == 0
+            return .Some(Piece { room: Room.Corridor, box: box, facing: facing, depth: depth, rails: rails, spider: spider, sections: sections })
         }
         sections -= 1
     }
@@ -71,12 +83,18 @@ fn Layout.choose(
 fn Layout.open(
     mut l: Layout, mut r: minecraft.random.RandomSource, x: i32, y: i32, z: i32, facing: minecraft.structure_template.Direction, depth: i32,
 ) {
-    if depth > MAX_DEPTH { return }
+    let _ = l.add(mut r, x, y, z, facing, depth)
+}
+
+fn Layout.add(
+    mut l: Layout, mut r: minecraft.random.RandomSource, x: i32, y: i32, z: i32, facing: minecraft.structure_template.Direction, depth: i32,
+) -> Option<minecraft.structure_template.Box> {
+    if depth > MAX_DEPTH { return .None }
     let start = l.pieces[0].box
-    if (x - start.min_x).abs() > MAX_REACH || (z - start.min_z).abs() > MAX_REACH { return }
+    if (x - start.min_x).abs() > MAX_REACH || (z - start.min_z).abs() > MAX_REACH { return .None }
     let at = minecraft.structure_template.Pos { x: x, y: y, z: z }
-    let .Some(piece) = l.choose(mut r, at, facing, depth + 1) else { return }
-    l.pieces.push(piece)
+    let .Some(piece) = l.choose(mut r, at, facing, depth + 1) else { return .None }
+    l.pieces.push(piece.clone())
     match piece.room {
         .Corridor => l.corridor(mut r, piece),
         .Crossing => l.crossing(mut r, piece),
@@ -90,6 +108,7 @@ fn Layout.open(
             }
         },
     }
+    .Some(piece.box)
 }
 
 fn Layout.corridor(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
@@ -152,6 +171,17 @@ fn Layout.crossing(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece
     }
 }
 
+fn entrance(
+    hall: minecraft.structure_template.Box, child: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction,
+) -> minecraft.structure_template.Box {
+    match facing {
+        .North => minecraft.structure_template.Box { min_z: hall.min_z, max_z: hall.min_z + 1, ..child },
+        .South => minecraft.structure_template.Box { min_z: hall.max_z - 1, max_z: hall.max_z, ..child },
+        .West => minecraft.structure_template.Box { min_x: hall.min_x, max_x: hall.min_x + 1, ..child },
+        _ => minecraft.structure_template.Box { min_x: hall.max_x - 1, max_x: hall.max_x, ..child },
+    }
+}
+
 fn Layout.hall(mut l: Layout, mut r: minecraft.random.RandomSource) {
     let b = l.pieces[0].box
     let space = minecraft.structure_template.greater(b.y_span() - 4, 1)
@@ -164,12 +194,13 @@ fn Layout.hall(mut l: Layout, mut r: minecraft.random.RandomSource) {
             at += r.next_int_bounded(span)
             if at + 3 > span { break }
             let y = b.min_y + r.next_int_bounded(space) + 1
-            match facing {
-                .North => l.open(mut r, b.min_x + at, y, b.min_z - 1, facing, 0),
-                .South => l.open(mut r, b.min_x + at, y, b.max_z + 1, facing, 0),
-                .West => l.open(mut r, b.min_x - 1, y, b.min_z + at, facing, 0),
-                _ => l.open(mut r, b.max_x + 1, y, b.min_z + at, facing, 0),
+            let child = match facing {
+                .North => l.add(mut r, b.min_x + at, y, b.min_z - 1, facing, 0),
+                .South => l.add(mut r, b.min_x + at, y, b.max_z + 1, facing, 0),
+                .West => l.add(mut r, b.min_x - 1, y, b.min_z + at, facing, 0),
+                _ => l.add(mut r, b.max_x + 1, y, b.min_z + at, facing, 0),
             }
+            if child is .Some(c) { l.pieces[0].entrances.push(entrance(b, c, facing)) }
             at += 4
         }
     }
@@ -198,12 +229,58 @@ pub fn generate(mut r: minecraft.random.RandomSource, ground: minecraft.structur
     } else {
         dy = whole.sink(mut r, sea - 10, ground.min_y())
     }
-    for p in mut l.pieces { p.box = p.box.up(dy) }
+    for p in mut l.pieces {
+        p.box = p.box.up(dy)
+        p.mesa = mesa
+        for e in mut p.entrances { e = e.up(dy) }
+    }
     Mineshaft { dy: dy, pieces: l.pieces }
+}
+
+pub fn Piece.side(p: Piece) -> Option<minecraft.block.Side> {
+    match p.room {
+        .Hall | .Crossing => .None,
+        _ => .Some(minecraft.structure_piece.side_of(p.facing)),
+    }
 }
 
 pub fn Piece.place(
     mut p: Piece, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, area: minecraft.structure_template.Box,
-) {}
+) {
+    minecraft.mineshaft_blocks.place(mut p, mut l, mut random, area)
+}
 
-pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound { minecraft.structure_piece.saved("", p.box, .Some(minecraft.structure_piece.side_of(p.facing)), 0) }
+pub fn Piece.save(p: Piece) -> minecraft.nbt.Compound {
+    let id = match p.room {
+        .Hall => "msroom",
+        .Corridor => "mscorridor",
+        .Crossing => "mscrossing",
+        .Stairs => "msstairs",
+    }
+    let c = minecraft.structure_piece.saved(id, p.box, p.side(), p.depth)
+    c.put("MST", .Int(if p.mesa { 1 } else { 0 }))
+    match p.room {
+        .Hall => {
+            let boxes: Vec<minecraft.nbt.Tag> = []
+            for e in p.entrances { boxes.push(.IntArray([e.min_x, e.min_y, e.min_z, e.max_x, e.max_y, e.max_z])) }
+            c.put("Entrances", .List(move boxes))
+        },
+        .Corridor => {
+            c.put("hr", minecraft.nbt.Tag.bool(p.rails))
+            c.put("sc", minecraft.nbt.Tag.bool(p.spider))
+            c.put("hps", minecraft.nbt.Tag.bool(p.spawner_placed))
+            c.put("Num", .Int(p.sections))
+        },
+        .Crossing => {
+            c.put("tf", minecraft.nbt.Tag.bool(p.box.y_span() > 3))
+            c.put("D", .Byte(match p.facing {
+                .South => 0,
+                .West => 1,
+                .North => 2,
+                _ => 3,
+            }))
+        },
+        .Stairs => {},
+    }
+    c
+}
