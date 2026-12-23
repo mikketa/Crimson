@@ -1,24 +1,247 @@
 // Biomes: the data that world generation reads, and which biome is at a position.
-// Only a single biome everywhere is supported so far.
+// Port of BiomeManager, MultiNoiseBiomeSource and the temperature methods of Biome.
+// A chunk's biomes are sampled together and stored, and most of the game reads them back (at_quart, at_block).
+// Carvers sample single points instead (sample_quart, sample_block), which skips the height limits of the chunk.
+// Ties depend on the previous search of the Java thread. Here each chunk, and each Context for single points, starts without one.
 namespace minecraft.biome
+
+const KEPT_CHUNKS: u64 = 64
 
 pub struct Biome { name: str, temperature: f32, frozen_modifier: bool, has_precipitation: bool }
 
-pub struct Biomes { list: Vec<Biome>, fixed: u64 }
+struct Source {
+    climate: [u64; 6]
+    tree: minecraft.climate.Tree
+    zoom_seed: u64
+    min_y: i32
+    height: i32
+}
 
-pub fn Biomes.fixed(l: minecraft.density_json.Loader, name: str) -> Biomes
+pub struct Biomes { list: Vec<Biome>, fixed: u64, source: Option<Source>, noises: Noises }
+
+pub struct Noises {
+    temperature: minecraft.synth.GradientNoise
+    frozen: Vec<minecraft.synth.Layer>
+    info: minecraft.synth.GradientNoise
+}
+
+pub struct Memory { chunks: Map<u64, Vec<u32>>, last: Option<u64> }
+
+pub fn Memory.new() -> Memory { Memory { chunks: Map.new(), last: .None } }
+
+fn Noises.new() -> Noises {
+    let temperature = minecraft.random.RandomSource.legacy(1234)
+    let info = minecraft.random.RandomSource.legacy(2345)
+    let random = minecraft.random.RandomSource.legacy(3456)
+    let frozen: Vec<minecraft.synth.Layer> = []
+    let frequency = 1.0f64
+    for amplitude in [0.14285715f32, 0.2857143f32, 0.5714286f32] {
+        frozen.push(minecraft.synth.Layer {
+            noise: minecraft.synth.GradientNoise.new(mut random, 0.0), frequency: frequency, amplitude: amplitude
+        })
+        frequency = frequency * 0.5
+    }
+    Noises {
+        temperature: minecraft.synth.GradientNoise.new(mut temperature, 0.0)
+        frozen: move frozen
+        info: minecraft.synth.GradientNoise.new(mut info, 0.0)
+    }
+}
+
+fn load(l: minecraft.density_json.Loader, name: str) -> Biome
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
 {
     let text = l.read("biome", name)?
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
-    let biome = Biome {
+    Biome {
         name: name.clone()
         temperature: std.num.parse_f32_bytes(c.field("temperature")?.raw()?)?
         frozen_modifier: c.str_or("temperature_modifier", "none")? == "frozen"
         has_precipitation: c.field("has_precipitation")?.as_bool()?
     }
-    Biomes { list: [move biome], fixed: 0 }
 }
 
-pub fn Biomes.at_block(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 { b.fixed }
+pub fn Biomes.fixed(l: minecraft.density_json.Loader, name: str) -> Biomes
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let biome = load(l, name)?
+    Biomes { list: [move biome], fixed: 0, source: .None, noises: Noises.new() }
+}
+
+pub fn Biomes.overworld(mut l: minecraft.density_json.Loader, settings: str, seed: i64) -> Biomes
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = l.read("noise_settings", settings)?
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let router = c.field("noise_router")?
+    let climate: [u64; 6] = [0; 6]
+    let keys = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"]
+    for i in 0..6u64 {
+        let f = l.function(router.field(keys[i])?)?
+        climate[i] = l.graph.compile(f)
+    }
+    let table = minecraft.overworld_biomes.Table.new()
+    let list: Vec<Biome> = []
+    for name in table.names { list.push(load(l, name)?) }
+    let noise = c.field("noise")?
+    let source = Source {
+        climate: climate, tree: minecraft.climate.Tree.new(table.entries), zoom_seed: obfuscate_seed(seed)
+        min_y: noise.field("min_y")?.as_i64()?.to_i32() >> 2, height: noise.field("height")?.as_i64()?.to_i32() >> 2
+    }
+    Biomes { list: move list, fixed: 0, source: .Some(move source), noises: Noises.new() }
+}
+
+pub fn obfuscate_seed(seed: i64) -> u64 {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(seed.to_u64())
+    let digest = std.crypto.sha256(b.view_of())
+    let v: u64 = 0
+    for i in 0..8u64 { v = (v << 8) | digest[7 - i].to_u64() }
+    v
+}
+
+fn target(climate: [f32; 6]) -> [i64; 7] {
+    let out: [i64; 7] = [0; 7]
+    for i in 0..6u64 { out[i] = minecraft.climate.quantize(climate[i]) }
+    out
+}
+
+fn Source.chunk(s: Source, g: minecraft.density.Graph, chunk_x: i32, chunk_z: i32) -> Vec<u32> {
+    let v = minecraft.volume.Volume {
+        size_x: 4, size_y: s.height, size_z: 4, min_x: chunk_x * 16, min_y: s.min_y * 4, min_z: chunk_z * 16
+        step_x: 4, step_y: 4, step_z: 4
+    }
+    let c = minecraft.density.Context.new(true)
+    let climate: Vec<Vec<f32>> = []
+    for f in s.climate { climate.push(g.volume(mut c, f, v)) }
+    let out: Vec<u32> = Vec.with_capacity(v.size())
+    for _ in 0..v.size() { out.push(0) }
+    let last: Option<u64> = .None
+    for section in 0..s.height / 4 {
+        for x in 0..4i32 {
+            for y in 0..4i32 {
+                for z in 0..4i32 {
+                    let i = v.index(x, section * 4 + y, z)
+                    let at = [climate[0][i], climate[1][i], climate[2][i], climate[3][i], climate[4][i], climate[5][i]]
+                    let found = s.tree.search(target(at), last)
+                    out[i] = s.tree.value(found).to_u32()
+                    last = .Some(found)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn Biomes.at_quart(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 {
+    let .Some(s) = b.source else { return b.fixed }
+    let chunk_x = x >> 2
+    let chunk_z = z >> 2
+    let key = (chunk_x.to_i64().to_u64() << 32) | (chunk_z.to_i64().to_u64() & 0xFFFF_FFFF)
+    if !c.biomes.chunks.contains(key) {
+        if c.biomes.chunks.len() >= KEPT_CHUNKS { c.biomes.chunks.clear() }
+        c.biomes.chunks.insert(key, s.chunk(g, chunk_x, chunk_z))
+    }
+    let below = y - s.min_y
+    let row = if below < 0 { 0 } else if below >= s.height { s.height - 1 } else { below }
+    let .Some(stored) = c.biomes.chunks.get_view(key) else { return b.fixed }
+    stored[(row + ((x & 3) + (z & 3) * 4) * s.height).to_u64()].to_u64()
+}
+
+pub fn Biomes.sample_quart(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 {
+    let .Some(s) = b.source else { return b.fixed }
+    let free = minecraft.density.Context.new(false)
+    let at: [f32; 6] = [0.0; 6]
+    for i in 0..6u64 { at[i] = g.value(mut free, s.climate[i], x * 4, y * 4, z * 4) }
+    let found = s.tree.search(target(at), c.biomes.last)
+    c.biomes.last = .Some(found)
+    s.tree.value(found)
+}
+
+@derive(Copy)
+pub struct Quart { x: i32, y: i32, z: i32 }
+
+@inline @overflow(wrap)
+fn next(value: u64, add: u64) -> u64 { value * (value * 6364136223846793005 + 1442695040888963407) + add }
+
+@inline
+fn fiddle(value: u64) -> f64 { (((value >> 24) & 1023).to_f64() / 1024.0 - 0.5) * 0.9 }
+
+fn fiddled_distance(seed: u64, q: Quart, dx: f64, dy: f64, dz: f64) -> f64 {
+    let x = q.x.to_i64().to_u64()
+    let y = q.y.to_i64().to_u64()
+    let z = q.z.to_i64().to_u64()
+    let value = next(next(next(next(next(next(seed, x), y), z), x), y), z)
+    let fx = fiddle(value)
+    value = next(value, seed)
+    let fy = fiddle(value)
+    let fz = fiddle(next(value, seed))
+    minecraft.mth.square(dz + fz) + minecraft.mth.square(dy + fy) + minecraft.mth.square(dx + fx)
+}
+
+pub fn zoomed(seed: u64, x: i32, y: i32, z: i32) -> Quart {
+    let parent = Quart { x: (x - 2) >> 2, y: (y - 2) >> 2, z: (z - 2) >> 2 }
+    let fx = ((x - 2) & 3).to_f64() / 4.0
+    let fy = ((y - 2) & 3).to_f64() / 4.0
+    let fz = ((z - 2) & 3).to_f64() / 4.0
+    let best = parent
+    let closest = std.f64.INFINITY
+    for i in 0..8i32 {
+        let ox = (i >> 2) & 1
+        let oy = (i >> 1) & 1
+        let oz = i & 1
+        let corner = Quart { x: parent.x + ox, y: parent.y + oy, z: parent.z + oz }
+        let d = fiddled_distance(seed, corner, fx - ox.to_f64(), fy - oy.to_f64(), fz - oz.to_f64())
+        if closest > d {
+            closest = d
+            best = corner
+        }
+    }
+    best
+}
+
+pub fn Biomes.at_block(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 {
+    let .Some(s) = b.source else { return b.fixed }
+    let q = zoomed(s.zoom_seed, x, y, z)
+    b.at_quart(g, mut c, q.x, q.y, q.z)
+}
+
+pub fn Biomes.sample_block(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 {
+    let .Some(s) = b.source else { return b.fixed }
+    let q = zoomed(s.zoom_seed, x, y, z)
+    b.sample_quart(g, mut c, q.x, q.y, q.z)
+}
+
+fn Noises.frozen_temperature(n: Noises, x: i32, z: i32, base: f32) -> f32 {
+    let bx = x.to_f64()
+    let bz = z.to_f64()
+    let large = 0.0f32
+    for l in n.frozen { large += l.amplitude * l.noise.simplex2(bx * 0.05 * l.frequency, bz * 0.05 * l.frequency) }
+    let edge = n.info.simplex2(bx * 0.2, bz * 0.2)
+    if (large * 7.0).to_f64() + edge.to_f64() < 0.3 && n.info.simplex2(bx * 0.09, bz * 0.09).to_f64() < 0.8 { return 0.2 }
+    base
+}
+
+pub fn Biomes.temperature(b: Biomes, biome: u64, x: i32, y: i32, z: i32, sea_level: i32) -> f32 {
+    let base = b.list[biome].temperature
+    let adjusted = if b.list[biome].frozen_modifier { b.noises.frozen_temperature(x, z, base) } else { base }
+    let snow_level = sea_level + 17
+    if y <= snow_level { return adjusted }
+    let v = b.noises.temperature.simplex2((x.to_f32() / 8.0).to_f64(), (z.to_f32() / 8.0).to_f64()) * 8.0
+    adjusted - (v + y.to_f32() - snow_level.to_f32()) * 0.05 / 40.0
+}
+
+pub fn Biomes.warm_enough_to_rain(b: Biomes, biome: u64, x: i32, y: i32, z: i32, sea_level: i32) -> bool {
+    b.temperature(biome, x, y, z, sea_level) >= 0.15
+}
+
+pub fn Biomes.cold_enough_to_snow(b: Biomes, biome: u64, x: i32, y: i32, z: i32, sea_level: i32) -> bool {
+    !b.warm_enough_to_rain(biome, x, y, z, sea_level)
+}
+
+pub fn Biomes.melts_frozen_ocean_iceberg(b: Biomes, biome: u64, x: i32, y: i32, z: i32, sea_level: i32) -> bool {
+    b.temperature(biome, x, y, z, sea_level) > 0.1
+}

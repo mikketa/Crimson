@@ -1,0 +1,341 @@
+// Port of net.minecraft.world.level.biome.OverworldBiomeBuilder: which biome each climate range of the Overworld gets.
+// The game only stores the preset's name in its data, so the table is code. Its order matters for ties.
+// An empty name in a variant table means that the common table applies.
+namespace minecraft.overworld_biomes
+
+const OCEANS: [[str; 5]; 2] = [
+    ["deep_frozen_ocean", "deep_cold_ocean", "deep_ocean", "deep_lukewarm_ocean", "warm_ocean"],
+    ["frozen_ocean", "cold_ocean", "ocean", "lukewarm_ocean", "warm_ocean"],
+]
+
+const MIDDLE: [[str; 5]; 5] = [
+    ["snowy_plains", "snowy_plains", "snowy_plains", "snowy_taiga", "taiga"],
+    ["plains", "plains", "forest", "taiga", "old_growth_spruce_taiga"],
+    ["flower_forest", "plains", "forest", "birch_forest", "dark_forest"],
+    ["savanna", "savanna", "forest", "jungle", "jungle"],
+    ["desert", "desert", "desert", "desert", "desert"],
+]
+
+const MIDDLE_VARIANT: [[str; 5]; 5] = [
+    ["ice_spikes", "", "snowy_taiga", "", ""],
+    ["dappled_forest", "", "", "", "old_growth_pine_taiga"],
+    ["sunflower_plains", "", "", "old_growth_birch_forest", ""],
+    ["", "", "plains", "sparse_jungle", "bamboo_jungle"],
+    ["", "", "", "", ""],
+]
+
+const PLATEAU: [[str; 5]; 5] = [
+    ["snowy_plains", "snowy_plains", "snowy_plains", "snowy_taiga", "snowy_taiga"],
+    ["meadow", "meadow", "forest", "taiga", "old_growth_spruce_taiga"],
+    ["meadow", "meadow", "meadow", "meadow", "pale_garden"],
+    ["savanna_plateau", "savanna_plateau", "forest", "forest", "jungle"],
+    ["badlands", "badlands", "badlands", "wooded_badlands", "wooded_badlands"],
+]
+
+const PLATEAU_VARIANT: [[str; 5]; 5] = [
+    ["ice_spikes", "", "", "", ""],
+    ["cherry_grove", "", "meadow", "meadow", "old_growth_pine_taiga"],
+    ["cherry_grove", "cherry_grove", "forest", "birch_forest", ""],
+    ["", "", "", "", ""],
+    ["eroded_badlands", "eroded_badlands", "", "", ""],
+]
+
+const SHATTERED: [[str; 5]; 5] = [
+    ["windswept_gravelly_hills", "windswept_gravelly_hills", "windswept_hills", "windswept_forest", "windswept_forest"],
+    ["windswept_gravelly_hills", "windswept_gravelly_hills", "windswept_hills", "windswept_forest", "windswept_forest"],
+    ["windswept_hills", "windswept_hills", "windswept_hills", "windswept_forest", "windswept_forest"],
+    ["", "", "", "", ""],
+    ["", "", "", "", ""],
+]
+
+struct Ranges {
+    full: minecraft.climate.Range
+    temperatures: [minecraft.climate.Range; 5]
+    humidities: [minecraft.climate.Range; 5]
+    erosions: [minecraft.climate.Range; 7]
+    mushroom: minecraft.climate.Range
+    deep_ocean: minecraft.climate.Range
+    ocean: minecraft.climate.Range
+    coast: minecraft.climate.Range
+    inland: minecraft.climate.Range
+    near: minecraft.climate.Range
+    mid: minecraft.climate.Range
+    far: minecraft.climate.Range
+}
+
+pub struct Table { names: Vec<str>, entries: Vec<minecraft.climate.Entry> }
+
+@derive(Copy)
+struct Cell {
+    temperature: minecraft.climate.Range
+    humidity: minecraft.climate.Range
+    weirdness: minecraft.climate.Range
+    t: u64
+    h: u64
+}
+
+fn span(min: f32, max: f32) -> minecraft.climate.Range { minecraft.climate.Range.span(min, max) }
+
+fn Ranges.new() -> Ranges {
+    Ranges {
+        full: span(-1.0, 1.0)
+        temperatures: [span(-1.0, -0.45), span(-0.45, -0.15), span(-0.15, 0.2), span(0.2, 0.55), span(0.55, 1.0)]
+        humidities: [span(-1.0, -0.35), span(-0.35, -0.1), span(-0.1, 0.1), span(0.1, 0.3), span(0.3, 1.0)]
+        erosions: [
+            span(-1.0, -0.78), span(-0.78, -0.375), span(-0.375, -0.2225), span(-0.2225, 0.05),
+            span(0.05, 0.45), span(0.45, 0.55), span(0.55, 1.0),
+        ]
+        mushroom: span(-1.2, -1.05)
+        deep_ocean: span(-1.05, -0.455)
+        ocean: span(-0.455, -0.19)
+        coast: span(-0.19, -0.11)
+        inland: span(-0.11, 0.55)
+        near: span(-0.11, 0.03)
+        mid: span(0.03, 0.3)
+        far: span(0.3, 1.0)
+    }
+}
+
+fn Ranges.cell(r: Ranges, t: u64, h: u64, weirdness: minecraft.climate.Range) -> Cell {
+    Cell { temperature: r.temperatures[t], humidity: r.humidities[h], weirdness: weirdness, t: t, h: h }
+}
+
+fn Cell.variant(c: Cell) -> bool { c.weirdness.max >= 0 }
+
+fn either(table: [[str; 5]; 5], fallback: [[str; 5]; 5], use_first: bool, c: Cell) -> str {
+    if use_first && !table[c.t][c.h].is_empty() { table[c.t][c.h].clone() } else { fallback[c.t][c.h].clone() }
+}
+
+fn Cell.middle(c: Cell) -> str { either(MIDDLE_VARIANT, MIDDLE, c.variant(), c) }
+
+fn Cell.plateau(c: Cell) -> str { either(PLATEAU_VARIANT, PLATEAU, c.variant(), c) }
+
+fn Cell.badlands(c: Cell) -> str {
+    if c.h < 2 { return if c.variant() { "eroded_badlands" } else { "badlands" } }
+    if c.h < 3 { "badlands" } else { "wooded_badlands" }
+}
+
+fn Cell.middle_or_badlands(c: Cell) -> str { if c.t == 4 { c.badlands() } else { c.middle() } }
+
+fn Cell.slope(c: Cell) -> str {
+    if c.t >= 3 { return c.plateau() }
+    if c.h <= 1 { "snowy_slopes" } else { "grove" }
+}
+
+fn Cell.middle_badlands_or_slope(c: Cell) -> str { if c.t == 0 { c.slope() } else { c.middle_or_badlands() } }
+
+fn Cell.peak(c: Cell) -> str {
+    if c.t <= 2 { return if c.variant() { "frozen_peaks" } else { "jagged_peaks" } }
+    if c.t == 3 { "stony_peaks" } else { c.badlands() }
+}
+
+fn Cell.shattered(c: Cell) -> str {
+    if SHATTERED[c.t][c.h].is_empty() { c.middle() } else { SHATTERED[c.t][c.h].clone() }
+}
+
+fn Cell.or_windswept_savanna(c: Cell, name: str) -> str {
+    if c.t > 1 && c.h < 4 && c.variant() { "windswept_savanna" } else { name.clone() }
+}
+
+fn Cell.beach(c: Cell) -> str { if c.t == 0 { "snowy_beach" } else if c.t == 4 { "desert" } else { "beach" } }
+
+fn Cell.shattered_coast(c: Cell) -> str {
+    let name = if c.variant() { c.middle() } else { c.beach() }
+    c.or_windswept_savanna(name)
+}
+
+fn Table.add(
+    mut b: Table, temperature: minecraft.climate.Range, humidity: minecraft.climate.Range, continents: minecraft.climate.Range,
+    erosion: minecraft.climate.Range, depth: minecraft.climate.Range, weirdness: minecraft.climate.Range, name: str,
+) {
+    let id = "minecraft:$name"
+    let value: u64 = 0
+    while value < b.names.len() && b.names[value] != id { value += 1 }
+    if value == b.names.len() { b.names.push(move id) }
+    let offset = minecraft.climate.Range { min: 0, max: 0 }
+    b.entries.push(minecraft.climate.Entry {
+        space: [temperature, humidity, continents, erosion, depth, weirdness, offset], value: value
+    })
+}
+
+fn Table.surface(
+    mut b: Table, temperature: minecraft.climate.Range, humidity: minecraft.climate.Range, continents: minecraft.climate.Range,
+    erosion: minecraft.climate.Range, weirdness: minecraft.climate.Range, name: str,
+) {
+    for depth in [0.0f32, 1.0f32] {
+        b.add(temperature, humidity, continents, erosion, minecraft.climate.Range.point(depth), weirdness, name)
+    }
+}
+
+fn Table.place(mut b: Table, c: Cell, continents: minecraft.climate.Range, erosion: minecraft.climate.Range, name: str) {
+    b.surface(c.temperature, c.humidity, continents, erosion, c.weirdness, name)
+}
+
+fn Table.off_coast(mut b: Table, r: Ranges) {
+    b.surface(r.full, r.full, r.mushroom, r.full, r.full, "mushroom_fields")
+    for t in 0..5u64 {
+        b.surface(r.temperatures[t], r.full, r.deep_ocean, r.full, r.full, OCEANS[0][t])
+        b.surface(r.temperatures[t], r.full, r.ocean, r.full, r.full, OCEANS[1][t])
+    }
+}
+
+fn Table.peaks(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    let e = r.erosions
+    for t in 0..5u64 {
+        for h in 0..5u64 {
+            let c = r.cell(t, h, weirdness)
+            b.place(c, r.coast.through(r.far), e[0], c.peak())
+            b.place(c, r.coast.through(r.near), e[1], c.middle_badlands_or_slope())
+            b.place(c, r.mid.through(r.far), e[1], c.peak())
+            b.place(c, r.coast.through(r.near), e[2].through(e[3]), c.middle())
+            b.place(c, r.mid.through(r.far), e[2], c.plateau())
+            b.place(c, r.mid, e[3], c.middle_or_badlands())
+            b.place(c, r.far, e[3], c.plateau())
+            b.place(c, r.coast.through(r.far), e[4], c.middle())
+            b.place(c, r.coast.through(r.near), e[5], c.or_windswept_savanna(c.shattered()))
+            b.place(c, r.mid.through(r.far), e[5], c.shattered())
+            b.place(c, r.coast.through(r.far), e[6], c.middle())
+        }
+    }
+}
+
+fn Table.high(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    let e = r.erosions
+    for t in 0..5u64 {
+        for h in 0..5u64 {
+            let c = r.cell(t, h, weirdness)
+            b.place(c, r.coast, e[0].through(e[1]), c.middle())
+            b.place(c, r.near, e[0], c.slope())
+            b.place(c, r.mid.through(r.far), e[0], c.peak())
+            b.place(c, r.near, e[1], c.middle_badlands_or_slope())
+            b.place(c, r.mid.through(r.far), e[1], c.slope())
+            b.place(c, r.coast.through(r.near), e[2].through(e[3]), c.middle())
+            b.place(c, r.mid.through(r.far), e[2], c.plateau())
+            b.place(c, r.mid, e[3], c.middle_or_badlands())
+            b.place(c, r.far, e[3], c.plateau())
+            b.place(c, r.coast.through(r.far), e[4], c.middle())
+            b.place(c, r.coast.through(r.near), e[5], c.or_windswept_savanna(c.middle()))
+            b.place(c, r.mid.through(r.far), e[5], c.shattered())
+            b.place(c, r.coast.through(r.far), e[6], c.middle())
+        }
+    }
+}
+
+fn Table.shore_and_swamps(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    let e = r.erosions
+    let t = r.temperatures
+    b.surface(r.full, r.full, r.coast, e[0].through(e[2]), weirdness, "stony_shore")
+    b.surface(t[1].through(t[2]), r.full, r.near.through(r.far), e[6], weirdness, "swamp")
+    b.surface(t[3].through(t[4]), r.full, r.near.through(r.far), e[6], weirdness, "mangrove_swamp")
+}
+
+fn Table.middle(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    b.shore_and_swamps(r, weirdness)
+    let e = r.erosions
+    for t in 0..5u64 {
+        for h in 0..5u64 {
+            let c = r.cell(t, h, weirdness)
+            b.place(c, r.near.through(r.far), e[0], c.slope())
+            b.place(c, r.near.through(r.mid), e[1], c.middle_badlands_or_slope())
+            b.place(c, r.far, e[1], if t == 0 { c.slope() } else { c.plateau() })
+            b.place(c, r.near, e[2], c.middle())
+            b.place(c, r.mid, e[2], c.middle_or_badlands())
+            b.place(c, r.far, e[2], c.plateau())
+            b.place(c, r.coast.through(r.near), e[3], c.middle())
+            b.place(c, r.mid.through(r.far), e[3], c.middle_or_badlands())
+            if c.variant() {
+                b.place(c, r.coast.through(r.far), e[4], c.middle())
+            } else {
+                b.place(c, r.coast, e[4], c.beach())
+                b.place(c, r.near.through(r.far), e[4], c.middle())
+            }
+            b.place(c, r.coast, e[5], c.shattered_coast())
+            b.place(c, r.near, e[5], c.or_windswept_savanna(c.middle()))
+            b.place(c, r.mid.through(r.far), e[5], c.shattered())
+            b.place(c, r.coast, e[6], if c.variant() { c.middle() } else { c.beach() })
+            if t == 0 { b.place(c, r.near.through(r.far), e[6], c.middle()) }
+        }
+    }
+}
+
+fn Table.low(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    b.shore_and_swamps(r, weirdness)
+    let e = r.erosions
+    for t in 0..5u64 {
+        for h in 0..5u64 {
+            let c = r.cell(t, h, weirdness)
+            b.place(c, r.near, e[0].through(e[1]), c.middle_or_badlands())
+            b.place(c, r.mid.through(r.far), e[0].through(e[1]), c.middle_badlands_or_slope())
+            b.place(c, r.near, e[2].through(e[3]), c.middle())
+            b.place(c, r.mid.through(r.far), e[2].through(e[3]), c.middle_or_badlands())
+            b.place(c, r.coast, e[3].through(e[4]), c.beach())
+            b.place(c, r.near.through(r.far), e[4], c.middle())
+            b.place(c, r.coast, e[5], c.shattered_coast())
+            b.place(c, r.near, e[5], c.or_windswept_savanna(c.middle()))
+            b.place(c, r.mid.through(r.far), e[5], c.middle())
+            b.place(c, r.coast, e[6], c.beach())
+            if t == 0 { b.place(c, r.near.through(r.far), e[6], c.middle()) }
+        }
+    }
+}
+
+fn Table.valleys(mut b: Table, r: Ranges, weirdness: minecraft.climate.Range) {
+    let e = r.erosions
+    let t = r.temperatures
+    let frozen = t[0]
+    let unfrozen = t[1].through(t[4])
+    let steep = e[0].through(e[1])
+    let gentle = e[2].through(e[5])
+    let below = weirdness.max < 0
+    b.surface(frozen, r.full, r.coast, steep, weirdness, if below { "stony_shore" } else { "frozen_river" })
+    b.surface(unfrozen, r.full, r.coast, steep, weirdness, if below { "stony_shore" } else { "river" })
+    b.surface(frozen, r.full, r.near, steep, weirdness, "frozen_river")
+    b.surface(unfrozen, r.full, r.near, steep, weirdness, "river")
+    b.surface(frozen, r.full, r.coast.through(r.far), gentle, weirdness, "frozen_river")
+    b.surface(unfrozen, r.full, r.coast.through(r.far), gentle, weirdness, "river")
+    b.surface(frozen, r.full, r.coast, e[6], weirdness, "frozen_river")
+    b.surface(unfrozen, r.full, r.coast, e[6], weirdness, "river")
+    b.surface(t[1].through(t[2]), r.full, r.inland.through(r.far), e[6], weirdness, "swamp")
+    b.surface(t[3].through(t[4]), r.full, r.inland.through(r.far), e[6], weirdness, "mangrove_swamp")
+    b.surface(frozen, r.full, r.inland.through(r.far), e[6], weirdness, "frozen_river")
+    for i in 0..5u64 {
+        for h in 0..5u64 {
+            let c = r.cell(i, h, weirdness)
+            b.place(c, r.mid.through(r.far), steep, c.middle_or_badlands())
+        }
+    }
+}
+
+fn Table.inland(mut b: Table, r: Ranges) {
+    b.middle(r, span(-1.0, -0.93333334))
+    b.high(r, span(-0.93333334, -0.7666667))
+    b.peaks(r, span(-0.7666667, -0.56666666))
+    b.high(r, span(-0.56666666, -0.4))
+    b.middle(r, span(-0.4, -0.26666668))
+    b.low(r, span(-0.26666668, -0.05))
+    b.valleys(r, span(-0.05, 0.05))
+    b.low(r, span(0.05, 0.26666668))
+    b.middle(r, span(0.26666668, 0.4))
+    b.high(r, span(0.4, 0.56666666))
+    b.peaks(r, span(0.56666666, 0.7666667))
+    b.high(r, span(0.7666667, 0.93333334))
+    b.middle(r, span(0.93333334, 1.0))
+}
+
+fn Table.underground(mut b: Table, r: Ranges) {
+    let e = r.erosions
+    let depth = span(0.2, 0.9)
+    b.add(r.full, r.full, span(0.8, 1.0), r.full, depth, r.full, "dripstone_caves")
+    b.add(r.full, span(0.7, 1.0), r.full, r.full, depth, r.full, "lush_caves")
+    b.add(r.full, r.full, r.coast.through(r.inland), e[5].through(e[6]), depth, span(-1.1, -0.85), "sulfur_caves")
+    b.add(r.full, r.full, r.full, e[0].through(e[1]), minecraft.climate.Range.point(1.1), r.full, "deep_dark")
+}
+
+pub fn Table.new() -> Table {
+    let r = Ranges.new()
+    let b = Table { names: [], entries: [] }
+    b.off_coast(r)
+    b.inland(r)
+    b.underground(r)
+    b
+}

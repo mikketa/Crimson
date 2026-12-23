@@ -54,6 +54,22 @@ test "interpolation is exact on a linear gradient" {
     for y in 0..20i32 { assert values[v.index(4, y, 2)] == (y - 11).to_f32() }
 }
 
+test "the biome zoom seed matches the game" {
+    assert minecraft.biome.obfuscate_seed(0).to_i64() == 8794265229978523055
+}
+
+test "a tie keeps the previous climate entry" {
+    let r = minecraft.climate.Range { min: 0, max: 10 }
+    let space = [r, r, r, r, r, r, r]
+    let t = minecraft.climate.Tree.new([
+        minecraft.climate.Entry { space: space, value: 4 }, minecraft.climate.Entry { space: space, value: 9 },
+    ])
+    let target: [i64; 7] = [5; 7]
+    let first = t.search(target, .None)
+    let second = if first == 1 { 2 } else { 1 }
+    assert t.value(first) == 4 && t.value(t.search(target, .Some(second))) == 9
+}
+
 test "heightmaps ignore water on the ocean floor" {
     let c = minecraft.chunk.Chunk.new(0, 0, -64, 384)
     c.set(3, 62, 5, minecraft.block.WATER)

@@ -1,0 +1,204 @@
+// Port of net.minecraft.world.level.biome.Climate: quantized climate ranges and the tree that finds the closest one.
+// When two entries are equally close, the order of the tree and the previous result decide, as in Java.
+// Java remembers the previous result per thread; here the caller keeps it. A result is a node index: read its value with Tree.value.
+namespace minecraft.climate
+
+const CHILDREN: u64 = 19
+
+@derive(Copy, Eq)
+pub struct Range { min: i64, max: i64 }
+
+@derive(Copy)
+pub struct Entry { space: [Range; 7], value: u64 }
+
+@derive(Copy)
+struct Node { space: [Range; 7], first: u64, count: u64, value: u64 }
+
+pub struct Tree { nodes: Vec<Node> }
+
+struct Bucket { space: [Range; 7], nodes: Vec<u64> }
+
+struct Draft { spaces: Vec<[Range; 7]>, children: Vec<Vec<u64>>, values: Vec<u64> }
+
+@derive(Copy)
+struct Keyed { key: [i64; 8], index: u64 }
+
+pub fn quantize(value: f32) -> i64 { (value * 10000.0).to_i64() }
+
+pub fn Range.span(min: f32, max: f32) -> Range { Range { min: quantize(min), max: quantize(max) } }
+
+pub fn Range.point(value: f32) -> Range { Range.span(value, value) }
+
+pub fn Range.through(from: Range, to: Range) -> Range { Range { min: from.min, max: to.max } }
+
+fn Range.center(r: Range) -> i64 { (r.min + r.max) / 2 }
+
+@inline
+fn Range.distance(r: Range, target: i64) -> i64 {
+    let above = target - r.max
+    let below = r.min - target
+    if above > 0 { above } else if below > 0 { below } else { 0 }
+}
+
+@inline
+fn distance(space: [Range; 7], target: [i64; 7]) -> i64 {
+    let sum: i64 = 0
+    for i in 0..7u64 {
+        let d = space[i].distance(target[i])
+        sum += d * d
+    }
+    sum
+}
+
+fn Draft.bounds(d: Draft, nodes: Vec<u64>) -> [Range; 7] {
+    let out = d.spaces[nodes[0]]
+    for n in nodes {
+        for i in 0..7u64 {
+            let r = d.spaces[n][i]
+            if r.min < out[i].min { out[i].min = r.min }
+            if r.max > out[i].max { out[i].max = r.max }
+        }
+    }
+    out
+}
+
+fn sort_keys(space: [Range; 7], dimension: u64, absolute: bool, position: u64) -> [i64; 8] {
+    let key: [i64; 8] = [0; 8]
+    for i in 0..7u64 {
+        let center = space[(dimension + i) % 7].center()
+        key[i] = if absolute { center.abs() } else { center }
+    }
+    key[7] = position.to_i64()
+    key
+}
+
+fn order(mut keyed: Vec<Keyed>) -> Vec<u64> {
+    keyed.sort_by { a, b =>
+        let i: u64 = 0
+        while i < 7 && a.key[i] == b.key[i] { i += 1 }
+        a.key[i].cmp(b.key[i])
+    }
+    let out: Vec<u64> = Vec.with_capacity(keyed.len())
+    for k in keyed { out.push(k.index) }
+    out
+}
+
+fn Draft.sorted(d: Draft, nodes: Vec<u64>, dimension: u64) -> Vec<u64> {
+    let keyed: Vec<Keyed> = Vec.with_capacity(nodes.len())
+    for i in 0..nodes.len() {
+        keyed.push(Keyed { key: sort_keys(d.spaces[nodes[i]], dimension, false, i), index: nodes[i] })
+    }
+    order(mut keyed)
+}
+
+fn Draft.by_magnitude(d: Draft, nodes: Vec<u64>) -> Vec<u64> {
+    let keyed: Vec<Keyed> = Vec.with_capacity(nodes.len())
+    for i in 0..nodes.len() {
+        let total: i64 = 0
+        for r in d.spaces[nodes[i]] { total += r.center().abs() }
+        keyed.push(Keyed { key: [total, 0, 0, 0, 0, 0, 0, i.to_i64()], index: nodes[i] })
+    }
+    order(mut keyed)
+}
+
+fn Draft.bucketize(d: Draft, nodes: Vec<u64>) -> Vec<Bucket> {
+    let size: u64 = 1
+    while size * CHILDREN < nodes.len() { size *= CHILDREN }
+    let out: Vec<Bucket> = []
+    let from: u64 = 0
+    while from < nodes.len() {
+        let to = if from + size < nodes.len() { from + size } else { nodes.len() }
+        let part = nodes.slice(from, to)
+        out.push(Bucket { space: d.bounds(part), nodes: move part })
+        from = to
+    }
+    out
+}
+
+fn cost(buckets: Vec<Bucket>) -> i64 {
+    let total: i64 = 0
+    for b in buckets {
+        for r in b.space { total += (r.max - r.min).abs() }
+    }
+    total
+}
+
+fn Draft.subtree(mut d: Draft, move children: Vec<u64>) -> u64 {
+    d.spaces.push(d.bounds(children))
+    d.children.push(move children)
+    d.values.push(0)
+    d.spaces.len() - 1
+}
+
+fn Draft.build(mut d: Draft, nodes: Vec<u64>) -> u64 {
+    if nodes.len() == 1 { return nodes[0] }
+    if nodes.len() <= CHILDREN { return d.subtree(d.by_magnitude(nodes)) }
+    let best: Vec<Bucket> = []
+    let best_cost = std.i64.MAX
+    let best_dimension: u64 = 0
+    let current = nodes.clone()
+    for dimension in 0..7u64 {
+        current = d.sorted(current, dimension)
+        let buckets = d.bucketize(current)
+        let total = cost(buckets)
+        if best_cost > total {
+            best_cost = total
+            best_dimension = dimension
+            best = move buckets
+        }
+    }
+    let keyed: Vec<Keyed> = []
+    for i in 0..best.len() { keyed.push(Keyed { key: sort_keys(best[i].space, best_dimension, true, i), index: i }) }
+    let children: Vec<u64> = []
+    for i in order(mut keyed) { children.push(d.build(best[i].nodes)) }
+    d.subtree(move children)
+}
+
+pub fn Tree.new(entries: Vec<Entry>) -> Tree {
+    let d = Draft { spaces: [], children: [], values: [] }
+    let leaves: Vec<u64> = []
+    for e in entries {
+        leaves.push(d.spaces.len())
+        d.spaces.push(e.space)
+        d.children.push([])
+        d.values.push(e.value)
+    }
+    let sources: Vec<u64> = [d.build(leaves)]
+    let nodes: Vec<Node> = []
+    let at: u64 = 0
+    while at < sources.len() {
+        let source = sources[at]
+        nodes.push(Node { space: d.spaces[source], first: sources.len(), count: d.children[source].len(), value: d.values[source] })
+        for child in d.children[source] { sources.push(child) }
+        at += 1
+    }
+    Tree { nodes: move nodes }
+}
+
+fn Tree.visit(t: Tree, node: u64, target: [i64; 7], mut best: u64, mut closest: i64) {
+    let first = t.nodes[node].first
+    for i in first..first + t.nodes[node].count {
+        let d = distance(t.nodes[i].space, target)
+        if closest > d {
+            if t.nodes[i].count == 0 {
+                closest = d
+                best = i
+            } else {
+                t.visit(i, target, mut best, mut closest)
+            }
+        }
+    }
+}
+
+pub fn Tree.search(t: Tree, target: [i64; 7], last: Option<u64>) -> u64 {
+    let best: u64 = 0
+    let closest = std.i64.MAX
+    if last is .Some(previous) {
+        best = previous
+        closest = distance(t.nodes[previous].space, target)
+    }
+    t.visit(0, target, mut best, mut closest)
+    best
+}
+
+pub fn Tree.value(t: Tree, node: u64) -> u64 { t.nodes[node].value }

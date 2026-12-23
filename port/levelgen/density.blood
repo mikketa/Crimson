@@ -286,9 +286,9 @@ struct Cell {
     value: Option<f32>
 }
 
-pub struct Context { cells: Map<u64, Cell>, caching: bool }
+pub struct Context { cells: Map<u64, Cell>, caching: bool, biomes: minecraft.biome.Memory }
 
-pub fn Context.new(caching: bool) -> Context { Context { cells: Map.new(), caching: caching } }
+pub fn Context.new(caching: bool) -> Context { Context { cells: Map.new(), caching: caching, biomes: minecraft.biome.Memory.new() } }
 
 fn map1(kind: Unary, v: f32) -> f32 {
     match kind {

@@ -1,0 +1,195 @@
+// Prints biome results in the same order as tools/BiomesOracle.java.
+// ZOOM_TIES are blocks of seed 0 where two corners are equally close, up to the order of the additions.
+// Climate targets sit on the edges of table entries, where several entries are equally close.
+namespace minecraft.biomes_parity
+
+const SEEDS: [i64; 4] = [0, 42, -4172144997902289642, 9007199254740993]
+const TARGETS: u64 = 60000
+const ZOOM_TIES: [[i32; 3]; 8] = [
+    [-7252816, 140, -6020828],
+    [12829720, 28, -20967320],
+    [11887528, 148, -19910720],
+    [23776708, 260, -8310056],
+    [-3601624, 20, 27104092],
+    [6200956, 136, 683532],
+    [1900276, 100, 1365124],
+    [-191816, 308, -6819592],
+]
+
+fn hashes(names: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in names { out.push(minecraft.random.java_hash(name).to_i64().to_u64()) }
+    out
+}
+
+fn dump_table(mut b: std.bytes.Bytes) {
+    let table = minecraft.overworld_biomes.Table.new()
+    let names = hashes(table.names)
+    for e in table.entries {
+        let hash = names[e.value]
+        for r in e.space { hash = minecraft.parity.mix(minecraft.parity.mix(hash, r.min.to_u64()), r.max.to_u64()) }
+        minecraft.parity.line(mut b, "climate_entry", hash)
+    }
+    let tree = minecraft.climate.Tree.new(table.entries)
+    let r = minecraft.random.RandomSource.xoroshiro(1)
+    let last: Option<u64> = .None
+    let kept: u64 = 0
+    let fresh: u64 = 0
+    for n in 0..TARGETS {
+        let target: [i64; 7] = [0; 7]
+        let near = r.next_int_bounded(table.entries.len().to_i32()).to_u64()
+        for i in 0..6u64 {
+            let from = if r.next_int_bounded(3) == 0 { r.next_int_bounded(table.entries.len().to_i32()).to_u64() } else { near }
+            let edge = if r.next_boolean() { table.entries[from].space[i].min } else { table.entries[from].space[i].max }
+            target[i] = edge + (if r.next_int_bounded(4) == 0 { r.next_int_between_inclusive(-600, 600).to_i64() } else { 0 })
+        }
+        let found = tree.search(target, last)
+        last = .Some(found)
+        kept = minecraft.parity.mix(kept, names[tree.value(found)])
+        fresh = minecraft.parity.mix(fresh, names[tree.value(tree.search(target, .None))])
+        if n % 10 == 9 {
+            minecraft.parity.line(mut b, "climate_kept", kept)
+            minecraft.parity.line(mut b, "climate_fresh", fresh)
+            kept = 0
+            fresh = 0
+        }
+    }
+}
+
+fn dump_world(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, mut seen: Map<str, u64>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.density_json.Loader.new(root, seed)
+    let biomes = minecraft.biome.Biomes.overworld(mut l, settings, seed)?
+    let names: Vec<str> = []
+    for e in biomes.list { names.push(e.name.clone()) }
+    let codes = hashes(names)
+    let counts: Vec<u64> = []
+    for _ in codes { counts.push(0) }
+    minecraft.parity.line(mut b, "zoom_seed", minecraft.biome.obfuscate_seed(seed))
+    let r = minecraft.random.RandomSource.xoroshiro(seed)
+    let points = minecraft.density.Context.new(false)
+    let hash: u64 = 0
+    for n in 0..20000u64 {
+        let x = r.next_int_between_inclusive(-400000, 400000)
+        let y = r.next_int_between_inclusive(-20, 84)
+        let z = r.next_int_between_inclusive(-400000, 400000)
+        let id = if n % 2 == 0 {
+            biomes.sample_quart(l.graph, mut points, x, y, z)
+        } else {
+            biomes.sample_block(l.graph, mut points, x, y * 4, z)
+        }
+        counts[id] = counts[id] + 1
+        hash = minecraft.parity.mix(hash, codes[id])
+        if n % 10 == 9 {
+            minecraft.parity.line(mut b, "biome_sample", hash)
+            hash = 0
+        }
+    }
+    for _ in 0..30u64 {
+        let c = minecraft.density.Context.new(true)
+        let chunk_x = r.next_int_between_inclusive(-60000, 60000)
+        let chunk_z = r.next_int_between_inclusive(-60000, 60000)
+        for z in 0..4i32 {
+            for x in 0..4i32 {
+                hash = 0
+                for y in -19..=83i32 {
+                    let id = biomes.at_quart(l.graph, mut c, chunk_x * 4 + x, y, chunk_z * 4 + z)
+                    counts[id] = counts[id] + 1
+                    hash = minecraft.parity.mix(hash, codes[id])
+                }
+                minecraft.parity.line(mut b, "biome_quart", hash)
+            }
+        }
+        hash = 0
+        for n in 0..1000u64 {
+            let x = chunk_x * 16 + r.next_int_between_inclusive(-3, 18)
+            let y = r.next_int_between_inclusive(-70, 325)
+            let z = chunk_z * 16 + r.next_int_between_inclusive(-3, 18)
+            hash = minecraft.parity.mix(hash, codes[biomes.at_block(l.graph, mut c, x, y, z)])
+            if n % 10 == 9 {
+                minecraft.parity.line(mut b, "biome_block", hash)
+                hash = 0
+            }
+        }
+    }
+    for i in 0..names.len() {
+        let before = seen.lookup(names[i]) ?? 0
+        seen.insert(names[i].clone(), before + counts[i])
+    }
+}
+
+fn dump_zoom(mut b: std.bytes.Bytes, seed: i64) {
+    let zoom = minecraft.biome.obfuscate_seed(seed)
+    let r = minecraft.random.RandomSource.xoroshiro(seed)
+    let hash: u64 = 0
+    for n in 0..1000000u64 {
+        let step: i32 = if n % 4 == 0 { 1 } else { 4 }
+        let x = r.next_int_between_inclusive(-7000000, 7000000) * step
+        let y = r.next_int_between_inclusive(-20, 84) * step
+        let z = r.next_int_between_inclusive(-7000000, 7000000) * step
+        let q = minecraft.biome.zoomed(zoom, x, y, z)
+        for v in [q.x, q.y, q.z] { hash = minecraft.parity.mix(hash, v.to_i64().to_u64()) }
+        if n % 1000 == 999 {
+            minecraft.parity.line(mut b, "zoom", hash)
+            hash = 0
+        }
+    }
+}
+
+fn dump_temperatures(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let l = minecraft.density_json.Loader.new(root, 0)
+    let biomes = minecraft.biome.Biomes.overworld(mut l, "minecraft:overworld", 0)?
+    let r = minecraft.random.RandomSource.xoroshiro(5)
+    for id in 0..biomes.list.len() {
+        minecraft.parity.line(mut b, "precipitation", if biomes.list[id].has_precipitation { 1 } else { 0 })
+        for n in 0..400u64 {
+            let range: i32 = if n % 2 == 0 { 3000 } else { 29999999 }
+            let x = r.next_int_between_inclusive(-range, range)
+            let y = r.next_int_between_inclusive(-64, 330)
+            let z = r.next_int_between_inclusive(-range, range)
+            let sea = r.next_int_between_inclusive(-64, 100)
+            minecraft.parity.line(mut b, "temperature", biomes.temperature(id, x, y, z, sea).to_bits().to_u64())
+            let flags: u64 = 0
+            if biomes.warm_enough_to_rain(id, x, y, z, 63) { flags += 1 }
+            if biomes.cold_enough_to_snow(id, x, y, z, 63) { flags += 2 }
+            if biomes.melts_frozen_ocean_iceberg(id, x, y, z, 63) { flags += 4 }
+            minecraft.parity.line(mut b, "weather", flags)
+        }
+        if !biomes.list[id].frozen_modifier { continue }
+        let hash: u64 = 0
+        for n in 0..100000u64 {
+            let x = r.next_int_between_inclusive(-100000, 100000)
+            let z = r.next_int_between_inclusive(-100000, 100000)
+            hash = minecraft.parity.mix(hash, biomes.temperature(id, x, 63, z, 63).to_bits().to_u64())
+            if n % 100 == 99 {
+                minecraft.parity.line(mut b, "frozen", hash)
+                hash = 0
+            }
+        }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    dump_table(mut b)
+    let zoom = minecraft.biome.obfuscate_seed(0)
+    for p in ZOOM_TIES {
+        let q = minecraft.biome.zoomed(zoom, p[0], p[1], p[2])
+        for v in [q.x, q.y, q.z] { minecraft.parity.line(mut b, "zoom_tie", v.to_i64().to_u64()) }
+    }
+    for seed in SEEDS { dump_zoom(mut b, seed) }
+    let seen: Map<str, u64> = Map.new()
+    for settings in ["minecraft:overworld", "minecraft:large_biomes", "minecraft:amplified"] {
+        for seed in SEEDS { dump_world(mut b, root, settings, seed, mut seen)? }
+    }
+    let names = seen.keys()
+    for name in names { minecraft.parity.line(mut b, "seen_$name", seen.lookup(name) ?? 0) }
+    dump_temperatures(mut b, root)?
+}
