@@ -1,0 +1,306 @@
+// Entities that aren't alive, in the same order as tools/BodiesOracle.java: how they move among every kind of block, what they do to it
+// and it to them, how they merge, burn, land, explode and get picked up. Every entity is compared whole, along with blocks, ticks and dice.
+namespace minecraft.play_parity
+
+const BRUSHED: str = """
+    air air air air air air stone stone water water lava slime_block honey_block ice blue_ice soul_sand cobweb powder_snow fire soul_fire cactus
+    water_cauldron powder_snow_cauldron lava_cauldron oak_pressure_plate stone_pressure_plate light_weighted_pressure_plate
+    heavy_weighted_pressure_plate red_bed oak_slab oak_stairs oak_fence cobblestone_wall oak_fence_gate farmland dirt_path snow
+    big_dripleaf redstone_ore ladder scaffolding hay_block pointed_dripstone short_grass chest iron_chain lily_pad
+    bubble_column shelf_mushroom sweet_berry_bush campfire magma_block torch sand
+    """
+const LOOT: str = """
+    stone dirt sand oak_planks diamond_sword netherite_ingot nether_star ender_pearl cobblestone stone stone torch
+    """
+const HEAVY: str = """
+    sand gravel anvil chipped_anvil damaged_anvil white_concrete_powder red_concrete_powder dragon_egg pointed_dripstone scaffolding stone
+    oak_fence suspicious_sand snow
+    """
+const RUINS: str = """
+    air air air stone cobblestone oak_planks glass oak_log dirt grass_block sand gravel water lava obsidian tnt tnt chest redstone_ore coal_ore
+    oak_leaves torch redstone_wire oak_door ladder white_wool iron_block netherrack fire snow bookshelf furnace short_grass
+    diamond_ore spawner candle anvil
+    """
+const FALLS: str = """
+    sand gravel anvil white_concrete_powder tnt pointed_dripstone scaffolding red_sand stone oak_pressure_plate water torch
+    redstone_block light_weighted_pressure_plate slime_block snow air air farmland redstone_wire oak_fence heavy_weighted_pressure_plate
+    """
+
+fn Stage.point(mut t: Stage, center: minecraft.pos.Pos, reach: i32) -> minecraft.phys.Vec3 {
+    let x = center.x.to_f64() + 0.5 + (t.roll(reach * 32 + 1) - reach * 16).to_f64() / 16.0
+    let y = center.y.to_f64() + (t.roll(reach * 32 + 1) - reach * 16).to_f64() / 16.0
+    minecraft.phys.Vec3 { x: x, y: y, z: center.z.to_f64() + 0.5 + (t.roll(reach * 32 + 1) - reach * 16).to_f64() / 16.0 }
+}
+
+fn Stage.speed(mut t: Stage) -> minecraft.phys.Vec3 {
+    let fast = if t.roll(6) == 0 { 1.5f64 } else { 0.3 }
+    let x = (t.r.next_double() - 0.5) * fast
+    let y = (t.r.next_double() - 0.5) * fast
+    minecraft.phys.Vec3 { x: x, y: y, z: (t.r.next_double() - 0.5) * fast }
+}
+
+fn Stage.item_of(mut t: Stage, names: str) -> u32 {
+    let list = words(names)
+    let i = t.roll(list.len().to_i32()).to_u64()
+    t.g.world.items.intern(list[i])
+}
+
+fn Stage.hurl(mut t: Stage, center: minecraft.pos.Pos, reach: i32) {
+    let at = t.point(center, reach)
+    let velocity = t.speed()
+    let kind = t.roll(8)
+    let made = if kind < 4 {
+        let item = t.item_of(LOOT)
+        let count = std.num.min(t.roll(64) + 1, t.g.world.items.limit(item))
+        let pause = t.roll(20)
+        let age = if t.roll(8) == 0 { 5970i32 } else { t.roll(100) }
+        t.g.world.body(.Item(minecraft.living.Item { stack: minecraft.items.Stack { item: item, count: count }, pause: pause, age: age }), at)
+    } else if kind < 6 {
+        let value = t.roll(3) + 1
+        t.g.world.body(.Orb(minecraft.living.Orb { value: value }), at)
+    } else if kind < 7 {
+        let state = t.one_of(HEAVY)
+        let harm = t.roll(3)
+        t.g.world.body(.Heavy(minecraft.living.Heavy {
+            state: state, start: minecraft.pos.at(at.block().x, at.block().y, at.block().z), hurts: harm > 0, harm: harm.to_f32()
+        }), at)
+    } else {
+        let fuse = t.roll(80) + 1
+        t.g.world.body(.Charge(minecraft.living.Charge { fuse: fuse }), at)
+    }
+    if made.kind is .Item(_) { for _ in 0..2u64 { made.yaw = made.random.next_float() * 360.0 } }
+    if made.kind is .Orb(_) {
+        made.yaw = made.random.next_float() * 360.0
+        for _ in 0..3u64 { let _ = made.random.next_double() }
+    }
+    made.velocity = velocity
+    t.g.world.spawn(move made)
+}
+
+fn Stage.empty(mut t: Stage, center: minecraft.pos.Pos, radius: i32, id: i32) {
+    t.g.world.clear_bodies()
+    t.clear(center, radius)
+    t.mend()
+    t.g.world.bodies.last_id = id
+}
+
+fn Stage.mend(mut t: Stage) {
+    for x in -32..32i32 {
+        for z in -32..32i32 {
+            let p = minecraft.pos.at(x, 188, z)
+            if t.g.world.get(p) != minecraft.block.STONE { t.quietly(p, minecraft.block.STONE) }
+        }
+    }
+}
+
+fn vector(hash: u64, v: minecraft.phys.Vec3) -> u64 { mix(mix(mix(hash, v.x.to_bits()), v.y.to_bits()), v.z.to_bits()) }
+
+fn flagged(hash: u64, on: bool) -> u64 { mix(hash, if on { 1 } else { 0 }) }
+
+fn Stage.bodies(mut t: Stage) {
+    let places: u64 = 0
+    let speeds: u64 = 0
+    let kinds: u64 = 0
+    let count: i32 = 0
+    let order: Vec<(i32, u64)> = []
+    for i in 0..t.g.world.bodies.all.len() { if !t.g.world.bodies.all[i].gone { order.push((t.g.world.bodies.all[i].id, i)) } }
+    order.sort_by({ a, b => a.0.cmp(b.0) })
+    for (id, i) in order {
+        let e = t.g.world.bodies.all[i].clone()
+        count += 1
+        places = vector(mix(places, signed(id)), e.at)
+        speeds = mix(flagged(vector(speeds, e.velocity), e.on_ground), e.fall_distance.to_bits())
+        kinds = mix(mix(mix(mix(kinds, e.yaw.to_bits().to_u64()), signed(e.fire)), signed(e.frozen)), signed(e.ticks))
+        kinds = match e.kind {
+            .Item(item) => mix(mix(mix(t.stack(kinds, item.stack), signed(item.age)), signed(item.pause)), signed(item.health)),
+            .Orb(orb) => mix(mix(mix(mix(kinds, signed(orb.value)), signed(orb.count)), signed(orb.age)), signed(orb.health)),
+            .Heavy(heavy) => mix(spot(mix(mix(kinds, heavy.state.id.to_u64()), signed(heavy.time)), heavy.start), if heavy.vanishes { 1 } else { 0 }),
+            .Charge(charge) => mix(kinds, signed(charge.fuse)),
+        }
+        let dice = e.random.clone()
+        kinds = mix(kinds, dice.next_int().to_i64().to_u64())
+    }
+    t.say("bodies_count", signed(count))
+    t.say("bodies_places", places)
+    t.say("bodies_speeds", speeds)
+    t.say("bodies_kinds", kinds)
+}
+
+fn Stage.watch(mut t: Stage, center: minecraft.pos.Pos, radius: i32) {
+    t.say("bodies_dice", t.g.world.level.random.next_int_bounded(1000000).to_u64())
+    let out: u64 = 0
+    for y in -radius..=radius {
+        for z in -radius..=radius {
+            for x in -radius..=radius { out = mix(out, t.g.world.get(center.offset(x, y, z)).id.to_u64()) }
+        }
+    }
+    t.say("bodies_blocks", out)
+    t.say("bodies_ticks", mix(scheduled(t.g.world.blocks, t.g.world.time), scheduled(t.g.world.fluids, t.g.world.time)))
+    t.bodies()
+    t.g.world.events.clear()
+    t.g.world.changed.clear()
+}
+
+fn Stage.pass(mut t: Stage) {
+    t.tick()
+    for i in 0..t.g.world.bodies.all.len() {
+        let at = t.g.world.bodies.all[i].at
+        if at.x.abs() > 24.0 || at.z.abs() > 24.0 || at.y < 186.0 { t.g.world.vanish(i) }
+    }
+}
+
+fn Stage.drift(mut t: Stage) {
+    for n in 0..500i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        let solid = t.one_of(BRUSHED)
+        for y in -2..=2i32 {
+            for z in -3..=3i32 {
+                for x in -3..=3i32 {
+                    let state = if t.roll(4) == 0 { solid } else { t.one_of(BRUSHED) }
+                    if t.roll(4) == 0 { state = t.any_state(t.g.world.block_of(state)) }
+                    if y == -2 && t.roll(3) != 0 { state = minecraft.block.STONE }
+                    t.quietly(center.offset(x, y, z), state)
+                }
+            }
+        }
+        t.g.world.settle()
+        for _ in 0..14u64 { t.hurl(center, 3) }
+        for i in 0..60u64 {
+            t.pass()
+            if i % 8 == 0 {
+                t.seed()
+                let at = t.near(center)
+                t.g.world.random_tick(at)
+            }
+            if i % 3 == 2 { t.watch(center, 5) }
+        }
+        t.lacks()
+    }
+}
+
+fn Stage.tumble(mut t: Stage) {
+    for n in 0..250i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        t.floor(center, 4, minecraft.block.STONE)
+        t.g.world.settle()
+        for i in 0..40u64 {
+            let x = t.roll(5) - 2
+            let y = t.roll(7)
+            let at = center.offset(x, y, t.roll(5) - 2)
+            let state = t.one_of(FALLS)
+            t.seed()
+            if t.r.next_boolean() { let _ = t.g.world.set(at, state) } else { let _ = t.g.world.destroy(at, true) }
+            for _ in 0..t.roll(6) { t.pass() }
+            if i % 2 == 1 { t.watch(center, 7) }
+        }
+        for _ in 0..90u64 { t.pass() }
+        t.watch(center, 9)
+        t.lacks()
+    }
+}
+
+fn Stage.boom(mut t: Stage) {
+    for n in 0..120i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.climate()
+        for y in -4..=4i32 {
+            for z in -5..=5i32 {
+                for x in -5..=5i32 {
+                    let state = t.one_of(RUINS)
+                    t.quietly(center.offset(x, y, z), state)
+                }
+            }
+        }
+        t.g.world.settle()
+        t.seed()
+        let _ = t.g.world.set(center, minecraft.block.AIR)
+        let _ = t.g.world.set(center.above(), minecraft.block.AIR)
+        t.seed()
+        let _ = t.g.world.prime(center)
+        for _ in 0..4u64 { t.hurl(center, 4) }
+        for i in 0..130u64 {
+            t.pass()
+            if i % 5 == 4 { t.watch(center, 9) }
+        }
+        t.mend()
+        t.shine(center, 6)
+        t.lacks()
+    }
+}
+
+fn Stage.reap(mut t: Stage) {
+    t.g.world.weather.rain = 0.0
+    for n in 0..300i32 {
+        let center = t.somewhere()
+        t.empty(center, 12, n * 1000)
+        t.floor(center, 5, minecraft.block.STONE)
+        t.g.world.settle()
+        t.stand(center)
+        t.player.at = minecraft.phys.Vec3 { x: center.x.to_f64() + 1.5, y: center.y.to_f64(), z: center.z.to_f64() + 0.5 }
+        t.hold(t.g.world.items.find("stone") ?? 0, t.roll(64) + 1)
+        t.g.points = minecraft.play.Points {}
+        t.g.points.gain(t.roll(2000))
+        t.g.orb_pause = 0
+        t.g.random = minecraft.random.RandomSource.legacy(n.to_i64())
+        t.g.show_player(t.player)
+        for _ in 0..16u64 { t.hurl(center, 4) }
+        for i in 0..40u64 {
+            if i % 10 == 3 { t.g.toss(t.player, t.r.next_boolean()) }
+            t.pass()
+            t.g.collect(t.player)
+            if i % 4 == 3 {
+                t.watch(center, 5)
+                t.hands()
+                t.say("bodies_points", mix(mix(signed(t.g.points.level), t.g.points.progress.to_bits().to_u64()), signed(t.g.points.total)))
+            }
+        }
+        t.lacks()
+    }
+    t.g.world.bodies.near = .None
+}
+
+fn Stage.knocks(mut t: Stage) {
+    for _ in 0..600u64 {
+        let center = t.somewhere()
+        t.empty(center, 4, 0)
+        for _ in 0..12u64 {
+            let at = t.near(center)
+            let state = t.one_of(BRUSHED)
+            t.quietly(at, state)
+        }
+        t.stand(center)
+        t.player.at = t.point(center, 3)
+        let from = t.point(center, 3)
+        let power = t.roll(6).to_f32() + 0.5
+        t.g.show_player(t.player)
+        t.g.world.events.clear()
+        t.g.world.shake(from, power)
+        let out: u64 = 0
+        for event in t.g.world.events { if event is .Knocked { push, harm } { out = mix(vector(1, push), harm.to_bits().to_u64()) } }
+        t.say("bodies_knock", out)
+        t.g.world.bodies.near = .None
+    }
+}
+
+pub fn dump_bodies(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let t = Stage.new(root)?
+    t.out = std.mem.replace(mut b, std.bytes.Bytes.new())
+    t.g.world.weather.advances = true
+    t.g.world.bodies.awake = true
+    t.g.world.random_speed = 0
+    for x in -2..=1i32 { for z in -2..=1i32 { t.g.world.ticking.push((x, z)) } }
+    t.drift()
+    t.tumble()
+    t.boom()
+    t.reap()
+    t.knocks()
+    b = std.mem.replace(mut t.out, std.bytes.Bytes.new())
+}

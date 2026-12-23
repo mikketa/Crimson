@@ -161,3 +161,28 @@ pub fn flow<L: minecraft.collision.Level>(level: L, rules: Rules, pos: minecraft
     }
     out.normalize()
 }
+
+pub fn close(a: f64, b: f64) -> bool { (b - a).abs() < 1.0e-5f32.to_f64() }
+
+pub fn foothold<L: minecraft.collision.Level>(level: L, rules: Rules, at: minecraft.phys.Vec3, support: Option<minecraft.phys.Pos>, offset: f32) -> minecraft.phys.Pos {
+    let y = minecraft.mth.floor(at.y - offset.to_f64())
+    let .Some(on) = support else { return minecraft.phys.Pos { y: y, ..at.block() } }
+    if offset <= 1.0e-5f32 { return on }
+    let below = level.block(on)
+    if offset.to_f64() <= 0.5 && rules.has(below, FENCE) || rules.has(below, WALL) { return on }
+    minecraft.phys.Pos { y: y, ..on }
+}
+
+pub fn softens<L: minecraft.collision.Level>(level: L, rules: Rules, at: minecraft.phys.Vec3, moved: minecraft.phys.Vec3) -> bool {
+    let length = moved.length_squared().sqrt()
+    let to = at.add(moved.normalize().scale(if length < 8.0 { length } else { 8.0 }))
+    for pos in minecraft.phys.along(at, to) {
+        let state = level.block(pos)
+        if rules.has(state, RESETS_FALL) {
+            if rules.shapes.clip(minecraft.shapes.Placed { shape: minecraft.shapes.FULL, pos: pos }, at, to) is .Some(_) { return true }
+        }
+        let fluid = rules.states.fluid(state)
+        if is_water(fluid) && minecraft.collision.hit_fluid(fluid, pos, at, to) is .Some(_) { return true }
+    }
+    false
+}

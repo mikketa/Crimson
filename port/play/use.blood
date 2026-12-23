@@ -98,7 +98,7 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         let short = whole.replace("_bush", "")
         let plant = w.items.find(whole) ?? w.items.find(short) ?? 0
         let rest = hand.add(w.items, minecraft.items.Stack { item: plant, count: 1 }, c.creative)
-        if !rest.is_empty() { w.events.push(.Thrown(rest)) }
+        w.throw_back(rest)
         let _ = w.set(p, w.named("flower_pot"))
         return .Done
     }

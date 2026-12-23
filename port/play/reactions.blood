@@ -274,7 +274,9 @@ fn World.neighbor_changed(mut w: World, state: minecraft.block.State, p: minecra
 
 fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     match w.act(state) {
-        .Falls { .. } | .Dust => if w.is_free(w.get(p.below())) && p.y >= w.level.terrain.generator.world_min_y { w.fall(state, p) },
+        .Falls { .. } | .Dust => if w.is_free(w.get(p.below())) && p.y >= w.level.terrain.generator.world_min_y {
+            w.fall(state, p, if w.short_name(state).ends_with("anvil") { 2.0 } else { 0.0 })
+        },
         .Liquid => if w.holds_bubbles(state) { w.raise_column(p, w.get(p.below())) },
         .Column => w.raise_column(p, w.get(p.below())),
         .Fire => w.burn(state, p),
@@ -318,8 +320,9 @@ fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos
         },
         .Ground => {
             if w.level.terrain.generator.states.name(state) == "minecraft:farmland" && w.survives(state, p) { return }
-            let _ = w.set(p, w.level.terrain.generator.states.intern("dirt"))
+            w.turn_to_dirt(state, p)
         },
+        .Plate => if w.own_signal(state) > 0 { w.press_plate(state, p, w.own_signal(state)) },
         .Fragile => if !w.survives(state, p) { let _ = w.destroy(p, true) },
         .Coral { dead } => {
             if w.touches_water(state, p) { return }
@@ -377,10 +380,12 @@ fn World.is_liquid(w: World, state: minecraft.block.State) -> bool {
     }
 }
 
-fn World.fall(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+fn World.fall(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, harm: f32 = 0.0) {
     let dry = w.level.terrain.generator.states.try_with(state, "waterlogged", "false") ?? state
     w.events.push(.Falling { at: p, state: dry })
+    let body = w.let_fall(dry, p, harm)
     let _ = w.set(p, w.left_by(state))
+    if body is .Some(e) { w.spawn(e.clone()) }
 }
 
 fn World.touches_water(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> bool {
@@ -428,7 +433,8 @@ fn World.tick_speleothem(mut w: World, state: minecraft.block.State, p: minecraf
     let at = p
     let now = state
     while minecraft.neighbors.points(w.level, now, .Down) {
-        w.fall(now, at)
+        let harm = if w.is(now, "thickness", "tip") || w.is(now, "thickness", "tip_merge") { std.num.max(1 + p.y - at.y, 6).to_f32() } else { 0.0 }
+        w.fall(now, at, harm)
         if w.is(now, "thickness", "tip") || w.is(now, "thickness", "tip_merge") { return }
         at = at.below()
         now = w.get(at)

@@ -49,11 +49,11 @@ pub struct Items {
 
 fn limit_of(name: str) -> i32 {
     if name.ends_with("shulker_box") || name.ends_with("cake") || name == "powder_snow_bucket" { return 1 }
-    if name.ends_with("banner") || name.ends_with("sign") || name == "bucket" || name == "snowball" || name == "straw_bed" { return 16 }
+    if name.ends_with("banner") || name.ends_with("sign") || name == "bucket" || name == "snowball" || name == "ender_pearl" || name == "straw_bed" { return 16 }
     if name.ends_with("_bed") { 1 } else { 64 }
 }
 
-fn Items.intern(mut t: Items, name: str) -> u32 {
+pub fn Items.intern(mut t: Items, name: str) -> u32 {
     let short = if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
     if t.ids.lookup(short) is .Some(id) { return id }
     let id = t.names.len().to_u32()

@@ -42,6 +42,8 @@ pub enum Event {
     Thrown(minecraft.items.Stack)
     Lifted { to: f64 }
     Primed { at: minecraft.pos.Pos, turn: f64 }
+    Exploded { at: minecraft.phys.Vec3, power: f32 }
+    Knocked { push: minecraft.phys.Vec3, harm: f32 }
 }
 
 @derive(Copy)
@@ -78,6 +80,10 @@ pub struct World {
     dice: i32
     random_speed: i32
     ticking: Vec<(i32, i32)>
+    bodies: Bodies
+    moves: minecraft.movement.Rules
+    touches: Vec<Touch>
+    resistances: Vec<f32>
     changed: Vec<minecraft.pos.Pos>
     events: Vec<Event>
     gaps: Vec<str>
@@ -104,12 +110,16 @@ pub fn World.new(root: str, move level: minecraft.level.Level, has_sky: bool, se
     let kindling = Kindling.new(l.terrain.generator.states)
     let weather = Weather.load(root, mut l)?
     let forest = Forest.load(root, mut l)?
+    let touches = touches_of(l.terrain.generator.states)
+    let resistances = resistances_of(l.terrain.generator.states, items.hardness.hardness)
+    let moves = minecraft.movement.Rules.new(root, minecraft.block.States.new())?
     l.random = minecraft.random.RandomSource.legacy(seed)
     World {
         level: move l, light: move light, unlit: [], shapes: move shapes, items: move items, loot: move loot, experience: move experience, boxes: boxes_of(l.terrain.generator.states), acts: move acts, sources: move sources
         conductors: move conductors, sets: sets, blocks: minecraft.ticks.Ticks.new(), fluids: minecraft.ticks.Ticks.new(), time: 0
         asked: 0, stack: [], added: [], running: 0, wiring: true, toggles: [], weather: move weather, growths: move growths, soils: soils, kindling: move kindling
-        forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], changed: [], events: [], gaps: []
+        forest: move forest, busy: [], dice: 0, random_speed: 3, ticking: [], bodies: Bodies.new()
+        moves: move moves, touches: move touches, resistances: move resistances, changed: [], events: [], gaps: []
     }
 }
 
@@ -418,5 +428,6 @@ pub fn World.tick(mut w: World) {
         if fluid_number(fluid.kind) == due.kind { w.tick_fluid(due.at, fluid) }
     }
     for (x, z) in w.ticking.clone() { w.tick_chunk(x, z) }
+    if w.bodies.awake { w.tick_bodies() }
     w.settle()
 }

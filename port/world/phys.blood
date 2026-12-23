@@ -190,6 +190,13 @@ pub fn Aabb.clip(b: Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
     if n.side is .None { .None } else { .Some(from.add(d.scale(n.scale))) }
 }
 
+pub fn Aabb.sweeps(b: Aabb, by: Vec3, other: Aabb) -> bool {
+    let start = b.center()
+    let end = start.add(by)
+    let wide = other.inflate((b.x1 - b.x0) * 0.5 - 1.0e-7, (b.y1 - b.y0) * 0.5 - 1.0e-7, (b.z1 - b.z0) * 0.5 - 1.0e-7)
+    wide.contains(end) || wide.contains(start) || wide.clip(start, end) is .Some(_)
+}
+
 pub fn sign(v: f64) -> i32 { if v == 0.0 { 0 } else if v > 0.0 { 1 } else { -1 } }
 
 fn crossing(v: f64, step: i32, delta: f64) -> f64 {

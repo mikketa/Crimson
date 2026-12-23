@@ -12,6 +12,9 @@ namespace minecraft.play
 const USE_PAUSE: i32 = 4
 const MISS_PAUSE: i32 = 10
 
+@derive(Copy)
+pub struct Points { level: i32 = 0, progress: f32 = 0.0, total: i32 = 0 }
+
 pub struct Play {
     world: minecraft.living.World
     inventory: minecraft.inventory.Inventory
@@ -22,10 +25,13 @@ pub struct Play {
     miss_pause: i32 = 0
     struck: bool = false
     aim: Option<Option<minecraft.phys.Hit>> = .None
+    points: Points = Points {}
+    orb_pause: i32 = 0
+    random: minecraft.random.RandomSource
 }
 
 pub fn Play.new(move world: minecraft.living.World, creative: bool) -> Play {
-    Play { world: move world, inventory: minecraft.inventory.Inventory.new(), mining: minecraft.mining.Mining.new(), creative: creative, operator: false }
+    Play { world: move world, inventory: minecraft.inventory.Inventory.new(), mining: minecraft.mining.Mining.new(), creative: creative, operator: false, random: minecraft.random.RandomSource.legacy(0) }
 }
 
 fn Play.reach(g: Play) -> f64 { if g.creative { 5.0 } else { 4.5 } }
@@ -154,6 +160,7 @@ fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> b
 
 pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
     if g.mining.busy { return }
+    g.show_player(player)
     g.use_pause = USE_PAUSE
     for slot in [g.inventory.selected, minecraft.inventory.OFFHAND] {
         if g.aimed(player) is .Some(hit) {
@@ -162,6 +169,58 @@ pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
         }
         if g.use_in_air(player, slot) { return }
     }
+}
+
+fn Points.needed(p: Points) -> i32 {
+    if p.level >= 30 { 112 + (p.level - 30) * 9 } else if p.level >= 15 { 37 + (p.level - 15) * 5 } else { 7 + p.level * 2 }
+}
+
+pub fn Points.gain(mut p: Points, amount: i32) {
+    p.progress = p.progress + amount.to_f32() / p.needed().to_f32()
+    p.total += amount
+    while p.progress >= 1.0 {
+        p.progress = (p.progress - 1.0) * p.needed().to_f32()
+        p.level += 1
+        p.progress = p.progress / p.needed().to_f32()
+    }
+}
+
+fn Play.show_player(mut g: Play, player: minecraft.player.Player) {
+    g.world.bodies.near = .Some(minecraft.living.Someone {
+        at: player.at, box: player.box(), eyes: player.pose.eyes(), yaw: player.yaw, pitch: player.pitch
+    })
+}
+
+pub fn Play.collect(mut g: Play, player: minecraft.player.Player) {
+    if g.orb_pause > 0 { g.orb_pause -= 1 }
+    let orbs: Vec<u64> = []
+    for i in g.world.bodies_in(player.box().inflate(1.0, 0.5, 1.0)) {
+        match g.world.bodies.all[i].kind {
+            .Orb(_) => { orbs.push(i) },
+            .Item(item) => if item.pause == 0 {
+                let left = g.pick_up(item.stack)
+                if left.is_empty() { g.world.vanish(i) } else { g.world.bodies.all[i].kind = .Item(minecraft.living.Item { stack: left, ..item }) }
+            },
+            _ => (),
+        }
+    }
+    if orbs.is_empty() { return }
+    let i = orbs[g.random.next_int_bounded(orbs.len().to_i32()).to_u64()]
+    if g.orb_pause > 0 { return }
+    g.orb_pause = 2
+    let .Orb(orb) = g.world.bodies.all[i].kind else { return }
+    g.points.gain(orb.value)
+    g.world.bodies.all[i].kind = .Orb(minecraft.living.Orb { count: orb.count - 1, ..orb })
+    if orb.count <= 1 { g.world.vanish(i) }
+}
+
+pub fn Play.toss(mut g: Play, player: minecraft.player.Player, whole: bool) {
+    let held = g.inventory.held()
+    if held.is_empty() { return }
+    g.show_player(player)
+    let thrown = if whole { held.count } else { 1 }
+    g.inventory.replace_held(minecraft.items.Stack { count: held.count - thrown, ..held })
+    if g.world.bodies.near is .Some(near) { g.world.toss(near, minecraft.items.Stack { count: thrown, ..held }) }
 }
 
 pub fn Play.pick_up(mut g: Play, stack: minecraft.items.Stack) -> minecraft.items.Stack { g.inventory.add(g.world.items, stack, g.creative) }
@@ -174,6 +233,7 @@ pub fn Play.pick_block(mut g: Play, player: minecraft.player.Player) {
 }
 
 pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, using: bool) {
+    g.show_player(player)
     if using && g.use_pause == 0 { g.use_once(player) }
     g.dig(player, attacking && !g.struck)
     g.struck = false
@@ -181,6 +241,7 @@ pub fn Play.tick(mut g: Play, player: minecraft.player.Player, attacking: bool, 
     if g.use_pause > 0 { g.use_pause -= 1 }
     if g.miss_pause > 0 { g.miss_pause -= 1 }
     g.world.tick()
+    if g.world.bodies.awake { g.collect(player) }
     let miner = g.miner(player)
     g.mining.serve_tick(mut g.world, miner)
     g.wear(miner)

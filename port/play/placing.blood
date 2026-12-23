@@ -386,6 +386,7 @@ fn World.shape_for(mut w: World, state: minecraft.block.State, family: str, s: S
         "low_block" => {
             if w.short_name(state) != "dirt_path" || w.survives(state, p) { return .Some(state) }
             if s.lifts() { w.events.push(.Lifted { to: p.y.to_f64() + 1.0 }) }
+            w.push_up(state, w.named("dirt"), p)
             .Some(w.named("dirt"))
         },
         "seagrass" => if w.is_full_water(p) { .Some(state) } else { .None },
@@ -656,7 +657,7 @@ fn World.is_clear(w: World, state: minecraft.block.State, s: Spot) -> bool {
     if w.short_name(state) == "dirt" && w.items.name(s.item) == "dirt_path" && s.lifts() { return true }
     if w.act(state) is .Scaffold { return true }
     let shape = w.shapes.collision(state, minecraft.phys.Pos { x: s.at.x, y: s.at.y, z: s.at.z }, s.gaze.viewer)
-    shape.shape == minecraft.shapes.EMPTY || !w.shapes.meets(shape, s.gaze.box)
+    shape.shape == minecraft.shapes.EMPTY || !w.shapes.meets(shape, s.gaze.box) && !w.is_obstructed(shape)
 }
 
 fn World.scaffold_spot(w: World, s: Spot, block: minecraft.block.State) -> Option<Spot> {

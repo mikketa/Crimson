@@ -1,0 +1,190 @@
+// Explosions: the blocks and entities they reach, what they drop, and the push they give. Port of ServerExplosion for primed TNT.
+// A block resists as much as it is hard to break, except those of the table. The order of a java.util.HashSet of positions decides the rest.
+// The player isn't an entity of the world: `near` stands for them, and a `Knocked` event tells how hard they are pushed and hurt.
+// Not ported: explosions that decay drops, set fire or spare blocks, those of creatures and beds, and the bees that leave their nest.
+namespace minecraft.living
+
+const RESISTANCE: str = """
+    6: *copper *coral_block *bars *chain *bulb *grate mossy_* *statue *copper_slab *copper_door *copper_chest *copper_stairs
+      *lightning_rod *copper_trapdoor tuff_* cinnabar_* prismarine_* cracked_* *sulfur purpur_* cobbled_* *blackstone red_nether_*
+      nether_brick_* *tuff raw_* brick_* granite_* *cinnabar diorite_* andesite_* blackstone_* smooth_red_* resin_brick_*
+      stone_brick_* cobblestone_* sulfur_brick_* polished_tuff_* deepslate_tile_* deepslate_brick_* polished_sulfur_*
+      polished_cinnabar_* polished_deepslate_* polished_blackstone_brick_* *diorite *granite *andesite *prismarine *copper_block
+      *resin_bricks *nether_bricks smooth_quartz_* dark_prismarine_* polished_diorite_* polished_granite_* smooth_sandstone_*
+      polished_andesite_* bricks chiseled_deepslate chiseled_stone_bricks chiseled_tuff_bricks coal_block cobblestone
+      cut_sandstone_slab deepslate deepslate_bricks deepslate_tiles diamond_block emerald_block gold_block grindstone iron_block
+      jukebox petrified_oak_slab polished_blackstone_bricks polished_blackstone_slab polished_blackstone_stairs
+      polished_blackstone_wall polished_deepslate redstone_block sandstone_slab smooth_quartz smooth_sandstone smooth_stone
+      smooth_stone_slab stone stone_bricks stone_slab stone_stairs sulfur_bricks sulfur_slab sulfur_stairs sulfur_wall
+    3: *gate *planks *_shelf mud_* *oak_fence *oak_stairs bamboo_mosaic_* acacia_fence acacia_slab acacia_stairs bamboo_fence
+      bamboo_mosaic bamboo_slab bamboo_stairs birch_fence birch_slab birch_stairs cherry_fence cherry_slab cherry_stairs cocoa
+      crimson_fence crimson_slab crimson_stairs dark_oak_slab deepslate_coal_ore deepslate_copper_ore deepslate_diamond_ore
+      deepslate_emerald_ore deepslate_gold_ore deepslate_iron_ore deepslate_lapis_ore deepslate_redstone_ore jungle_fence
+      jungle_slab jungle_stairs mangrove_fence mangrove_slab mangrove_stairs oak_slab packed_mud pale_oak_slab pointed_dripstone
+      poplar_fence poplar_slab poplar_stairs spruce_fence spruce_slab spruce_stairs sulfur_spike warped_fence warped_slab
+      warped_stairs
+    3600000: *command_block test_* barrier bedrock end_gateway end_portal end_portal_frame jigsaw light structure_block
+    1200: *anvil *obsidian ancient_debris enchanting_table heavy_core netherite_block reinforced_deepslate respawn_anchor
+    4.2: *basalt *gray_terracotta *blue_terracotta black_terracotta brown_terracotta cyan_terracotta green_terracotta
+      lime_terracotta magenta_terracotta orange_terracotta pink_terracotta purple_terracotta red_terracotta terracotta
+      white_terracotta yellow_terracotta
+    0.75: infested_cobblestone infested_deepslate
+    9: end_stone_* dragon_egg end_stone
+    600: ender_chest
+    4.8: hopper
+    0.8: cut_red_sandstone_slab quartz_slab red_sandstone_slab
+    2.5: dried_kelp_block
+    1: dripstone_block
+    3.5: crafter
+    """
+
+const LIQUID: f32 = 100.0
+const STEP: f32 = 0.3
+const LOST: f32 = 0.22500001
+const STACKED: i32 = 16
+
+struct Pile { at: minecraft.pos.Pos, stack: minecraft.items.Stack }
+
+fn resistances_of(s: minecraft.block.States, hardness: Vec<f32>) -> Vec<f32> {
+    let found: Vec<f32> = []
+    let groups = minecraft.hardness.groups(s, RESISTANCE)
+    for i in 0..groups.len() {
+        found.push(if groups[i].is_empty() { hardness[i].max(0.0) } else { (try std.num.parse_f32(groups[i])).ok() ?? 0.0 })
+    }
+    found
+}
+
+fn edge_of(i: i32) -> f64 { (i.to_f32() / 15.0 * 2.0 - 1.0).to_f64() }
+
+fn World.blasted(mut w: World, center: minecraft.phys.Vec3, power: f32) -> Vec<minecraft.pos.Pos> {
+    let found = minecraft.pos_set.PosSet.new()
+    for i in 0..16i32 {
+        for j in 0..16i32 {
+            for k in 0..16i32 {
+                if i != 0 && i != 15 && j != 0 && j != 15 && k != 0 && k != 15 { continue }
+                let x = edge_of(i)
+                let y = edge_of(j)
+                let z = edge_of(k)
+                let length = (x * x + y * y + z * z).sqrt()
+                let way = minecraft.phys.Vec3 { x: x / length, y: y / length, z: z / length }
+                let left = power * (0.7 + w.level.random.next_float() * 0.6)
+                let at = center
+                while left > 0.0 {
+                    let b = at.block()
+                    let p = minecraft.pos.at(b.x, b.y, b.z)
+                    if !w.level.inside(p.y) { break }
+                    let state = w.get(p)
+                    if !state.is_air() {
+                        let own = w.resistances[w.block_of(state)]
+                        left -= ((if w.fluid(p).kind is .Empty { own } else { own.max(LIQUID) }) + STEP) * STEP
+                    }
+                    if left > 0.0 { found.insert(p) }
+                    at = at.add(way.scale(STEP.to_f64()))
+                    left -= LOST
+                }
+            }
+        }
+    }
+    found.list()
+}
+
+fn between(part: f64, low: f64, high: f64) -> f64 { low + part * (high - low) }
+
+fn World.exposure(w: World, center: minecraft.phys.Vec3, b: minecraft.phys.Aabb, viewer: minecraft.shapes.Viewer) -> f32 {
+    let dx = 1.0 / ((b.x1 - b.x0) * 2.0 + 1.0)
+    let dy = 1.0 / ((b.y1 - b.y0) * 2.0 + 1.0)
+    let dz = 1.0 / ((b.z1 - b.z0) * 2.0 + 1.0)
+    let off_x = (1.0 - (1.0 / dx).floor() * dx) / 2.0
+    let off_z = (1.0 - (1.0 / dz).floor() * dz) / 2.0
+    let hits: i32 = 0
+    let count: i32 = 0
+    let x = 0.0f64
+    while x <= 1.0 {
+        let y = 0.0f64
+        while y <= 1.0 {
+            let z = 0.0f64
+            while z <= 1.0 {
+                let from = minecraft.phys.Vec3 { x: between(x, b.x0, b.x1) + off_x, y: between(y, b.y0, b.y1), z: between(z, b.z0, b.z1) + off_z }
+                if minecraft.collision.clip(w, w.level.terrain.generator.states, w.shapes, viewer, from, center, .Collider, .Ignored).missed { hits += 1 }
+                count += 1
+                z += dz
+            }
+            y += dy
+        }
+        x += dx
+    }
+    hits.to_f32() / count.to_f32()
+}
+
+fn blast_harm(far: f64, seen: f32, reach: f32) -> f32 {
+    let force = (1.0 - far) * seen.to_f64()
+    ((force * force + force) / 2.0 * 7.0 * reach.to_f64() + 1.0).to_f32()
+}
+
+fn World.shake(mut w: World, center: minecraft.phys.Vec3, power: f32) {
+    let reach = power * 2.0
+    let wide = reach.to_f64()
+    let low = minecraft.phys.Vec3 { x: center.x - wide - 1.0, y: center.y - wide - 1.0, z: center.z - wide - 1.0 }.block()
+    let high = minecraft.phys.Vec3 { x: center.x + wide + 1.0, y: center.y + wide + 1.0, z: center.z + wide + 1.0 }.block()
+    let area = minecraft.phys.Aabb { x0: low.x.to_f64(), y0: low.y.to_f64(), z0: low.z.to_f64(), x1: high.x.to_f64(), y1: high.y.to_f64(), z1: high.z.to_f64() }
+    for i in w.bodies_in(area) {
+        let e = w.bodies.all[i].clone()
+        let far = e.at.minus(center).length_squared().sqrt() / wide
+        if e.gone || far > 1.0 { continue }
+        let from = if e.kind is .Charge(_) { e.at } else { minecraft.phys.Vec3 { y: e.at.y + e.eyes().to_f64(), ..e.at } }
+        let seen = w.exposure(center, e.box(), e.viewer())
+        let _ = w.hurt(mut e, .Blast, blast_harm(far, seen, reach))
+        e.velocity = e.velocity.add(from.minus(center).normalize().scale((1.0 - far) * seen.to_f64()))
+        w.keep(e)
+    }
+    let .Some(near) = w.bodies.near else { return }
+    let far = near.at.minus(center).length_squared().sqrt() / wide
+    if far > 1.0 || !near.box.intersects(area) { return }
+    let seen = w.exposure(center, near.box, minecraft.shapes.Viewer { y: near.at.y })
+    let from = minecraft.phys.Vec3 { y: near.at.y + near.eyes.to_f64(), ..near.at }
+    let push = from.minus(center).normalize().scale((1.0 - far) * seen.to_f64())
+    w.events.push(.Knocked { push: push, harm: blast_harm(far, seen, reach) })
+}
+
+fn World.pile_up(w: World, mut piles: Vec<Pile>, stack: minecraft.items.Stack, p: minecraft.pos.Pos) {
+    let left = stack
+    for i in 0..piles.len() {
+        let there = piles[i].stack
+        let most = w.items.limit(there.item)
+        if there.item == left.item && there.damage == left.damage && there.count + left.count <= most {
+            let taken = std.num.min(std.num.min(most, STACKED) - there.count, left.count)
+            piles[i].stack.count += taken
+            left.count -= taken
+        }
+        if left.count <= 0 { return }
+    }
+    piles.push(Pile { at: p, stack: left })
+}
+
+pub fn World.explode(mut w: World, center: minecraft.phys.Vec3, power: f32, by_player: bool = false) {
+    w.events.push(.Exploded { at: center, power: power })
+    let found = w.blasted(center, power)
+    w.shake(center, power)
+    for left in 1..found.len() {
+        let i = found.len() - left
+        let other = w.roll((i + 1).to_i32()).to_u64()
+        let p = found[i]
+        found[i] = found[other]
+        found[other] = p
+    }
+    let piles: Vec<Pile> = []
+    for p in found {
+        let state = w.get(p)
+        if state.is_air() { continue }
+        let bomb = w.act(state) is .Tnt
+        if !bomb {
+            if by_player { w.reward(state, p) }
+            if w.short_name(state).starts_with("infested_") || w.short_name(state) == "bee_nest" || w.short_name(state) == "beehive" { w.missing(state) }
+            let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: 0, breaker: true }
+            for stack in w.loot.roll(w.items, w.block_of(state), broken) { if !stack.is_empty() { w.pile_up(mut piles, stack, p) } }
+        }
+        let _ = w.set(p, minecraft.block.AIR)
+        if bomb { w.charge(p, w.level.random.next_double() * 6.2831854820251465, true, by_player) }
+    }
+    for pile in piles { w.pop(pile.at, pile.stack) }
+}

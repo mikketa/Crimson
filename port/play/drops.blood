@@ -52,19 +52,26 @@ fn World.empty_box(mut w: World, old: minecraft.block.State, state: minecraft.bl
 
 fn World.scatter(mut w: World) -> f64 { w.level.random.next_double() * 0.5 + -0.25 }
 
+fn World.pop(mut w: World, p: minecraft.pos.Pos, stack: minecraft.items.Stack) {
+    let x = p.x.to_f64() + 0.5 + w.scatter()
+    let y = p.y.to_f64() + 0.5 + w.scatter() - 0.125
+    let at = minecraft.phys.Vec3 { x: x, y: y, z: p.z.to_f64() + 0.5 + w.scatter() }
+    if stack.is_empty() { return }
+    w.events.push(.Dropped(minecraft.items.Drop { at: at, stack: stack }))
+    w.throw_item(stack, at)
+}
+
 pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, tool: minecraft.items.Stack, breaker: bool = false) {
     let block = w.block_of(state)
     let broken = minecraft.loot.Broken { state: state, above: w.get(p.above()), below: w.get(p.below()), tool: tool.item, breaker: breaker }
-    for stack in w.loot.roll(w.items, block, broken) {
-        let x = p.x.to_f64() + 0.5 + w.scatter()
-        let y = p.y.to_f64() + 0.5 + w.scatter() - 0.125
-        let z = p.z.to_f64() + 0.5 + w.scatter()
-        if stack.is_empty() { continue }
-        w.events.push(.Dropped(minecraft.items.Drop { at: minecraft.phys.Vec3 { x: x, y: y, z: z }, stack: stack }))
-    }
+    for stack in w.loot.roll(w.items, block, broken) { w.pop(p, stack) }
     let name = w.level.terrain.generator.states.name(state)
     if name.starts_with("minecraft:infested_") { w.missing(state) }
-    if w.experience.lookup(block) is .Some(range) {
+    w.reward(state, p)
+}
+
+fn World.reward(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if w.experience.lookup(w.block_of(state)) is .Some(range) {
         let amount = if range.0 < 0 {
             15 + w.level.random.next_int_bounded(15) + w.level.random.next_int_bounded(15)
         } else if range.0 == range.1 { range.0 } else { w.level.random.next_int_bounded(range.1 - range.0 + 1) + range.0 }
@@ -75,14 +82,15 @@ pub fn World.drop(mut w: World, state: minecraft.block.State, p: minecraft.pos.P
 fn World.give_experience(mut w: World, p: minecraft.pos.Pos, amount: i32) {
     if amount <= 0 { return }
     w.events.push(.Experience { at: p, amount: amount })
+    let at = minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5, z: p.z.to_f64() + 0.5 }
     let left = amount
     while left > 0 {
         for orb in ORBS {
             if left >= orb {
                 left -= orb
+                w.award(at, orb)
                 break
             }
         }
-        let _ = w.level.random.next_int_bounded(40)
     }
 }

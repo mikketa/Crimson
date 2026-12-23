@@ -192,12 +192,7 @@ fn Player.soak<L: minecraft.collision.Level>(mut p: Player, level: L, rules: min
 }
 
 fn Player.on_pos<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, offset: f32) -> minecraft.phys.Pos {
-    let y = minecraft.mth.floor(p.at.y - offset.to_f64())
-    let .Some(support) = p.support else { return minecraft.phys.Pos { y: y, ..p.at.block() } }
-    if offset <= 1.0e-5f32 { return support }
-    let below = level.block(support)
-    if offset.to_f64() <= 0.5 && rules.has(below, minecraft.movement.FENCE) || rules.has(below, minecraft.movement.WALL) { return support }
-    minecraft.phys.Pos { y: y, ..support }
+    minecraft.movement.foothold(level, rules, p.at, p.support, offset)
 }
 
 fn Player.ground<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules) -> minecraft.movement.Surface {
@@ -309,20 +304,6 @@ fn Player.stopped<L: minecraft.collision.Level>(p: Player, level: L, rules: mine
     moved
 }
 
-fn Player.softens<L: minecraft.collision.Level>(p: Player, level: L, rules: minecraft.movement.Rules, moved: minecraft.phys.Vec3) -> bool {
-    let length = moved.length_squared().sqrt()
-    let to = p.at.add(moved.normalize().scale(if length < 8.0 { length } else { 8.0 }))
-    for pos in minecraft.phys.along(p.at, to) {
-        let state = level.block(pos)
-        if rules.has(state, minecraft.movement.RESETS_FALL) {
-            if rules.shapes.clip(minecraft.shapes.Placed { shape: minecraft.shapes.FULL, pos: pos }, p.at, to) is .Some(_) { return true }
-        }
-        let fluid = rules.states.fluid(state)
-        if minecraft.movement.is_water(fluid) && minecraft.collision.hit_fluid(fluid, pos, p.at, to) is .Some(_) { return true }
-    }
-    false
-}
-
 fn Player.find_support<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, moved: minecraft.phys.Vec3) {
     if !p.on_ground {
         p.unsupported = false
@@ -340,8 +321,6 @@ fn Player.find_support<L: minecraft.collision.Level>(mut p: Player, level: L, ru
     }
     p.unsupported = found is .None
 }
-
-fn close(a: f64, b: f64) -> bool { (b - a).abs() < 1.0e-5f32.to_f64() }
 
 fn Player.grazes(p: Player, moved: minecraft.phys.Vec3) -> bool {
     let turn = (p.yaw * TURN.to_f32()).to_f64()
@@ -390,12 +369,12 @@ fn Player.go<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minec
     let moved = p.stopped(level, rules, wanted)
     let length = moved.length_squared()
     if length > 1.0e-7 || wanted.length_squared() - length < 1.0e-7 {
-        if p.fall_distance != 0.0 && length >= 1.0 && p.softens(level, rules, moved) { p.fall_distance = 0.0 }
+        if p.fall_distance != 0.0 && length >= 1.0 && minecraft.movement.softens(level, rules, p.at, moved) { p.fall_distance = 0.0 }
         p.path = .Some(Path { from: p.at, to: p.at.add(moved), wanted: .Some(wanted) })
         p.at = p.at.add(moved)
     }
-    let wall_x = !close(wanted.x, moved.x)
-    let wall_z = !close(wanted.z, moved.z)
+    let wall_x = !minecraft.movement.close(wanted.x, moved.x)
+    let wall_z = !minecraft.movement.close(wanted.z, moved.z)
     p.against_wall = wall_x || wall_z
     p.against_floor_or_ceiling = wanted.y != moved.y
     p.on_ground = p.against_floor_or_ceiling && wanted.y < 0.0
@@ -533,11 +512,7 @@ fn Player.slide_down(mut p: Player, pos: minecraft.phys.Pos) {
 }
 
 fn Player.crosses(p: Player, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, b: minecraft.phys.Aabb) -> bool {
-    let box = box_at(from, p.pose)
-    let start = box.center()
-    let end = start.add(to.minus(from))
-    let wide = b.inflate((box.x1 - box.x0) * 0.5 - 1.0e-7, (box.y1 - box.y0) * 0.5 - 1.0e-7, (box.z1 - box.z0) * 0.5 - 1.0e-7)
-    wide.contains(end) || wide.contains(start) || wide.clip(start, end) is .Some(_)
+    box_at(from, p.pose).sweeps(to.minus(from), b)
 }
 
 fn Player.touch_along<L: minecraft.collision.Level>(mut p: Player, level: L, rules: minecraft.movement.Rules, mut seen: Set<minecraft.phys.Pos>, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, limit: i32) -> i32 {

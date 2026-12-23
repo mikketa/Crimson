@@ -157,6 +157,7 @@ fn World.burn_out(mut w: World, p: minecraft.pos.Pos, bound: i32, age: i32) {
 fn World.prime(mut w: World, p: minecraft.pos.Pos) -> bool {
     let turn = w.level.random.next_double() * 6.2831854820251465
     w.events.push(.Primed { at: p, turn: turn })
+    w.charge(p, turn)
     true
 }
 

@@ -505,8 +505,6 @@ fn World.dampen(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
     } else if !w.level.traits.has(w.soils.moist, w.get(p.above())) { w.turn_to_dirt(state, p) }
 }
 
-fn World.push_up(mut w: World, old: minecraft.block.State, next: minecraft.block.State, p: minecraft.pos.Pos) { }
-
 fn World.turn_to_dirt(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
     let dirt = w.named("dirt")
     w.push_up(state, dirt, p)

@@ -1,0 +1,828 @@
+// The entities of a living world: who they are, where they are, how they move, and what the blocks they touch do to them.
+// Port of the parts of Entity, EntitySectionStorage and EntityTickList that every entity shares, so that creatures can stand on it later:
+// what is special to a kind is in things.blood, and body_save.blood reads and writes them.
+// They exist only when `bodies.awake` is set, and tick only in the chunks of `ticking`. Ids grow like the game's, and merges depend on them.
+// Each entity has its own random source. The game seeds it from the clock, here it comes from the id, so motions repeat.
+// `near` is the player, for those who look for one. Not ported: portals, tripwires, hoppers that swallow items, leashes, riding, the world border.
+namespace minecraft.living
+
+const MARGIN: f64 = 1.0e-7
+const FROZEN: i32 = 140
+const DRAG: f32 = 0.98
+
+@derive(Copy)
+pub struct Item { stack: minecraft.items.Stack, pause: i32 = 10, age: i32 = 0, health: i32 = 5 }
+
+@derive(Copy)
+pub struct Heavy {
+    state: minecraft.block.State, start: minecraft.pos.Pos, time: i32 = 0, drops: bool = true, vanishes: bool = false
+    hurts: bool = false, harm: f32 = 0.0, most: i32 = 40
+}
+
+@derive(Copy)
+pub struct Orb { value: i32, count: i32 = 1, age: i32 = 0, health: i32 = 5, follows: bool = false }
+
+@derive(Copy)
+pub struct Charge { fuse: i32 = 80, power: f32 = 4.0, by_player: bool = false }
+
+@derive(Copy)
+pub enum Kind { Item(Item), Heavy(Heavy), Orb(Orb), Charge(Charge) }
+
+@derive(Copy)
+struct Trip { from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, wanted: Option<minecraft.phys.Vec3> = .None }
+
+pub struct Entity {
+    id: i32
+    kind: Kind
+    at: minecraft.phys.Vec3
+    velocity: minecraft.phys.Vec3
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    before: minecraft.phys.Vec3
+    on_ground: bool = false
+    against_wall: bool = false
+    stopped: bool = false
+    landed: bool = false
+    ghost: bool = false
+    fall_distance: f64 = 0.0
+    support: Option<minecraft.phys.Pos> = .None
+    unsupported: bool = false
+    stuck: minecraft.phys.Vec3 = minecraft.phys.ZERO
+    trips: Vec<Trip>
+    last_trips: Vec<Trip>
+    water: f64 = 0.0
+    lava: f64 = 0.0
+    eyes_wet: bool = false
+    fire: i32 = 0
+    frozen: i32 = 0
+    ticks: i32 = 0
+    fresh: bool = true
+    gone: bool = false
+    random: minecraft.random.RandomSource
+}
+
+@derive(Copy, Eq, Hash)
+struct Section { x: i32, y: i32, z: i32 }
+
+@derive(Copy)
+pub struct Someone { at: minecraft.phys.Vec3, box: minecraft.phys.Aabb, eyes: f32, yaw: f32 = 0.0, pitch: f32 = 0.0 }
+
+pub struct Bodies {
+    awake: bool = false
+    all: Vec<Entity>
+    last_id: i32 = 0
+    sections: Map<Section, Vec<i32>>
+    places: Map<i32, u64>
+    near: Option<Someone> = .None
+}
+
+@derive(Copy)
+enum Touch { None, Web, Snow, Honey, Bubbles, Fire { harm: f32 }, Cactus, Basin { snowy: bool }, Lava, Plate, Leaf, Spawn, Gap }
+
+@derive(Copy)
+enum Deed { Freeze, Thaw, Ignite, Burn(f32), Kindle, Scald, PutOut, Drain { at: minecraft.pos.Pos, state: minecraft.block.State }, Melt(minecraft.pos.Pos) }
+
+struct Deeds {
+    step: i32 = -1, freeze: bool = false, thaw: bool = false, ignite: bool = false, kindle: bool = false, put_out: bool = false
+    burns: Vec<Deed>, scalds: Vec<Deed>, first: Vec<Deed>, done: Vec<Deed>
+}
+
+@derive(Copy, Eq)
+pub enum Harm { Fire, Blast, Other }
+
+pub fn Bodies.new() -> Bodies { Bodies { all: [], sections: Map.new(), places: Map.new() } }
+
+fn touches_of(s: minecraft.block.States) -> Vec<Touch> {
+    let touches: Vec<Touch> = []
+    for block in s.blocks {
+        let family = s.kinds[block.kind].family.clone()
+        touches.push(match block.name[10..block.name.len()] {
+            "cobweb" => .Web,
+            "powder_snow" => .Snow,
+            "honey_block" => .Honey,
+            "bubble_column" => .Bubbles,
+            "fire" => .Fire { harm: 1.0 },
+            "soul_fire" => .Fire { harm: 2.0 },
+            "cactus" => .Cactus,
+            "water_cauldron" => .Basin { snowy: false },
+            "powder_snow_cauldron" => .Basin { snowy: true },
+            "lava_cauldron" => .Lava,
+            "big_dripleaf" => .Leaf,
+            "frogspawn" => .Spawn,
+            "tripwire" | "hopper" | "nether_portal" | "end_portal" | "end_gateway" => .Gap,
+            _ => if family == "pressure_plate" || family == "weighted_pressure_plate" { .Plate } else { .None },
+        })
+    }
+    touches
+}
+
+pub fn Entity.size(e: Entity) -> (f32, f32) {
+    match e.kind {
+        .Item(_) => (0.25, 0.25),
+        .Heavy(_) | .Charge(_) => (0.98, 0.98),
+        .Orb(_) => (0.5, 0.5),
+    }
+}
+
+fn Entity.eyes(e: Entity) -> f32 {
+    match e.kind {
+        .Item(_) => 0.2125,
+        .Charge(_) => 0.15,
+        _ => e.size().1 * 0.85,
+    }
+}
+
+fn Entity.gravity(e: Entity) -> f64 { if e.kind is .Orb(_) { 0.03 } else { 0.04 } }
+
+fn Entity.box_at(e: Entity, at: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+    let (width, height) = e.size()
+    let half = (width / 2.0).to_f64()
+    minecraft.phys.Aabb { x0: at.x - half, y0: at.y, z0: at.z - half, x1: at.x + half, y1: at.y + height.to_f64(), z1: at.z + half }
+}
+
+pub fn Entity.box(e: Entity) -> minecraft.phys.Aabb { e.box_at(e.at) }
+
+fn Entity.viewer(e: Entity) -> minecraft.shapes.Viewer {
+    minecraft.shapes.Viewer { y: e.at.y, fall_distance: e.fall_distance, falls_as_block: e.kind is .Heavy(_) }
+}
+
+fn World.fireproof(w: World, e: Entity) -> bool {
+    match e.kind {
+        .Charge(_) => true,
+        .Item(item) => {
+            let name = w.items.name(item.stack.item)
+            name.starts_with("netherite_") || name == "ancient_debris"
+        },
+        _ => false,
+    }
+}
+
+pub fn World.next_id(mut w: World) -> i32 {
+    w.bodies.last_id += 1
+    w.bodies.last_id
+}
+
+fn World.body(mut w: World, kind: Kind, at: minecraft.phys.Vec3) -> Entity {
+    let id = w.next_id()
+    Entity {
+        id: id, kind: kind, at: at, velocity: minecraft.phys.ZERO, before: at, trips: [], last_trips: []
+        random: minecraft.random.RandomSource.legacy(id.to_i64())
+    }
+}
+
+fn section_of(at: minecraft.phys.Vec3) -> Section {
+    let p = at.block()
+    Section { x: p.x >> 4, y: p.y >> 4, z: p.z >> 4 }
+}
+
+fn Bodies.enter(mut b: Bodies, id: i32, s: Section) {
+    let ids = b.sections.lookup(s) ?? []
+    ids.push(id)
+    let _ = b.sections.insert(s, ids)
+}
+
+fn Bodies.leave(mut b: Bodies, id: i32, s: Section) {
+    let left: Vec<i32> = []
+    for other in b.sections.lookup(s) ?? [] { if other != id { left.push(other) } }
+    if left.is_empty() { let _ = b.sections.remove(s) } else { let _ = b.sections.insert(s, left) }
+}
+
+pub fn World.spawn(mut w: World, move e: Entity) {
+    let own = move e
+    w.bodies.enter(own.id, section_of(own.at))
+    let _ = w.bodies.places.insert(own.id, w.bodies.all.len())
+    w.bodies.all.push(move own)
+}
+
+fn World.keep(mut w: World, e: Entity) {
+    let i = w.bodies.places.lookup(e.id) ?? return
+    let was = w.bodies.all[i].gone
+    let old = section_of(w.bodies.all[i].at)
+    let new = section_of(e.at)
+    if !was && (e.gone || old != new) {
+        w.bodies.leave(e.id, old)
+        if !e.gone { w.bodies.enter(e.id, new) }
+    }
+    w.bodies.all[i] = e.clone()
+}
+
+fn World.vanish(mut w: World, i: u64) {
+    if w.bodies.all[i].gone { return }
+    w.bodies.all[i].gone = true
+    w.bodies.leave(w.bodies.all[i].id, section_of(w.bodies.all[i].at))
+}
+
+fn packed_range(low: i32, high: i32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for v in std.num.max(low, 0)..=high { out.push(v) }
+    for v in low..=std.num.min(high, -1) { out.push(v) }
+    out
+}
+
+pub fn World.bodies_in(w: World, box: minecraft.phys.Aabb) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if w.bodies.sections.is_empty() { return found }
+    let low = section_of(minecraft.phys.Vec3 { x: box.x0 - 2.0, y: box.y0 - 4.0, z: box.z0 - 2.0 })
+    let high = section_of(minecraft.phys.Vec3 { x: box.x1 + 2.0, y: box.y1 + 0.0, z: box.z1 + 2.0 })
+    for x in low.x..=high.x {
+        for z in packed_range(low.z, high.z) {
+            for y in packed_range(low.y, high.y) {
+                for id in w.bodies.sections.lookup(Section { x: x, y: y, z: z }) ?? continue {
+                    let i = w.bodies.places.lookup(id) ?? continue
+                    if !w.bodies.all[i].gone && w.bodies.all[i].box().intersects(box) { found.push(i) }
+                }
+            }
+        }
+    }
+    found
+}
+
+pub fn World.is_obstructed(w: World, shape: minecraft.shapes.Placed) -> bool {
+    for i in 0..w.bodies.all.len() {
+        if w.bodies.all[i].gone || !(w.bodies.all[i].kind is .Heavy(_) | .Charge(_)) { continue }
+        if w.shapes.meets(shape, w.bodies.all[i].box()) { return true }
+    }
+    false
+}
+
+fn World.has_room(w: World, e: Entity, box: minecraft.phys.Aabb) -> bool { minecraft.collision.is_free(w, w.shapes, e.viewer(), box) }
+
+pub fn World.tick_bodies(mut w: World) {
+    for i in 0..w.bodies.all.len() {
+        if w.bodies.all[i].gone { continue }
+        let p = w.bodies.all[i].at.block()
+        if !w.ticking.contains((p.x >> 4, p.z >> 4)) { continue }
+        let e = w.bodies.all[i].clone()
+        e.before = e.at
+        e.ticks += 1
+        match e.kind {
+            .Item(item) => w.tick_item(mut e, item),
+            .Heavy(heavy) => w.tick_heavy(mut e, heavy),
+            .Orb(orb) => w.tick_orb(mut e, orb),
+            .Charge(charge) => w.tick_charge(mut e, charge),
+        }
+        w.keep(e)
+    }
+    w.forget()
+}
+
+fn World.forget(mut w: World) {
+    let any = false
+    for e in w.bodies.all { any = any || e.gone }
+    if !any { return }
+    let left: Vec<Entity> = []
+    let places: Map<i32, u64> = Map.new()
+    for e in std.mem.replace(mut w.bodies.all, []) {
+        if e.gone { continue }
+        let _ = places.insert(e.id, left.len())
+        left.push(e.clone())
+    }
+    w.bodies.all = move left
+    w.bodies.places = move places
+}
+
+pub fn World.clear_bodies(mut w: World) {
+    w.bodies.all = []
+    w.bodies.sections = Map.new()
+    w.bodies.places = Map.new()
+}
+
+fn World.tick_base(mut w: World, mut e: Entity) {
+    w.wet_body(mut e)
+    if e.fire > 0 {
+        if w.fireproof(e) { e.fire = 0 } else {
+            if e.fire % 20 == 0 && !e.in_lava() { let _ = w.hurt(mut e, .Fire, 1.0) }
+            e.fire -= 1
+        }
+    }
+    if e.in_lava() { e.fall_distance = e.fall_distance * 0.5 }
+    if e.at.y < (w.level.terrain.generator.world_min_y - 64).to_f64() { e.gone = true }
+    e.fresh = false
+}
+
+fn Entity.in_lava(e: Entity) -> bool { !e.fresh && e.lava > 0.0 }
+
+fn Entity.fall(mut e: Entity) { e.velocity = e.velocity.add(minecraft.phys.Vec3 { x: 0.0, y: -e.gravity(), z: 0.0 }) }
+
+fn Entity.carry(mut e: Entity, flow: minecraft.phys.Vec3, scale: f64) {
+    if flow.length_squared() < 1.0e-5f32.to_f64() { return }
+    let push = flow.normalize().scale(scale)
+    if e.velocity.x.abs() < 0.003 && e.velocity.z.abs() < 0.003 && push.length_squared().sqrt() < 0.0045000000000000005 {
+        push = push.normalize().scale(0.0045000000000000005)
+    }
+    e.velocity = e.velocity.add(push)
+}
+
+fn World.wet_body(mut w: World, mut e: Entity) {
+    let was = e.water > 0.0
+    e.water = 0.0
+    e.lava = 0.0
+    e.eyes_wet = false
+    let box = e.box().inflate(-0.001, -0.001, -0.001)
+    let low = minecraft.phys.Vec3 { x: box.x0, y: box.y0, z: box.z0 }.block()
+    let x1 = box.x1.ceil().to_i32() - 1
+    let y1 = box.y1.ceil().to_i32() - 1
+    let z1 = box.z1.ceil().to_i32() - 1
+    for x in [low.x - 1, x1 + 1] {
+        for z in [low.z - 1, z1 + 1] {
+            if w.level.slot(x >> 4, z >> 4) == minecraft.level.UNLOADED { return }
+        }
+    }
+    let feet = e.at.block()
+    let eye = e.at.y + e.eyes().to_f64()
+    let heights = [0.0f64, 0.0, 0.0, 0.0]
+    let deepest = [0.0f64, 0.0]
+    let flows = [minecraft.phys.ZERO, minecraft.phys.ZERO]
+    for x in low.x..=x1 {
+        for y in low.y..=y1 {
+            for z in low.z..=z1 {
+                let pos = minecraft.phys.Pos { x: x, y: y, z: z }
+                let fluid = w.fluid(minecraft.pos.at(x, y, z))
+                if fluid.kind is .Empty { continue }
+                let bottom = y.to_f64()
+                let top = bottom + minecraft.movement.height(w, w.moves, pos, fluid).to_f64()
+                if top < box.y0 { continue }
+                let k = fluid_number(fluid.kind) - 1
+                if k < 2 && x == feet.x && z == feet.z && eye >= bottom && eye <= bottom + minecraft.movement.eye_height(w, w.moves, pos, fluid).to_f64() {
+                    e.eyes_wet = true
+                }
+                heights[k] = (top - e.at.y).max(heights[k])
+                let flow = minecraft.movement.flow(w, w.moves, pos, fluid)
+                deepest[k / 2] = heights[k].max(deepest[k / 2])
+                flows[k / 2] = flows[k / 2].add(if deepest[k / 2] < 0.4 { flow.scale(deepest[k / 2]) } else { flow })
+            }
+        }
+    }
+    e.water = heights[0].max(heights[1])
+    e.lava = heights[2].max(heights[3])
+    if e.water > 0.0 {
+        e.fall_distance = 0.0
+        if !was && !e.fresh { e.splash() }
+        e.carry(flows[0], 0.014)
+    }
+    if e.lava > 0.0 { e.carry(flows[1], if w.weather.swift_lava { 0.007 } else { 0.0023333333333333335 }) }
+}
+
+fn Entity.splash(mut e: Entity) {
+    if e.kind is .Orb(_) { return }
+    for _ in 0..2u64 { let _ = e.random.next_float() }
+    let rounds = (1.0f32 + e.size().0 * 20.0).to_f64().ceil().to_i32()
+    for _ in 0..rounds * 5 { let _ = e.random.next_double() }
+}
+
+fn World.footing(w: World, e: Entity, offset: f32) -> minecraft.block.State {
+    w.level.get(w.foothold(e, offset))
+}
+
+fn World.foothold(w: World, e: Entity, offset: f32) -> minecraft.pos.Pos {
+    let p = minecraft.movement.foothold(w, w.moves, e.at, e.support, offset)
+    minecraft.pos.at(p.x, p.y, p.z)
+}
+
+fn Entity.friction_offset(e: Entity) -> f32 { if e.kind is .Item(_) | .Orb(_) { 0.999999 } else { 0.500001 } }
+
+fn World.grip(w: World, e: Entity) -> f32 { w.moves.at(w.footing(e, e.friction_offset())).friction }
+
+fn World.go(mut w: World, mut e: Entity) {
+    let wanted = e.velocity
+    if e.ghost {
+        e.at = e.at.add(wanted)
+        e.against_wall = false
+        e.stopped = false
+        e.landed = false
+        return
+    }
+    if e.stuck.length_squared() > MARGIN {
+        wanted = wanted.times(e.stuck.x, e.stuck.y, e.stuck.z)
+        e.stuck = minecraft.phys.ZERO
+        e.velocity = minecraft.phys.ZERO
+    }
+    let box = e.box()
+    let moved = wanted
+    if wanted.length_squared() != 0.0 {
+        moved = minecraft.collision.restrict(w.shapes, minecraft.collision.touched(w, w.shapes, e.viewer(), box.expand(wanted)), box, wanted)
+    }
+    let length = moved.length_squared()
+    if length > MARGIN || wanted.length_squared() - length < MARGIN {
+        if e.fall_distance != 0.0 && length >= 1.0 && minecraft.movement.softens(w, w.moves, e.at, moved) { e.fall_distance = 0.0 }
+        let to = e.at.add(moved)
+        e.trips.push(Trip { from: e.at, to: to, wanted: .Some(wanted) })
+        e.at = to
+    }
+    let wall_x = !minecraft.movement.close(wanted.x, moved.x)
+    let wall_z = !minecraft.movement.close(wanted.z, moved.z)
+    e.against_wall = wall_x || wall_z
+    e.stopped = wanted.y != moved.y
+    e.landed = e.stopped && wanted.y < 0.0
+    e.on_ground = e.landed
+    w.find_support(mut e, moved)
+    let p = w.foothold(e, 0.2)
+    let under = w.get(p)
+    if e.water <= 0.0 && moved.y < 0.0 { e.fall_distance = e.fall_distance - moved.y.to_f32().to_f64() }
+    if e.on_ground {
+        if e.fall_distance > 0.0 { w.land(mut e, under) }
+        e.fall_distance = 0.0
+    }
+    if wanted.y.abs() > 0.0 && e.stopped || e.against_wall { w.bounce(mut e, under, wall_x, wall_z, moved) }
+    let here = w.moves.at(w.get(w.spot(e)))
+    let factor = here.speed
+    if here.flags & minecraft.movement.WATERY == 0 && here.speed == 1.0 { factor = w.moves.at(w.footing(e, e.friction_offset())).speed }
+    e.velocity = e.velocity.times(factor.to_f64(), 1.0, factor.to_f64())
+}
+
+fn World.spot(w: World, e: Entity) -> minecraft.pos.Pos {
+    let p = e.at.block()
+    minecraft.pos.at(p.x, p.y, p.z)
+}
+
+fn World.find_support(w: World, mut e: Entity, moved: minecraft.phys.Vec3) {
+    if !e.on_ground {
+        e.unsupported = false
+        e.support = .None
+        return
+    }
+    let box = e.box()
+    let under = minecraft.phys.Aabb { y0: box.y0 - 1.0e-6, y1: box.y0, ..box }
+    let found = minecraft.collision.support(w, w.shapes, e.viewer(), under, e.at)
+    if found is .None && !e.unsupported {
+        found = minecraft.collision.support(w, w.shapes, e.viewer(), under.offset(-moved.x, 0.0, -moved.z), e.at)
+    }
+    e.support = found
+    e.unsupported = found is .None
+}
+
+fn World.bounce(w: World, mut e: Entity, under: minecraft.block.State, wall_x: bool, wall_z: bool, moved: minecraft.phys.Vec3) {
+    let v = e.velocity
+    let out = v
+    if wall_x { out.x = -v.x * 0.0 }
+    if wall_z { out.z = -v.z * 0.0 }
+    if e.stopped {
+        let on = w.moves.at(under)
+        let back = 0.0f64
+        if e.landed && !(-v.y <= e.gravity()) && on.flags & minecraft.movement.NO_BOUNCE == 0 { back = (on.bounce * 0.8).to_f64() }
+        let lift = 0.0f64
+        let drag = 1.0f64
+        if back > 0.0 {
+            let part = moved.y / v.y
+            lift = part * e.gravity()
+            drag = 1.0 + part * (DRAG.to_f64() - 1.0)
+        }
+        out.y = (lift - v.y) * drag * back
+    }
+    e.velocity = out
+}
+
+fn World.brush_blocks(mut w: World, mut e: Entity) {
+    e.last_trips = std.mem.replace(mut e.trips, [])
+    if e.last_trips.is_empty() { e.last_trips.push(Trip { from: e.before, to: e.at }) } else {
+        let last = e.last_trips[e.last_trips.len() - 1].to
+        if last.minus(e.at).length_squared() > 9.9999994e-11f32.to_f64() { e.last_trips.push(Trip { from: last, to: e.at }) }
+    }
+    w.brush_again(mut e)
+}
+
+fn World.brush_again(mut w: World, mut e: Entity) {
+    if e.gone || e.ghost { return }
+    w.keep(e)
+    if e.on_ground { w.step_on(mut e) }
+    let proof = w.fireproof(e)
+    let burned = !proof && e.fire > 0
+    let froze = e.frozen > 0
+    let fire = e.fire
+    let deeds = Deeds { burns: [], scalds: [], first: [], done: [] }
+    w.brush(mut e, mut deeds)
+    deeds.flush()
+    for deed in deeds.done {
+        if e.gone { break }
+        w.run_deed(mut e, deed)
+    }
+    let p = w.spot(e)
+    if w.rains_on(p) || w.rains_on(p.with_y(minecraft.mth.floor(e.box().y1))) { e.fire = std.num.min(0, e.fire) }
+    let burns = !proof && e.fire > 0
+    if (burned && !burns) || (froze && e.frozen <= 0) { for _ in 0..2u64 { let _ = e.random.next_float() } }
+    if !burns && e.fire <= fire { e.fire = 0 }
+}
+
+fn World.step_on(mut w: World, mut e: Entity) {
+    let p = w.foothold(e, 0.2)
+    let state = w.get(p)
+    match w.short_name(state) {
+        "slime_block" => {
+            let speed = e.velocity.y.abs()
+            if speed < 0.1 { e.velocity = e.velocity.times(0.4 + speed * 0.2, 1.0, 0.4 + speed * 0.2) }
+        },
+        "redstone_ore" | "deepslate_redstone_ore" => w.kindle(state, p),
+        "sculk_sensor" | "calibrated_sculk_sensor" => w.missing(state),
+        _ => (),
+    }
+}
+
+fn World.brush(mut w: World, mut e: Entity, mut deeds: Deeds) {
+    let seen: Set<minecraft.phys.Pos> = Set.new()
+    for trip in e.last_trips.clone() {
+        let d = trip.to.minus(trip.from)
+        let left: i32 = 16
+        if trip.wanted is .Some(wanted) && d.length_squared() > 0.0 {
+            let from = trip.from
+            let z_first = wanted.x.abs() < wanted.z.abs()
+            for axis in 0..3i32 {
+                let to = from
+                let along = if axis == 0 { d.y } else if (axis == 1) == z_first { d.z } else { d.x }
+                if along == 0.0 { continue }
+                if axis == 0 { to.y = from.y + d.y } else if (axis == 1) == z_first { to.z = from.z + d.z } else { to.x = from.x + d.x }
+                left -= w.brush_along(mut e, mut deeds, mut seen, from, to, left)
+                from = to
+            }
+        } else { left -= w.brush_along(mut e, mut deeds, mut seen, trip.from, trip.to, 16) }
+        if left <= 0 { let _ = w.brush_along(mut e, mut deeds, mut seen, trip.to, trip.to, 1) }
+    }
+}
+
+fn World.brush_along(
+    mut w: World, mut e: Entity, mut deeds: Deeds, mut seen: Set<minecraft.phys.Pos>, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3, limit: i32,
+) -> i32 {
+    let edge = 1.0e-5f32.to_f64()
+    let box = e.box_at(to).inflate(-edge, -edge, -edge)
+    let far = to.minus(from).length_squared() > 0.9999900000002526 * 0.9999900000002526
+    let last: i32 = 0
+    for step in minecraft.phys.swept(from, to, box) {
+        if e.gone || step.iteration >= limit { break }
+        last = step.iteration
+        let p = minecraft.pos.at(step.pos.x, step.pos.y, step.pos.z)
+        let state = w.get(p)
+        if state.is_air() { continue }
+        let touch = w.touches[w.block_of(state)]
+        let fluid = w.level.terrain.generator.states.fluid(state)
+        let wet = !(fluid.kind is .Empty)
+        if touch is .None && !wet { continue }
+        let unit = minecraft.phys.Aabb { x0: p.x.to_f64(), y0: p.y.to_f64(), z0: p.z.to_f64(), x1: (p.x + 1).to_f64(), y1: (p.y + 1).to_f64(), z1: (p.z + 1).to_f64() }
+        let start = e.box_at(from)
+        let inside = w.reaches(e, state, touch, step.pos, start, to.minus(from))
+        let soaked = false
+        if wet {
+            let top = unit.y0 + minecraft.movement.height(w, w.moves, step.pos, fluid).to_f64()
+            soaked = start.sweeps(to.minus(from), minecraft.phys.Aabb { y1: top, ..unit })
+        }
+        if !(inside || soaked) || !seen.insert(step.pos) { continue }
+        if inside {
+            deeds.advance(step.iteration)
+            w.touch(mut e, mut deeds, touch, state, p, far || box.intersects(unit))
+        }
+        if soaked {
+            deeds.advance(step.iteration)
+            if w.is_water(fluid) { deeds.put_out = true } else { deeds.scald() }
+        }
+    }
+    last + 1
+}
+
+fn World.reaches(
+    w: World, e: Entity, state: minecraft.block.State, touch: Touch, pos: minecraft.phys.Pos, start: minecraft.phys.Aabb, by: minecraft.phys.Vec3,
+) -> bool {
+    let boxes: Vec<minecraft.phys.Aabb> = []
+    match touch {
+        .Snow => {
+            let shape = w.shapes.collision(state, pos, e.viewer())
+            if shape.shape == minecraft.shapes.EMPTY || shape.shape == minecraft.shapes.FULL { return true }
+            boxes = w.shapes.boxes(shape)
+        },
+        .Basin { .. } | .Lava => {
+            boxes = w.shapes.boxes(w.shapes.outline(state, pos, minecraft.shapes.Viewer.nobody()))
+            let top = if touch is .Lava { 15.0f64 } else { 6.0 + w.number(state, "level").to_f64() * 3.0 }
+            let inner = minecraft.phys.Aabb { x0: 0.125, y0: 0.25, z0: 0.125, x1: 0.875, y1: top / 16.0, z1: 0.875 }
+            boxes.push(inner.offset(pos.x.to_f64(), pos.y.to_f64(), pos.z.to_f64()))
+        },
+        _ => return true,
+    }
+    for b in boxes { if start.sweeps(by, b) { return true } }
+    false
+}
+
+fn Deeds.advance(mut d: Deeds, step: i32) {
+    if d.step == step { return }
+    d.step = step
+    d.flush()
+}
+
+fn Deeds.scald(mut d: Deeds) {
+    d.thaw = true
+    d.kindle = true
+    d.scalds.push(.Scald)
+}
+
+fn Deeds.flush(mut d: Deeds) {
+    if d.freeze { d.done.push(.Freeze) }
+    if d.thaw { d.done.push(.Thaw) }
+    if d.ignite { d.done.push(.Ignite) }
+    for deed in std.mem.replace(mut d.burns, []) { d.done.push(deed) }
+    if d.kindle { d.done.push(.Kindle) }
+    for deed in std.mem.replace(mut d.scalds, []) { d.done.push(deed) }
+    for deed in std.mem.replace(mut d.first, []) { d.done.push(deed) }
+    if d.put_out { d.done.push(.PutOut) }
+    d.freeze = false
+    d.thaw = false
+    d.ignite = false
+    d.kindle = false
+    d.put_out = false
+}
+
+fn Entity.catch_fire(mut e: Entity, ticks: i32) {
+    e.fire = std.num.max(e.fire, ticks)
+    e.frozen = 0
+}
+
+fn World.run_deed(mut w: World, mut e: Entity, deed: Deed) {
+    let proof = w.fireproof(e)
+    match deed {
+        .Freeze => { e.frozen = std.num.min(FROZEN, e.frozen + 1) },
+        .Thaw => { e.frozen = 0 },
+        .Ignite => if !proof {
+            if e.fire < 0 { e.fire += 1 }
+            if e.fire >= 0 { e.catch_fire(160) }
+        },
+        .Burn(harm) => { let _ = w.hurt(mut e, .Fire, harm) },
+        .Kindle => if !proof { e.catch_fire(300) },
+        .Scald => if !proof && w.hurt(mut e, .Fire, 4.0) && e.sizzles() { let _ = e.random.next_float() },
+        .PutOut => { e.fire = std.num.min(0, e.fire) },
+        .Drain { at, state } => if !proof && e.fire > 0 {
+            let level = w.number(state, "level") - 1
+            let left = if w.short_name(state) == "water_cauldron" { state } else { w.with(w.named("water_cauldron"), "level", "${level + 1}") }
+            let _ = w.set(at, if level == 0 { w.named("cauldron") } else { w.with(left, "level", "$level") })
+        },
+        .Melt(at) => if !proof && e.fire > 0 { let _ = w.destroy(at, false) },
+    }
+}
+
+fn Entity.sizzles(e: Entity) -> bool {
+    match e.kind {
+        .Item(item) => item.health <= 0 || e.ticks % 10 == 0,
+        _ => true,
+    }
+}
+
+fn Entity.hold(mut e: Entity, x: f64, y: f64) {
+    e.fall_distance = 0.0
+    e.stuck = minecraft.phys.Vec3 { x: x, y: y, z: x }
+}
+
+fn World.touch(mut w: World, mut e: Entity, mut deeds: Deeds, touch: Touch, state: minecraft.block.State, p: minecraft.pos.Pos, precise: bool) {
+    match touch {
+        .None => (),
+        .Web => e.hold(0.25, 0.05f32.to_f64()),
+        .Snow => {
+            e.hold(0.9f32.to_f64(), 1.5)
+            if (e.velocity.x != 0.0 || e.velocity.z != 0.0) && w.level.random.next_boolean() {
+                for _ in 0..2u64 { let _ = w.level.random.next_float() }
+            }
+            deeds.first.push(.Melt(p))
+            deeds.freeze = true
+            deeds.put_out = true
+        },
+        .Honey => w.slide(mut e, p),
+        .Bubbles => if precise { w.bubble(mut e, state, p) },
+        .Fire { harm } => {
+            deeds.thaw = true
+            deeds.ignite = true
+            deeds.burns.push(.Burn(harm))
+        },
+        .Cactus => { let _ = w.hurt(mut e, .Other, 1.0) },
+        .Basin { .. } => {
+            deeds.first.push(.Drain { at: p, state: state })
+            deeds.put_out = true
+        },
+        .Lava => deeds.scald(),
+        .Plate => if w.own_signal(state) == 0 { w.press_plate(state, p, 0) },
+        .Leaf => {
+            if !w.is(state, "tilt", "none") || !e.on_ground || e.at.y <= (p.y.to_f32() + 0.6875).to_f64() || w.has_signal(p) { return }
+            let tilted = w.with(state, "tilt", "unstable")
+            let _ = w.set(p, tilted, 2)
+            w.ask(p, tilted, 10)
+        },
+        .Spawn => if e.kind is .Heavy(_) { let _ = w.destroy(p, false) },
+        .Gap => w.missing(state),
+    }
+}
+
+fn World.bubble(mut w: World, mut e: Entity, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    let above = w.get(p.above())
+    let pos = minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }
+    let open = w.shapes.collision(above, pos, minecraft.shapes.Viewer.nobody()).shape == minecraft.shapes.EMPTY && w.fluid(p.above()).kind is .Empty
+    let v = e.velocity.y
+    e.velocity.y = if w.on(state, "drag") { (v - 0.03).max(if open { -0.9 } else { -0.3 }) } else if open { (v + 0.1).min(1.8) } else { (v + 0.06).min(0.7) }
+    if open { for _ in 0..8u64 { let _ = w.level.random.next_double() } } else { e.fall_distance = 0.0 }
+}
+
+fn World.slide(mut w: World, mut e: Entity, p: minecraft.pos.Pos) {
+    let drag = 0.98f32.to_f64()
+    let falling = e.velocity.y / drag + 0.08
+    if e.on_ground || e.at.y > p.y.to_f64() + 0.9375 - MARGIN || falling >= -0.08 { return }
+    let dx = (p.x.to_f64() + 0.5 - e.at.x).abs()
+    let dz = (p.z.to_f64() + 0.5 - e.at.z).abs()
+    let reach = 0.4375 + (e.size().0 / 2.0).to_f64()
+    if !(dx + MARGIN > reach || dz + MARGIN > reach) { return }
+    let slow = if falling < -0.13 { -0.05 / falling } else { 1.0 }
+    e.velocity = minecraft.phys.Vec3 { x: e.velocity.x * slow, y: (-0.05 - 0.08) * drag, z: e.velocity.z * slow }
+    e.fall_distance = 0.0
+    if e.kind is .Charge(_) { for _ in 0..2u64 { let _ = w.roll(5) } }
+}
+
+fn World.plate_signal(w: World, state: minecraft.block.State, p: minecraft.pos.Pos) -> i32 {
+    let name = w.short_name(state)
+    if name == "stone_pressure_plate" || name == "polished_blackstone_pressure_plate" { return 0 }
+    let x = p.x.to_f64()
+    let z = p.z.to_f64()
+    let count = w.bodies_in(minecraft.phys.Aabb {
+        x0: x + 0.0625, y0: p.y.to_f64(), z0: z + 0.0625, x1: x + 0.9375, y1: p.y.to_f64() + 0.25, z1: z + 0.9375
+    }).len().to_i32()
+    let most: i32 = match name {
+        "light_weighted_pressure_plate" => 15,
+        "heavy_weighted_pressure_plate" => 150,
+        _ => return if count > 0 { 15 } else { 0 },
+    }
+    if count == 0 { return 0 }
+    (std.num.min(count, most).to_f32() / most.to_f32() * 15.0).to_f64().ceil().to_i32()
+}
+
+fn World.press_plate(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, old: i32) {
+    let signal = w.plate_signal(state, p)
+    if signal != old {
+        let weighs = w.level.terrain.generator.states.get(state, "power").is_some()
+        let _ = w.set(p, if weighs { w.with(state, "power", "$signal") } else { w.switched(state, "powered", signal > 0) }, 2)
+        w.update_around(p, w.block_of(state))
+        w.update_around(p.below(), w.block_of(state))
+    }
+    if signal > 0 { w.ask(p, state, if w.short_name(state).ends_with("weighted_pressure_plate") { 10 } else { 20 }) }
+}
+
+fn World.push_up(mut w: World, old: minecraft.block.State, next: minecraft.block.State, p: minecraft.pos.Pos) {
+    let pos = minecraft.phys.Pos { x: p.x, y: p.y, z: p.z }
+    let from = w.shapes.top(w.shapes.collision(old, pos, minecraft.shapes.Viewer.nobody())).max(0.0)
+    let to = w.shapes.top(w.shapes.collision(next, pos, minecraft.shapes.Viewer.nobody()))
+    if !(to > from) { return }
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    for i in w.bodies_in(minecraft.phys.Aabb { x0: x, y0: y + from, z0: z, x1: x + 1.0, y1: y + to, z1: z + 1.0 }) {
+        let e = w.bodies.all[i].clone()
+        let b = e.box()
+        let over = b.x1 - MARGIN > x && b.x0 + MARGIN < x + 1.0 && b.z1 - MARGIN > z && b.z0 + MARGIN < z + 1.0
+        let offset = if over { (y + to - (b.y0 + 1.0)).max(-1.0) } else { -1.0 }
+        e.at = minecraft.phys.Vec3 { x: e.at.x + 0.0, y: e.at.y + (1.0 + offset), z: e.at.z + 0.0 }
+        e.before = e.at
+        w.keep(e)
+    }
+}
+
+fn World.squeeze_out(w: World, mut e: Entity) {
+    let box = e.box()
+    let from = minecraft.phys.Vec3 { x: e.at.x, y: (box.y0 + box.y1) / 2.0, z: e.at.z }
+    let p = from.block()
+    let d = minecraft.phys.Vec3 { x: from.x - p.x.to_f64(), y: from.y - p.y.to_f64(), z: from.z - p.z.to_f64() }
+    let best: minecraft.block.Side = .Up
+    let least = std.f64.MAX
+    for side in [minecraft.block.Side.North, minecraft.block.Side.South, minecraft.block.Side.West, minecraft.block.Side.East, minecraft.block.Side.Up] {
+        if w.shapes.is_full(w.get(minecraft.pos.at(p.x, p.y, p.z).plus(minecraft.survival.step(side)))) { continue }
+        let way = match side {
+            .North => d.z,
+            .South => 1.0 - d.z,
+            .West => d.x,
+            .East => 1.0 - d.x,
+            .Up => 1.0 - d.y,
+            .Down => d.y,
+        }
+        if way < least {
+            least = way
+            best = side
+        }
+    }
+    let speed = e.random.next_float() * 0.2 + 0.1
+    e.velocity = e.velocity.scale(0.75)
+    match best {
+        .West => { e.velocity.x = (-1.0f32 * speed).to_f64() },
+        .East => { e.velocity.x = speed.to_f64() },
+        .Down => { e.velocity.y = (-1.0f32 * speed).to_f64() },
+        .Up => { e.velocity.y = speed.to_f64() },
+        .North => { e.velocity.z = (-1.0f32 * speed).to_f64() },
+        .South => { e.velocity.z = speed.to_f64() },
+    }
+}
+
+pub fn World.hurt(mut w: World, mut e: Entity, harm: Harm, amount: f32) -> bool {
+    if e.gone || harm == .Fire && w.fireproof(e) { return false }
+    match e.kind {
+        .Item(item) => {
+            if harm == .Blast && w.items.name(item.stack.item) == "nether_star" { return false }
+            let health = (item.health.to_f32() - amount).to_i32()
+            e.kind = .Item(Item { health: health, ..item })
+            e.gone = health <= 0
+            true
+        },
+        .Orb(orb) => {
+            let health = (orb.health.to_f32() - amount).to_i32()
+            e.kind = .Orb(Orb { health: health, ..orb })
+            e.gone = health <= 0
+            true
+        },
+        _ => false,
+    }
+}

@@ -57,6 +57,7 @@ pub fn World.break_block(
         "beehive" => if creative && w.number(state, "honey_level") > 0 {
             let corner = minecraft.phys.Vec3 { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64() }
             w.events.push(.Dropped(minecraft.items.Drop { at: corner, stack: w.items.stack(w.short_name(state)) }))
+            w.throw_item(w.items.stack(w.short_name(state)), corner)
         },
         "tripwire" => if shears { let _ = w.set(p, w.switched(state, "disarmed", true), 260) },
         "piston_head" | "creaking_heart" => w.missing(state),

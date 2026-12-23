@@ -366,7 +366,7 @@ pub struct Shape { x: Vec<f64>, y: Vec<f64>, z: Vec<f64>, cells: Vec<bool>, boxe
 pub struct Placed { shape: u16, x: f64 = 0.0, z: f64 = 0.0, pos: minecraft.phys.Pos }
 
 @derive(Copy)
-pub struct Viewer { present: bool = true, y: f64, descending: bool = false, fall_distance: f64 = 0.0, holds_scaffolding: bool = false }
+pub struct Viewer { present: bool = true, y: f64, descending: bool = false, fall_distance: f64 = 0.0, holds_scaffolding: bool = false, falls_as_block: bool = false }
 
 pub struct Shapes {
     list: Vec<Shape>
@@ -742,7 +742,10 @@ pub fn Shapes.collision(s: Shapes, state: minecraft.block.State, pos: minecraft.
         let shape = if viewer.above(pos.y, 1.0) && !viewer.descending { s.stable } else if s.hanging[id] && viewer.above(pos.y, 0.0) { s.unstable } else { EMPTY }
         return Placed { shape: shape, pos: pos }
     }
-    if how is .PowderSnow { return Placed { shape: if viewer.present && viewer.fall_distance > 2.5 { s.falling } else { EMPTY }, pos: pos } }
+    if how is .PowderSnow {
+        let shape = if viewer.present && viewer.fall_distance > 2.5 { s.falling } else if viewer.falls_as_block { FULL } else { EMPTY }
+        return Placed { shape: shape, pos: pos }
+    }
     s.placed(s.collisions[id], how, pos)
 }
 

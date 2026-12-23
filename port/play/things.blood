@@ -1,0 +1,326 @@
+// The entities that aren't alive: items on the ground, blocks that fall, experience orbs and primed TNT.
+// Port of ItemEntity, FallingBlockEntity, ExperienceOrb and PrimedTnt. The player's side, picking up, is in minecraft.play.
+// An orb that appears inside a block isn't moved out of it, an anvil hurts nobody yet, and what falls loses what its block held.
+namespace minecraft.living
+
+const UNPICKABLE: i32 = 32767
+const FOREVER: i32 = -32768
+const LIFE: i32 = 6000
+const TURN: f32 = 0.017453292
+
+fn World.throw_item(mut w: World, stack: minecraft.items.Stack, at: minecraft.phys.Vec3, velocity: Option<minecraft.phys.Vec3> = .None) {
+    if !w.bodies.awake || stack.is_empty() { return }
+    let e = w.body(.Item(Item { stack: stack }), at)
+    let _ = e.random.next_float()
+    e.yaw = e.random.next_float() * 360.0
+    e.velocity = velocity ?? {
+        let x = e.random.next_double() * 0.2 - 0.1
+        minecraft.phys.Vec3 { x: x, y: 0.2, z: e.random.next_double() * 0.2 - 0.1 }
+    }
+    w.spawn(move e)
+}
+
+fn World.let_fall(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, harm: f32 = 0.0) -> Option<Entity> {
+    if !w.bodies.awake { return .None }
+    let at = minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64(), z: p.z.to_f64() + 0.5 }
+    .Some(w.body(.Heavy(Heavy { state: state, start: p, vanishes: w.act(state) is .Dust, hurts: harm > 0.0, harm: harm }), at))
+}
+
+fn World.charge(mut w: World, p: minecraft.pos.Pos, turn: f64, short: bool = false, by_player: bool = false) {
+    let e: Option<Entity> = .None
+    if w.bodies.awake {
+        let at = minecraft.phys.Vec3 { x: p.x.to_f64() + 0.5, y: p.y.to_f64(), z: p.z.to_f64() + 0.5 }
+        e = .Some(w.body(.Charge(Charge { by_player: by_player }), at))
+    }
+    let fuse: i32 = if short { w.roll(20) + 10 } else { 80 }
+    let .Some(made) = e else { return }
+    let own = move made
+    own.velocity = minecraft.phys.Vec3 { x: -minecraft.libm.sin(turn) * 0.02, y: 0.2f32.to_f64(), z: -minecraft.libm.cos(turn) * 0.02 }
+    own.kind = .Charge(Charge { fuse: fuse, by_player: by_player })
+    w.spawn(move own)
+}
+
+pub fn World.toss(mut w: World, from: Someone, stack: minecraft.items.Stack) {
+    if !w.bodies.awake || stack.is_empty() { return }
+    let e = w.body(.Item(Item { stack: stack, pause: 40 }), minecraft.phys.Vec3 { y: from.at.y + from.eyes.to_f64() - 0.3f32.to_f64(), ..from.at })
+    for _ in 0..2u64 { e.yaw = e.random.next_float() * 360.0 }
+    for _ in 0..2u64 { let _ = e.random.next_double() }
+    let arm = minecraft.random.RandomSource.legacy(e.id.to_i64())
+    let sin_x = minecraft.mth.sin((from.pitch * TURN).to_f64())
+    let cos_x = minecraft.mth.cos((from.pitch * TURN).to_f64())
+    let sin_y = minecraft.mth.sin((from.yaw * TURN).to_f64())
+    let cos_y = minecraft.mth.cos((from.yaw * TURN).to_f64())
+    let around = (arm.next_float() * 6.2831855).to_f64()
+    let wide = (0.02 * arm.next_float()).to_f64()
+    let up = arm.next_float() - arm.next_float()
+    e.velocity = minecraft.phys.Vec3 {
+        x: (-sin_y * cos_x * 0.3).to_f64() + minecraft.libm.cos(around) * wide, y: (-sin_x * 0.3 + 0.1 + up * 0.1).to_f64()
+        z: (cos_y * cos_x * 0.3).to_f64() + minecraft.libm.sin(around) * wide
+    }
+    w.spawn(move e)
+}
+
+fn World.throw_back(mut w: World, stack: minecraft.items.Stack) {
+    if stack.is_empty() { return }
+    w.events.push(.Thrown(stack))
+    if w.bodies.near is .Some(near) { w.toss(near, stack) }
+}
+
+fn Entity.moves_flat(e: Entity) -> bool { e.velocity.flat_squared() > 1.0e-5f32.to_f64() }
+
+fn World.tick_item(mut w: World, mut e: Entity, start: Item) {
+    if start.stack.is_empty() {
+        e.gone = true
+        return
+    }
+    w.tick_base(mut e)
+    if e.kind is .Item(item) && item.pause > 0 && item.pause != UNPICKABLE { e.kind = .Item(Item { pause: item.pause - 1, ..item }) }
+    e.before = e.at
+    if e.water > 0.1f32.to_f64() { e.float(0.99) } else if e.in_lava() && e.lava > 0.1f32.to_f64() { e.float(0.95) } else { e.fall() }
+    e.ghost = !w.has_room(e, e.box().inflate(-MARGIN, -MARGIN, -MARGIN))
+    if e.ghost { w.squeeze_out(mut e) }
+    if e.on_ground && !e.moves_flat() && (e.ticks + e.id) % 4 != 0 { w.brush_again(mut e) } else {
+        w.go(mut e)
+        w.brush_blocks(mut e)
+        let flat = if e.on_ground { DRAG * w.grip(e) } else { DRAG }
+        e.velocity = e.velocity.times(flat.to_f64(), DRAG.to_f64(), flat.to_f64())
+        if e.on_ground && e.velocity.y < 0.0 { e.velocity = e.velocity.times(1.0, -0.5, 1.0) }
+    }
+    w.keep(e)
+    let rate: i32 = if e.before.block() != e.at.block() { 2 } else { 40 }
+    if e.ticks % rate == 0 { w.gather(mut e) }
+    if e.kind is .Item(item) && item.age != FOREVER { e.kind = .Item(Item { age: item.age + 1, ..item }) }
+    w.wet_body(mut e)
+    if e.kind is .Item(item) && item.age >= LIFE { e.gone = true }
+}
+
+fn Entity.float(mut e: Entity, slow: f32) {
+    let v = e.velocity
+    let lift = if v.y < 0.06f32.to_f64() { 5.0e-4f32 } else { 0.0 }
+    e.velocity = minecraft.phys.Vec3 { x: v.x * slow.to_f64(), y: v.y + lift.to_f64(), z: v.z * slow.to_f64() }
+}
+
+fn World.may_merge(w: World, e: Entity) -> bool {
+    let .Item(item) = e.kind else { return false }
+    !e.gone && item.pause != UNPICKABLE && item.age != FOREVER && item.age < LIFE && item.stack.count < w.items.limit(item.stack.item)
+}
+
+fn World.gather(mut w: World, mut e: Entity) {
+    if !w.may_merge(e) { return }
+    let near: Vec<u64> = []
+    for i in w.bodies_in(e.box().inflate(0.5, 0.0, 0.5)) { if w.bodies.all[i].id != e.id && w.may_merge(w.bodies.all[i]) { near.push(i) } }
+    for i in near {
+        if !w.may_merge(w.bodies.all[i]) { continue }
+        w.merge(mut e, i)
+        if e.gone { return }
+    }
+}
+
+fn World.merge(mut w: World, mut e: Entity, i: u64) {
+    let .Item(own) = e.kind else { return }
+    let .Item(other) = w.bodies.all[i].kind else { return }
+    let sum = own.stack.count + other.stack.count
+    if sum > w.items.limit(own.stack.item) || own.stack.item != other.stack.item || own.stack.damage != other.stack.damage { return }
+    let both = Item {
+        stack: minecraft.items.Stack { count: sum, ..own.stack }, pause: std.num.max(own.pause, other.pause), age: std.num.min(own.age, other.age)
+        health: if other.stack.count < own.stack.count { own.health } else { other.health }
+    }
+    if other.stack.count < own.stack.count {
+        e.kind = .Item(both)
+        w.vanish(i)
+    } else {
+        w.bodies.all[i].kind = .Item(both)
+        e.gone = true
+    }
+    w.keep(e)
+}
+
+fn World.tick_heavy(mut w: World, mut e: Entity, start: Heavy) {
+    e.kind = .Heavy(Heavy { time: start.time + 1, ..start })
+    e.fall()
+    w.go(mut e)
+    w.brush_blocks(mut e)
+    let .Heavy(heavy) = e.kind else { return }
+    let p = w.spot(e)
+    let powder = w.short_name(heavy.state).ends_with("_concrete_powder")
+    let soaked = powder && w.holds_water(p)
+    if powder && e.velocity.length_squared() > 1.0 {
+        let hit = minecraft.collision.clip(w, w.level.terrain.generator.states, w.shapes, e.viewer(), e.before, e.at, .Collider, .Sources)
+        let wet = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
+        if !hit.missed && w.holds_water(wet) {
+            p = wet
+            soaked = true
+        }
+    }
+    if e.on_ground || soaked { w.settle_heavy(mut e, start.state, p, soaked) } else {
+        let low = w.level.terrain.generator.world_min_y
+        let outside = p.y <= low || p.y > low + w.level.terrain.generator.world_height - 1
+        if (heavy.time > 100 && outside) || heavy.time > 600 {
+            if heavy.drops { w.drop_heavy(e, start.state) }
+            e.gone = true
+        }
+    }
+    e.velocity = e.velocity.scale(DRAG.to_f64())
+}
+
+fn World.drop_heavy(mut w: World, e: Entity, state: minecraft.block.State) {
+    w.throw_item(minecraft.items.Stack { item: w.items.of_block[w.block_of(state)], count: 1 }, minecraft.phys.Vec3 { y: e.at.y + 0.0, ..e.at })
+}
+
+fn World.makes_room(w: World, state: minecraft.block.State) -> bool {
+    if w.short_name(state) == "snow" { return w.is(state, "layers", "1") }
+    w.level.terrain.generator.states.replaceable(state) && !(w.act(state) is .Scaffold)
+}
+
+fn World.settle_heavy(mut w: World, mut e: Entity, whole: minecraft.block.State, p: minecraft.pos.Pos, soaked: bool) {
+    let .Heavy(heavy) = e.kind else { return }
+    let there = w.get(p)
+    e.velocity = e.velocity.times(0.7, -0.5, 0.7)
+    if w.short_name(there) == "moving_piston" { return }
+    if heavy.vanishes {
+        e.gone = true
+        return
+    }
+    let stays = w.makes_room(there) && w.survives(heavy.state, p) && !(w.is_free(w.get(p.below())) && !soaked)
+    if !stays {
+        e.gone = true
+        if heavy.drops { w.drop_heavy(e, whole) }
+        return
+    }
+    if w.has(heavy.state, "waterlogged") && w.fluid(p).kind is .Water {
+        heavy.state = w.switched(heavy.state, "waterlogged", true)
+        e.kind = .Heavy(heavy)
+    }
+    if w.set(p, heavy.state) {
+        e.gone = true
+        let name = w.short_name(heavy.state)
+        if name.ends_with("_concrete_powder") && (w.is_water(w.level.terrain.generator.states.fluid(there)) || w.powder_is_wet(p)) {
+            let _ = w.set(p, w.named(name.replace("_powder", "")))
+        }
+    } else if heavy.drops {
+        e.gone = true
+        w.drop_heavy(e, whole)
+    }
+}
+
+fn World.land(mut w: World, mut e: Entity, under: minecraft.block.State) {
+    let name = w.short_name(under)
+    let far = e.fall_distance
+    match name {
+        "farmland" => { let _ = w.level.random.next_float() },
+        "powder_snow" => return,
+        "pointed_dripstone" => if w.is(under, "vertical_direction", "up") && w.is(under, "thickness", "tip") { far += 2.5 },
+        _ => if name == "shelf_mushroom" || (name.ends_with("_bed") && name != "straw_bed") { far = far * 0.5 },
+    }
+    let .Heavy(heavy) = e.kind else { return }
+    if !heavy.hurts || !w.short_name(heavy.state).ends_with("anvil") { return }
+    let blocks = (far - 1.0).ceil().to_i32()
+    if blocks < 0 { return }
+    let harm = std.num.min(minecraft.mth.floor((blocks.to_f32() * heavy.harm).to_f64()), heavy.most)
+    if harm <= 0 || e.random.next_float() >= 0.05 + blocks.to_f32() * 0.05 { return }
+    let worn = match w.short_name(heavy.state) {
+        "anvil" => "chipped_anvil",
+        "chipped_anvil" => "damaged_anvil",
+        _ => "",
+    }
+    if worn == "" { heavy.vanishes = true } else {
+        heavy.state = w.with(w.named(worn), "facing", w.level.terrain.generator.states.get(heavy.state, "facing") ?? "north")
+    }
+    e.kind = .Heavy(heavy)
+}
+
+fn World.tick_orb(mut w: World, mut e: Entity, start: Orb) {
+    w.tick_base(mut e)
+    let nobody = minecraft.shapes.Viewer.nobody()
+    let colliding = !minecraft.collision.is_free(w, w.shapes, nobody, e.box())
+    if e.eyes_wet {
+        let v = e.velocity
+        e.velocity = minecraft.phys.Vec3 { x: v.x * 0.99f32.to_f64(), y: (v.y + 5.0e-4f32.to_f64()).min(0.06f32.to_f64()), z: v.z * 0.99f32.to_f64() }
+    } else if !colliding { e.fall() }
+    if w.fluid(w.spot(e)).kind is .Lava | .FlowingLava {
+        let x = (e.random.next_float() - e.random.next_float()) * 0.2
+        e.velocity = minecraft.phys.Vec3 { x: x.to_f64(), y: 0.2f32.to_f64(), z: ((e.random.next_float() - e.random.next_float()) * 0.2).to_f64() }
+    }
+    if e.ticks % 20 == 1 { w.join_orbs(mut e) }
+    let follows = w.follow(mut e)
+    if !follows && colliding {
+        let v = e.velocity
+        if !minecraft.collision.is_free(w, w.shapes, nobody, e.box().offset(v.x, v.y, v.z)) { w.squeeze_out(mut e) }
+    }
+    let falling = e.velocity.y
+    w.go(mut e)
+    w.brush_blocks(mut e)
+    let slow = if e.on_ground { DRAG * w.grip(e) } else { DRAG }
+    e.velocity = e.velocity.scale(slow.to_f64())
+    if e.landed && falling < -e.gravity() { e.velocity.y = -falling * 0.4 }
+    if e.kind is .Orb(orb) {
+        e.kind = .Orb(Orb { age: orb.age + 1, ..orb })
+        if orb.age + 1 >= LIFE { e.gone = true }
+    }
+}
+
+fn World.join_orbs(mut w: World, mut e: Entity) {
+    let near: Vec<u64> = []
+    let .Orb(own) = e.kind else { return }
+    let sum = own
+    for i in w.bodies_in(e.box().inflate(0.5, 0.5, 0.5)) { if w.bodies.all[i].id != e.id && w.bodies.all[i].is_twin(e.id, own.value) { near.push(i) } }
+    for i in near {
+        if w.bodies.all[i].kind is .Orb(other) {
+            sum.count += other.count
+            sum.age = std.num.min(sum.age, other.age)
+        }
+        w.vanish(i)
+    }
+    e.kind = .Orb(sum)
+}
+
+fn Entity.is_twin(e: Entity, id: i32, value: i32) -> bool { e.kind is .Orb(orb) && !e.gone && (e.id - id) % 40 == 0 && orb.value == value }
+
+fn World.follow(w: World, mut e: Entity) -> bool {
+    let .Orb(orb) = e.kind else { return false }
+    let follows = false
+    if w.bodies.near is .Some(near) {
+        let gap = near.at.minus(e.at).length_squared()
+        follows = gap < 64.0 || (orb.follows && gap <= 64.0)
+        if follows {
+            let way = minecraft.phys.Vec3 { x: near.at.x - e.at.x, y: near.at.y + near.eyes.to_f64() / 2.0 - e.at.y, z: near.at.z - e.at.z }
+            let power = 1.0 - way.length_squared().sqrt() / 8.0
+            e.velocity = e.velocity.add(way.normalize().scale(power * power * 0.1))
+        }
+    }
+    e.kind = .Orb(Orb { follows: follows, ..orb })
+    follows
+}
+
+fn World.award(mut w: World, at: minecraft.phys.Vec3, value: i32) {
+    let id = w.roll(40)
+    if !w.bodies.awake { return }
+    for i in w.bodies_in(minecraft.phys.Aabb { x0: at.x - 0.5, y0: at.y - 0.5, z0: at.z - 0.5, x1: at.x + 0.5, y1: at.y + 0.5, z1: at.z + 0.5 }) {
+        if !w.bodies.all[i].is_twin(id, value) { continue }
+        if w.bodies.all[i].kind is .Orb(orb) { w.bodies.all[i].kind = .Orb(Orb { count: orb.count + 1, age: 0, ..orb }) }
+        return
+    }
+    let e = w.body(.Orb(Orb { value: value }), at)
+    e.yaw = e.random.next_float() * 360.0
+    let x = (e.random.next_double() * 0.2 - 0.1) * 2.0
+    let y = e.random.next_double() * 0.2 * 2.0
+    e.velocity = minecraft.phys.Vec3 { x: x, y: y, z: (e.random.next_double() * 0.2 - 0.1) * 2.0 }
+    w.spawn(move e)
+}
+
+fn World.tick_charge(mut w: World, mut e: Entity, start: Charge) {
+    e.fall()
+    w.go(mut e)
+    w.brush_blocks(mut e)
+    e.velocity = e.velocity.scale(DRAG.to_f64())
+    if e.on_ground { e.velocity = e.velocity.times(0.7, -0.5, 0.7) }
+    let fuse = start.fuse - 1
+    e.kind = .Charge(Charge { fuse: fuse, ..start })
+    if fuse > 0 {
+        w.wet_body(mut e)
+        return
+    }
+    e.gone = true
+    w.keep(e)
+    w.explode(minecraft.phys.Vec3 { y: e.at.y + 0.98f32.to_f64() * 0.0625, ..e.at }, start.power, start.by_player)
+}
