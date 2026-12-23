@@ -3,7 +3,7 @@
 //   `attack` once for each press of the attack button and `use_once` for each press of the use button, before that tick,
 //   `tick` with the player and whether each button is held: it digs, places again every 4 ticks, then runs the world's ticks and light,
 //   `world.changed` lists the blocks to draw again and `world.events` what broke, dropped, fell or gave experience. Empty both after reading.
-// `target` is the block in sight, `crack` how far its breaking is, from 0 to 9. `inventory` holds 36 slots, the hotbar first; `pick_up` fills it.
+// `used` tells what the last use did, for whoever shows the hands. `target` is the block in sight, `crack` how far its breaking is, from 0 to 9. `inventory` holds 36 slots, the hotbar first; `pick_up` fills it.
 // The world lives alone once it has the chunks of the player's surroundings in `world.ticking`: plants, fire, ice and snow. With
 // `world.bodies.awake`, items, falling blocks, orbs and primed TNT are entities; without it they are only events, and what falls is gone.
 // Whatever isn't ported writes the name of its block or item in `world.gaps` when it matters, and leaves the world as it was.
@@ -16,6 +16,9 @@ const MISS_PAUSE: i32 = 10
 @derive(Copy)
 pub struct Points { level: i32 = 0, progress: f32 = 0.0, total: i32 = 0 }
 
+@derive(Copy)
+pub struct Used { slot: u64, outcome: minecraft.living.Outcome, on_block: bool }
+
 pub struct Play {
     world: minecraft.living.World
     inventory: minecraft.inventory.Inventory
@@ -24,6 +27,7 @@ pub struct Play {
     operator: bool
     use_pause: i32 = 0
     miss_pause: i32 = 0
+    used: Option<Used> = .None
     struck: bool = false
     aim: Option<Option<minecraft.phys.Hit>> = .None
     points: Points = Points {}
@@ -175,15 +179,22 @@ pub fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) 
 }
 
 pub fn Play.use_once(mut g: Play, player: minecraft.player.Player) {
+    g.used = .None
     if g.mining.busy { return }
     g.show_player(player)
     g.use_pause = USE_PAUSE
     for slot in [g.inventory.selected, minecraft.inventory.OFFHAND] {
         if g.aimed(player) is .Some(hit) {
             let used = g.use_on(player, hit, slot)
-            if used != .Passed { return }
+            if used != .Passed {
+                g.used = .Some(Used { slot: slot, outcome: used, on_block: true })
+                return
+            }
         }
-        if g.use_in_air(player, slot) { return }
+        if g.use_in_air(player, slot) {
+            g.used = .Some(Used { slot: slot, outcome: .Done, on_block: false })
+            return
+        }
     }
 }
 

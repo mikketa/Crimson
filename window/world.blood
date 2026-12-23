@@ -21,6 +21,7 @@ pub struct Herd { x: i32, z: i32, animals: Vec<minecraft.nbt.Compound> }
 
 pub struct World {
     play: minecraft.play.Play
+    shown: minecraft.hand.Hands
     low: i32
     zoom: u64
     dim_sky: bool
@@ -39,7 +40,7 @@ pub struct World {
 
 pub fn World.new(move play: minecraft.play.Play, low: i32, zoom: u64, dim_sky: bool, saved: bool) -> World {
     World {
-        play: move play, low: low, zoom: zoom, dim_sky: dim_sky, waiting: [], saved: saved, asleep: Map.new(), unlit: Map.new(), edited: Map.new(), kept: Map.new(), stale: [], ours: Set.new(), touched: Set.new(), herds: [], moved: []
+        play: move play, shown: minecraft.hand.Hands.new(), low: low, zoom: zoom, dim_sky: dim_sky, waiting: [], saved: saved, asleep: Map.new(), unlit: Map.new(), edited: Map.new(), kept: Map.new(), stale: [], ours: Set.new(), touched: Set.new(), herds: [], moved: []
     }
 }
 
@@ -208,12 +209,50 @@ pub fn World.settle_herd(mut w: World, move herd: Herd) -> bool {
     known
 }
 
+fn World.thing(w: World, slot: u64) -> minecraft.hand.Thing {
+    let stack = w.play.inventory.get(slot)
+    if stack.is_empty() { minecraft.hand.nothing() } else { minecraft.hand.Thing { id: stack.item, count: stack.count, name: w.play.world.items.name(stack.item) } }
+}
+
+fn World.is_on_block(w: World, player: minecraft.player.Player) -> bool {
+    let hit = (w.play.aim ?? w.play.target(player)) ?? return false
+    !w.play.world.get(minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)).is_air()
+}
+
+fn World.attack(mut w: World, player: minecraft.player.Player) {
+    if w.play.miss_pause > 0 { return }
+    let name = w.thing(w.play.inventory.selected).name
+    if !w.shown.is_ready(name) { return }
+    if minecraft.hand.is_spear(name) { w.shown.stabbed() } else {
+        if !w.is_on_block(player) { w.shown.miss() }
+        w.play.attack(player)
+    }
+    w.shown.swing(false, name)
+}
+
+fn World.use_once(mut w: World, player: minecraft.player.Player) {
+    let before = [w.thing(w.play.inventory.selected), w.thing(minecraft.inventory.OFFHAND)]
+    w.play.use_once(player)
+    let used = w.play.used ?? return
+    if !used.outcome.consumes() { return }
+    let off = used.slot == minecraft.inventory.OFFHAND
+    let from: view minecraft.hand.Thing = before[if off { 1 } else { 0u64 }]
+    let left = w.thing(used.slot)
+    if used.outcome == .Done { w.shown.swing(off, "") }
+    if left.id == from.id { w.shown.spend(off, from, left.count) } else if from.name == "bucket" || left.is_empty() { w.shown.spend(off, from, from.count - 1) }
+    if !used.on_block || !left.is_empty() && left.id == from.id && (left.count != from.count || w.play.creative) { w.shown.used(off) }
+}
+
 pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) -> Option<f64> {
-    for _ in 0..hands.attacks { w.play.attack(player) }
-    for _ in 0..hands.uses { w.play.use_once(player) }
+    for _ in 0..hands.attacks { w.attack(player) }
+    for _ in 0..hands.uses { w.use_once(player) }
     for _ in 0..hands.picks { w.play.pick_block(player) }
     w.play.world.light.watch(true)
-    w.play.tick(player, hands.attacking, hands.using)
+    if hands.using && w.play.use_pause == 0 { w.use_once(player) }
+    let name = w.thing(w.play.inventory.selected).name
+    let digs = hands.attacking && !minecraft.hand.is_spear(name)
+    if digs && !w.play.struck && w.play.miss_pause == 0 && w.is_on_block(player) { w.shown.swing(false, name) }
+    w.play.tick(player, digs, hands.using)
     w.play.world.light.watch(false)
     w.notice()
     let lifted: Option<f64> = .None
@@ -226,6 +265,15 @@ pub fn World.act(mut w: World, player: minecraft.player.Player, hands: Hands) ->
         }
     }
     lifted
+}
+
+pub fn World.move_hands(mut w: World, player: minecraft.player.Player) {
+    w.shown.tick(w.thing(w.play.inventory.selected), w.thing(minecraft.inventory.OFFHAND), player.yaw, player.pitch)
+}
+
+pub fn World.light_at(w: World, at: minecraft.phys.Vec3) -> u32 {
+    let p = at.block()
+    w.play.world.light.sky_light(p.x, p.y, p.z) << 20 | w.play.world.light.block_light(p.x, p.y, p.z) << 4
 }
 
 fn World.notice(mut w: World) {

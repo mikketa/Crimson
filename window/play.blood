@@ -47,6 +47,7 @@ struct Stage {
     frames: u64
     rate: u64
     second: i64
+    arms: minecraft.hand.Arms
     bar: Vec<str>
     said: Vec<str>
     visits: Vec<minecraft.visit.Visit>
@@ -323,6 +324,7 @@ fn Stage.tick(mut s: Stage, keys: minecraft.player.Keys, hands: window.world.Han
     if s.world.act(s.player, hands) is .Some(up) { s.player.teleport(minecraft.phys.Vec3 { y: up, ..s.player.at }) }
     s.empty_boxes()
     s.player.tick(s.world.play.world, s.rules, keys)
+    s.world.move_hands(s.player)
     if s.visits.is_empty() || s.visits[0].flows { s.clock += 1 }
     s.scene.moving.tick()
     s.probe.ticks = s.clock
@@ -361,6 +363,18 @@ fn Stage.details(s: Stage) -> Vec<str> {
     ]
 }
 
+fn Stage.hand(s: Stage, crew: window.builder.Crew, partial: f32) -> window.scene.Hand {
+    let p: view minecraft.player.Player = s.player
+    let eye = minecraft.phys.Vec3 {
+        x: minecraft.camera.between(partial, p.before.x, p.at.x), y: minecraft.camera.between(partial, p.before.y, p.at.y) + p.pose.eyes().to_f64()
+        z: minecraft.camera.between(partial, p.before.z, p.at.z)
+    }
+    window.scene.Hand {
+        projection: s.camera.hud(s.scene.target.width, s.scene.target.height)
+        shown: s.world.shown.draw(crew.items, s.arms, s.camera.view, p, partial, s.settings.bobbing, s.world.light_at(eye))
+    }
+}
+
 fn Stage.draw(mut s: Stage, crew: window.builder.Crew, commands: u64, pass: u64, partial: f32, now: i64, settled: Option<f32>, details: bool) needs { window.sdl.Sdl } {
     s.camera.update(s.world.play.world, s.rules, s.player, s.settings, partial, s.scene.target.width, s.scene.target.height)
     let lights: Option<[f32; 12]> = if s.lit { .None } else { .Some(s.lighting.values(mut s.probe, GAMMA)) }
@@ -379,7 +393,7 @@ fn Stage.draw(mut s: Stage, crew: window.builder.Crew, commands: u64, pass: u64,
     let f = window.scene.Frame {
         projection: if s.settings.bobbing { s.camera.swaying(s.player, partial) } else { s.camera.projection }, culling: s.camera.culling, view: s.camera.view
         at: s.camera.at, fog: fog, sky: move sky, phase: s.probe.value(minecraft.environment.MOON_PHASE, partial)[0].to_u64() % 8, lights: lights, clouds: clouds, now: now, settled: settled
-        lines: if s.trouble is .Some(why) { ["The world could not be saved: $why"] } else if details { s.details() } else { [] }, slot: s.world.play.inventory.selected.to_i32(), bar: s.held(), mark: move mark, crack: move crack, nether: !has_sky(s.launch.dimension)
+        lines: if s.trouble is .Some(why) { ["The world could not be saved: $why"] } else if details { s.details() } else { [] }, slot: s.world.play.inventory.selected.to_i32(), bar: s.held(), mark: move mark, crack: move crack, hand: s.hand(crew, partial), nether: !has_sky(s.launch.dimension)
         chunks: s.settings.chunks, darkness: s.probe.environment.sky_darkness(s.clock), ambient: s.probe.environment.ambient
     }
     s.scene.draw(commands, pass, crew.items, f)
@@ -560,7 +574,10 @@ fn Stage.new(move l: window.launch.Launch, move visits: Vec<minecraft.visit.Visi
     }
     let block = player.at.block()
     let center = window.builder.Center { x: block.x >> 4, z: block.z >> 4 }
-    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, coats, goods, l.chunks, d.min_y, d.height)?
+    let someone: Vec<i32> = []
+    for v in minecraft.visit.SOMEONE { someone.push(v) }
+    let (skin, slim) = minecraft.hand.skin(if visits.is_empty() { someone } else { visits[0].id })
+    let scene = window.scene.Scene.new(g, l.assets, l.shaders, mesher, sheet, coats, goods, skin, l.chunks, d.min_y, d.height)?
     scene.follow(minecraft.sections.place(center.x, block.y >> 4, center.z))
     let living = minecraft.living.World.new(l.data, minecraft.level.Level.new(l.data, move ground)?, has_sky(d.id), l.seed)?
     let play = minecraft.play.Play.new(move living, l.creative)
@@ -583,7 +600,7 @@ fn Stage.new(move l: window.launch.Launch, move visits: Vec<minecraft.visit.Visi
         launch: move l, settings: settings, rules: move rules, names: move names, world: move world, scene: move scene, camera: camera
         probe: minecraft.environment.Probe.new(move environment), lighting: minecraft.fog.Lighting {}, flicker: minecraft.random.RandomSource.legacy(0)
         visits: move visits, placed: placed, origin: center, saving: 0, saved: time, trouble: .None, broken: .None
-        player: move player, center: center, spawned: false, tries: 0, lit: false, clock: clock, received: 0, expected: .None, frames: 0, rate: 0, second: 0, bar: move bar, said: []
+        player: move player, center: center, spawned: false, tries: 0, lit: false, clock: clock, received: 0, expected: .None, frames: 0, rate: 0, second: 0, arms: minecraft.hand.Arms.new(slim), bar: move bar, said: []
     }
     s.probe.ticks = clock
     s

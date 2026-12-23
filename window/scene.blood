@@ -2,7 +2,7 @@
 // and what is translucent on entities, then the translucent layer from far to near.
 // Sections live on the card in the slots of minecraft.sections.Grid. The quads of a translucent layer are sorted again when the camera sees them
 // from another side: close sections at once, the others a few per frame. Depth is reversed and starts at 0.
-// The clouds come last, then the crosshair, the bar and the text. The sky isn't drawn from inside lava or powder snow.
+// The clouds come last, then the hands, with a depth and a field of view of their own, the crosshair, the bar and the text. The sky isn't drawn from inside lava or powder snow.
 // Clothes lie exactly on the body they cover: the order of minecraft.mobs decides what hides what. Armor and shadows are drawn a little nearer.
 // Items in hands and frames have pictures of their own, and the model of a frame is drawn a little farther. The items of the bar come after the bar.
 // Cracks and the lines around the block in sight come with what they mark: after the translucent layer when it is a translucent block.
@@ -37,6 +37,11 @@ pub struct Crack { at: minecraft.pos.Pos, stage: u64, vertices: Vec<u32>, soft: 
 @derive(Copy)
 struct Marks { lines: u64, corners: u64, edges: u32, soft_lines: bool, cracks: u64, quads: u32, soft_cracks: bool, stage: u64 }
 
+pub struct Hand { projection: minecraft.matrix4.Matrix4, shown: minecraft.hand.Shown }
+
+@derive(Copy)
+struct Run { look: u64, texture: u64, sampler: u64, first: u32, quads: u32 }
+
 struct Hall { vertices: u64, crowd: minecraft.crowd.Crowd }
 
 pub struct Scene {
@@ -55,6 +60,7 @@ pub struct Scene {
     coats: u64
     shade: u64
     goods: u64
+    skin: u64
     icons: window.icons.Icons
     exact: u64
     halls: Vec<Hall>
@@ -95,6 +101,7 @@ pub struct Frame {
     bar: Vec<window.icons.Held>
     mark: Option<Mark>
     crack: Option<Crack>
+    hand: Hand
     nether: bool
     chunks: i32
     darkness: i32
@@ -152,7 +159,7 @@ fn shapes() -> Shapes {
     s
 }
 
-pub fn Scene.new(g: window.gpu.Gpu, assets: str, shaders: str, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, coats: minecraft.png.Image, goods: minecraft.png.Image, chunks: i32, low: i32, height: i32) -> Scene
+pub fn Scene.new(g: window.gpu.Gpu, assets: str, shaders: str, mesher: minecraft.mesh.Mesher, sheet: minecraft.props.Sheet, coats: minecraft.png.Image, goods: minecraft.png.Image, skin: str, chunks: i32, low: i32, height: i32) -> Scene
     needs { window.sdl.Sdl, std.sys.Fs }
     fails { window.gpu.Broken, std.sys.IoError, std.Malformed }
 {
@@ -187,6 +194,7 @@ pub fn Scene.new(g: window.gpu.Gpu, assets: str, shaders: str, mesher: minecraft
     let end = minecraft.png.read("${sky}/end_sky.png")?
     let cover = minecraft.png.read("${sky}/clouds.png")?
     let shade = minecraft.png.read("${folder}/${minecraft.shadows.PICTURE}.png")?
+    let own = minecraft.png.read("${folder}/entity/player/${skin}.png")?
     let letters = minecraft.png.read("${folder}/font/ascii.png")?
     let signs: Vec<minecraft.png.Image> = []
     for name in ["crosshair", "hotbar", "hotbar_selection"] { signs.push(minecraft.png.read("${folder}/gui/sprites/hud/${name}.png")?) }
@@ -214,7 +222,7 @@ pub fn Scene.new(g: window.gpu.Gpu, assets: str, shaders: str, mesher: minecraft
     let s = Scene {
         gpu: g, grid: move grid, models: move models, looks: looks, target: g.target(1, 1), blocks: blocks, lights: g.target(16, 16)
         white: picture(g, pass, minecraft.png.Image.filled(1, 1, 0xFFFF_FFFF)), sun: picture(g, pass, sun), moons: move moons, end: picture(g, pass, end), sheet: picture(g, pass, sheet.image)
-        coats: picture(g, pass, coats), shade: picture(g, pass, shade), goods: picture(g, pass, goods), icons: move icons, exact: g.sampler(false, false, false), halls: []
+        coats: picture(g, pass, coats), shade: picture(g, pass, shade), goods: picture(g, pass, goods), skin: picture(g, pass, own), icons: move icons, exact: g.sampler(false, false, false), halls: []
         font: move font, signs: [picture(g, pass, signs[0]), picture(g, pass, signs[1]), picture(g, pass, signs[2])], stages: move stages
         clouds: window.clouds.Sky.new(cover, cloudy), moving: window.moving.Moving.new(g, pass, mesher.atlas, moves)
         smooth: g.sampler(true, false), crisp: g.sampler(false, false), tiled: g.sampler(false, true), even: g.sampler(true, false)
@@ -594,6 +602,36 @@ fn Scene.light(s: Scene, commands: u64, values: [f32; 12]) needs { window.sdl.Sd
     window.sdl.Sdl.end_draw(pass)
 }
 
+fn Scene.hold(s: Scene, pass: u64, shown: minecraft.hand.Shown) -> (u64, Vec<Run>) needs { window.sdl.Sdl } {
+    let all: Vec<u32> = []
+    let runs: Vec<Run> = []
+    let cloths = [s.blocks, s.goods]
+    let soft = [minecraft.hand.sorted(shown.faces.groups[2]), minecraft.hand.sorted(shown.faces.groups[3])]
+    s.lay(mut all, mut runs, shown.faces.groups[0], s.looks.items, cloths[0], s.exact)
+    s.lay(mut all, mut runs, shown.faces.groups[1], s.looks.items, cloths[1], s.exact)
+    s.lay(mut all, mut runs, minecraft.hand.sorted(shown.arm), s.looks.ghosts, s.skin, s.crisp)
+    for i in 0..2u64 { s.lay(mut all, mut runs, soft[i], s.looks.soft_items, cloths[i], s.exact) }
+    (if all.is_empty() { 0 } else { s.gpu.buffer(pass, all, window.gpu.VERTICES) }, move runs)
+}
+
+fn Scene.lay(s: Scene, mut all: Vec<u32>, mut runs: Vec<Run>, vertices: Vec<u32>, look: u64, texture: u64, sampler: u64) {
+    if vertices.is_empty() { return }
+    runs.push(Run { look: look, texture: texture, sampler: sampler, first: (all.len() / 8).to_u32(), quads: (vertices.len() / 32).to_u32() })
+    for i in 0..vertices.len() { all.push(if i % 8 == 7 { minecraft.crowd.swapped(vertices[i]) } else { vertices[i] }) }
+}
+
+fn Scene.hands(s: Scene, commands: u64, pass: u64, buffer: u64, runs: Vec<Run>, f: Frame) needs { window.sdl.Sdl } {
+    if buffer == 0 { return }
+    place_values(commands, f.hand.projection, f.view, [0.0; 3])
+    s.haze(commands, f)
+    window.sdl.Sdl.vertex_values(commands, 1, [0.0, 0.0, 0.0, if f.nether { -1.0 } else { 1.0 }], 16)
+    for r in runs {
+        s.dress(pass, r.look, r.texture, r.sampler)
+        window.sdl.Sdl.use_vertices(pass, 0, [buffer, 0], 1)
+        window.sdl.Sdl.triangles(pass, r.quads * 6, 1, 0, r.first.to_i32(), 0)
+    }
+}
+
 pub fn Scene.resize(mut s: Scene, width: u32, height: u32) needs { window.sdl.Sdl } {
     if s.target.width == width && s.target.height == height { return }
     s.gpu.drop_target(s.target)
@@ -640,6 +678,7 @@ pub fn Scene.draw(mut s: Scene, commands: u64, pass: u64, items: minecraft.item_
     let worn = if wear.is_empty() { 0 } else { s.gpu.buffer(pass, wear, window.gpu.VERTICES) }
     let counted = if counts.is_empty() { 0 } else { s.gpu.buffer(pass, counts, window.gpu.VERTICES) }
     let marks = s.mark(s.gpu, pass, f)
+    let (held, runs) = s.hold(pass, f.hand.shown)
     if f.clouds is .Some(cover) { s.clouds.prepare(s.gpu, pass, cover) }
     window.sdl.Sdl.end_copy(pass)
     s.moving.draw(commands, s.blocks, s.crisp)
@@ -661,16 +700,19 @@ pub fn Scene.draw(mut s: Scene, commands: u64, pass: u64, items: minecraft.item_
         place_values(commands, f.projection, f.view, [0.0; 3])
         s.clouds.draw(commands, drawing, cover)
     }
+    window.sdl.Sdl.end_draw(drawing)
+    let front = window.gpu.begin(commands, s.target, [0.0; 3], true)
+    s.hands(commands, front, held, runs, f)
     let scale = minecraft.hud.scale(s.target.width.to_i32(), s.target.height.to_i32()).to_f32()
     let flat = minecraft.matrix4.IDENTITY.moved(-1.0, 1.0, 0.0).scaled(2.0 * scale / s.target.width.to_f32(), -2.0 * scale / s.target.height.to_f32(), 1.0)
-    window.sdl.Sdl.use_indices(drawing, [s.quads, 0], 1)
+    window.sdl.Sdl.use_indices(front, [s.quads, 0], 1)
     place_values(commands, flat, minecraft.matrix4.IDENTITY, [0.0; 3])
     window.sdl.Sdl.fragment_values(commands, 0, [1.0, 1.0, 1.0, 1.0], 16)
-    window.sdl.Sdl.use_pipeline(drawing, s.looks.inverted)
-    s.flat(drawing, signs, 0, 1, s.signs[0])
-    window.sdl.Sdl.use_pipeline(drawing, s.looks.soft)
-    for i in 1..3u64 { s.flat(drawing, signs, i, 1, s.signs[i]) }
-    window.sdl.Sdl.end_draw(drawing)
+    window.sdl.Sdl.use_pipeline(front, s.looks.inverted)
+    s.flat(front, signs, 0, 1, s.signs[0])
+    window.sdl.Sdl.use_pipeline(front, s.looks.soft)
+    for i in 1..3u64 { s.flat(front, signs, i, 1, s.signs[i]) }
+    window.sdl.Sdl.end_draw(front)
     let above = window.gpu.begin(commands, s.target, [0.0; 3], true)
     window.sdl.Sdl.use_indices(above, [s.quads, 0], 1)
     let sheet = minecraft.matrix4.IDENTITY.moved(-1.0, 1.0, 0.5).scaled(2.0 / s.target.width.to_f32(), -2.0 / s.target.height.to_f32(), 0.0005)
@@ -691,5 +733,5 @@ pub fn Scene.draw(mut s: Scene, commands: u64, pass: u64, items: minecraft.item_
     s.gpu.drop(second)
     s.gpu.drop(signs)
     s.gpu.drop(shadows)
-    for buffer in [worn, counted, marks.lines, marks.corners, marks.cracks] { s.gpu.drop(buffer) }
+    for buffer in [held, worn, counted, marks.lines, marks.corners, marks.cracks] { s.gpu.drop(buffer) }
 }
