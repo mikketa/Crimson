@@ -117,6 +117,7 @@ pub fn dump(mut b: std.bytes.Bytes, root: str, requests: str)
 {
     for seed in minecraft.parity.DENSITY_SEEDS {
         let d = minecraft.decoration.Decorator.load(root, "minecraft:overworld", seed)?
+        d.level.terrain.structures.enabled = false
         let names: Vec<str> = []
         for step in d.order.steps {
             for feature in step { names.push(d.recipes.placed[feature].name.clone()) }

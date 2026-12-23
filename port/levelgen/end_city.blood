@@ -1,0 +1,168 @@
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.EndCityPieces: which templates go where, without blocks.
+namespace minecraft.end_city
+
+const MAX_DEPTH: i32 = 8
+const TOWER_BRIDGES: [[i32; 3]; 4] = [[0, 1, 0], [1, 6, 1], [3, 0, 5], [2, 5, 6]]
+const FAT_TOWER_BRIDGES: [[i32; 3]; 4] = [[0, 4, 0], [1, 12, 4], [3, 0, 8], [2, 8, 12]]
+
+pub const TEMPLATES: [str; 19] = [
+    "base_floor", "base_roof", "second_floor_1", "second_floor_2", "second_roof", "third_floor_1", "third_floor_2", "third_roof",
+    "tower_base", "tower_piece", "tower_top", "fat_tower_base", "fat_tower_middle", "fat_tower_top", "bridge_end", "bridge_piece",
+    "bridge_steep_stairs", "bridge_gentle_stairs", "ship",
+]
+
+@derive(Copy, Eq)
+enum Section { House, Tower, Bridge, FatTower }
+
+struct Piece { name: str, at: minecraft.structure_template.Pos, turn: i32, depth: i32, box: minecraft.structure_template.Box }
+
+struct City { store: view minecraft.structure_template.Store, has_ship: bool }
+
+fn at(x: i32, y: i32, z: i32) -> minecraft.structure_template.Pos { minecraft.structure_template.Pos { x: x, y: y, z: z } }
+
+fn City.piece(c: City, name: str, p: minecraft.structure_template.Pos, turn: i32) -> Piece {
+    let box = minecraft.small_structures.template_box(
+        minecraft.small_structures.size_of(c.store, "end_city/$name"), p, minecraft.structure_template.ROTATIONS[turn.to_u64()], at(0, 0, 0), false)
+    Piece { name: name.clone(), at: p, turn: turn, depth: 0, box: box }
+}
+
+fn City.add(c: City, mut out: Vec<Piece>, parent: Piece, offset: minecraft.structure_template.Pos, name: str, turn: i32) -> Piece {
+    let made = c.piece(name, parent.at.plus(minecraft.structure_template.ROTATIONS[parent.turn.to_u64()].move_pos(offset)), turn)
+    out.push(made.clone())
+    made
+}
+
+fn City.recurse(
+    mut c: City, mut r: minecraft.random.RandomSource, section: Section, depth: i32, parent: Piece, offset: minecraft.structure_template.Pos, mut out: Vec<Piece>,
+) -> bool {
+    if depth > MAX_DEPTH { return false }
+    let own: Vec<Piece> = []
+    let made = match section {
+        .House => c.house(mut r, depth, parent, offset, mut own),
+        .Tower => c.tower(mut r, depth, parent, mut own),
+        .Bridge => c.bridge(mut r, depth, parent, mut own),
+        .FatTower => c.fat_tower(mut r, depth, parent, mut own),
+    }
+    if !made { return false }
+    let tag = r.next_int()
+    for p in mut own {
+        p.depth = tag
+        for other in out {
+            if !other.box.meets(p.box) { continue }
+            if other.depth != parent.depth { return false }
+            break
+        }
+    }
+    out.append_move(move own)
+    true
+}
+
+fn City.house(
+    mut c: City, mut r: minecraft.random.RandomSource, depth: i32, parent: Piece, offset: minecraft.structure_template.Pos, mut out: Vec<Piece>,
+) -> bool {
+    let turn = parent.turn
+    let last = c.add(mut out, parent, offset, "base_floor", turn)
+    let floors = r.next_int_bounded(3)
+    if floors == 0 {
+        let _ = c.add(mut out, last, at(-1, 4, -1), "base_roof", turn)
+        return true
+    }
+    last = c.add(mut out, last, at(-1, 0, -1), "second_floor_2", turn)
+    if floors == 1 {
+        last = c.add(mut out, last, at(-1, 8, -1), "second_roof", turn)
+    } else {
+        last = c.add(mut out, last, at(-1, 4, -1), "third_floor_2", turn)
+        last = c.add(mut out, last, at(-1, 8, -1), "third_roof", turn)
+    }
+    let _ = c.recurse(mut r, .Tower, depth + 1, last, at(0, 0, 0), mut out)
+    true
+}
+
+fn City.tower(mut c: City, mut r: minecraft.random.RandomSource, depth: i32, parent: Piece, mut out: Vec<Piece>) -> bool {
+    let turn = parent.turn
+    let x = 3 + r.next_int_bounded(2)
+    let z = 3 + r.next_int_bounded(2)
+    let last = c.add(mut out, parent, at(x, -3, z), "tower_base", turn)
+    last = c.add(mut out, last, at(0, 7, 0), "tower_piece", turn)
+    let bridges: Option<Piece> = if r.next_int_bounded(3) == 0 { .Some(last.clone()) } else { .None }
+    let height = 1 + r.next_int_bounded(3)
+    for i in 0..height {
+        last = c.add(mut out, last, at(0, 4, 0), "tower_piece", turn)
+        if i < height - 1 && r.next_boolean() { bridges = .Some(last.clone()) }
+    }
+    if bridges is .Some(from) {
+        for b in TOWER_BRIDGES {
+            if !r.next_boolean() { continue }
+            let start = c.add(mut out, from, at(b[1], -1, b[2]), "bridge_end", (turn + b[0]) % 4)
+            let _ = c.recurse(mut r, .Bridge, depth + 1, start, at(0, 0, 0), mut out)
+        }
+    } else if depth != MAX_DEPTH - 1 {
+        return c.recurse(mut r, .FatTower, depth + 1, last, at(0, 0, 0), mut out)
+    }
+    let _ = c.add(mut out, last, at(-1, 4, -1), "tower_top", turn)
+    true
+}
+
+fn City.bridge(mut c: City, mut r: minecraft.random.RandomSource, depth: i32, parent: Piece, mut out: Vec<Piece>) -> bool {
+    let turn = parent.turn
+    let length = r.next_int_bounded(4) + 1
+    let last = c.add(mut out, parent, at(0, 0, -4), "bridge_piece", turn)
+    out[out.len() - 1].depth = -1
+    let y: i32 = 0
+    for _ in 0..length {
+        if r.next_boolean() {
+            last = c.add(mut out, last, at(0, y, -4), "bridge_piece", turn)
+            y = 0
+            continue
+        }
+        last = if r.next_boolean() {
+            c.add(mut out, last, at(0, y, -4), "bridge_steep_stairs", turn)
+        } else {
+            c.add(mut out, last, at(0, y, -8), "bridge_gentle_stairs", turn)
+        }
+        y = 4
+    }
+    if !c.has_ship && r.next_int_bounded(10 - depth) == 0 {
+        let x = -8 + r.next_int_bounded(8)
+        let z = -70 + r.next_int_bounded(10)
+        let _ = c.add(mut out, last, at(x, y, z), "ship", turn)
+        c.has_ship = true
+    } else if !c.recurse(mut r, .House, depth + 1, last, at(-3, y + 1, -11), mut out) {
+        return false
+    }
+    let _ = c.add(mut out, last, at(4, y, 0), "bridge_end", (turn + 2) % 4)
+    true
+}
+
+fn City.fat_tower(mut c: City, mut r: minecraft.random.RandomSource, depth: i32, parent: Piece, mut out: Vec<Piece>) -> bool {
+    let turn = parent.turn
+    let last = c.add(mut out, parent, at(-3, 4, -3), "fat_tower_base", turn)
+    last = c.add(mut out, last, at(0, 4, 0), "fat_tower_middle", turn)
+    for _ in 0..2i32 {
+        if r.next_int_bounded(3) == 0 { break }
+        last = c.add(mut out, last, at(0, 8, 0), "fat_tower_middle", turn)
+        for b in FAT_TOWER_BRIDGES {
+            if !r.next_boolean() { continue }
+            let start = c.add(mut out, last, at(b[1], -1, b[2]), "bridge_end", (turn + b[0]) % 4)
+            let _ = c.recurse(mut r, .Bridge, depth + 1, start, at(0, 0, 0), mut out)
+        }
+    }
+    let _ = c.add(mut out, last, at(-2, 8, -2), "fat_tower_top", turn)
+    true
+}
+
+pub fn generate(
+    store: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, start: minecraft.structure_template.Pos, turn: i32,
+) -> Vec<minecraft.small_structures.Part> {
+    let c = City { store: store, has_ship: false }
+    let pieces: Vec<Piece> = []
+    let last = c.piece("base_floor", start, turn)
+    pieces.push(last.clone())
+    last = c.add(mut pieces, last, at(-1, 0, -1), "second_floor_1", turn)
+    last = c.add(mut pieces, last, at(-1, 4, -1), "third_floor_1", turn)
+    last = c.add(mut pieces, last, at(-1, 8, -1), "third_roof", turn)
+    let _ = c.recurse(mut r, .Tower, 1, last, at(0, 0, 0), mut pieces)
+    let out: Vec<minecraft.small_structures.Part> = []
+    for p in pieces { out.push(minecraft.small_structures.Part { template: p.name.clone(), box: p.box }) }
+    out
+}

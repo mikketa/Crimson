@@ -42,14 +42,16 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`util/mth`](port/util/mth.blood) | Functions used so far | Everything else |
 | [`levelgen/random`](port/levelgen/random.blood) | Legacy and Xoroshiro generators, positional factories, gaussians | Codecs |
 | [`levelgen/synth`](port/levelgen/synth.blood) | Perlin, simplex, smeared and blended noise, noise stacks, normal noise, Nether variant, End islands | Codecs |
-| [`levelgen/density`](port/levelgen/density.blood) | Every density function, sampled by point or by volume, with caches | Blending with old chunks, structure terrain |
+| [`levelgen/density`](port/levelgen/density.blood) | Every density function, sampled by point or by volume, with caches | Blending with old chunks |
 | [`levelgen/density_json`](port/levelgen/density_json.blood) | Density functions and noises read from your copy of the game | Noises that aren't normalized |
 | [`levelgen/aquifer`](port/levelgen/aquifer.blood) | Underground water and lava levels, barriers, fluid updates | |
 | [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | |
 | [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
-| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structures, features |
+| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structure blocks |
 | [`levelgen/decoration`](port/levelgen/decoration.blood) | Order and placement of features, ores, disks, springs, lava lakes, ice, icebergs, boulders, large dripstones | Trees and plants, geodes, dungeons, other features, Nether, End, saving decorated chunks |
+| [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | Structure blocks, mansion layout |
+| [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
 | [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes |
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |

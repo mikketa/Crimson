@@ -205,8 +205,7 @@ pub fn run(args: Vec<str>)
             for x in -radius..radius + 1 { print_chunk(mut b, t.generate(x, z), t) }
         }
     }
-    let overworld = minecraft.terrain.Terrain.load(args[0], "minecraft:overworld", seed)?
-    minecraft.structures_parity.dump_zones(mut b, mut overworld)
+    minecraft.structures_parity.dump_zones(mut b, args[0], seed)?
     write_sizes(args[3])?
     std.sys.Stdio.write_out(b)?
 }

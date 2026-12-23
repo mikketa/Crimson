@@ -155,6 +155,7 @@ pub fn Placement.rings(p: Placement, seed: i64) -> Vec<Ring> {
 fn Ring.settle(mut r: Ring, preferred: Vec<bool>, g: minecraft.density.Graph, biomes: minecraft.biome.Biomes) {
     r.settled = true
     let .Some(s) = biomes.source else { return }
+    let .Some(tree) = s.tree else { return }
     let radius = RING_SEARCH >> 2
     let center_x = (r.x * 16 + 8) >> 2
     let center_z = (r.z * 16 + 8) >> 2
@@ -172,9 +173,9 @@ fn Ring.settle(mut r: Ring, preferred: Vec<bool>, g: minecraft.density.Graph, bi
         for x in 0..v.size_x {
             let i = v.index(x, 0, z)
             let at = [climate[0][i], climate[1][i], climate[2][i], climate[3][i], climate[4][i], climate[5][i]]
-            let node = s.tree.search(minecraft.biome.target(at), last)
+            let node = tree.search(minecraft.biome.target(at), last)
             last = .Some(node)
-            if !preferred[s.tree.value(node)] { continue }
+            if !preferred[tree.value(node)] { continue }
             if found == 0 || r.random.next_int_bounded(found + 1) == 0 {
                 r.x = v.block_x(x) >> 4
                 r.z = v.block_z(z) >> 4

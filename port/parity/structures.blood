@@ -8,6 +8,9 @@ const RINGS: [u64; 3] = [128, 12, 12]
 const HEIGHTS: u64 = 150
 const FAR: [i32; 3] = [0, 3000, -20011]
 
+const NETHER_ZONES: [[i32; 3]; 1] = [[30, 0, 3]]
+const NETHER: [[i32; 2]; 3] = [[0, 40], [-20011, 40], [5000, 40]]
+const END: [[i32; 2]; 3] = [[100, 60], [-3000, 60], [20000, 60]]
 const SPOTS: [[i32; 2]; 67] = [
     [94, -187], [120, -240], [-389, 248], [160, -59], [128, 74], [-182, -274], [-9, -263], [-4, -251],
     [-400, -315], [-400, -52], [-194, -218], [-51, -393], [226, -215], [-400, 138], [-188, 160], [-34, -78],
@@ -111,12 +114,13 @@ fn dump_start(mut b: std.bytes.Bytes, s: minecraft.structure.Structures, set: u6
 
 fn dump_beard(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g: minecraft.structure.Ground, x: i32, z: i32) {
     let found = s.beardifier(g, x, z)
-    let v = minecraft.volume.Volume { size_x: 16, size_y: 384, size_z: 16, min_x: x * 16, min_y: -64, min_z: z * 16 }
+    let height = g.max_y() - g.min_y() + 1
+    let v = minecraft.volume.Volume { size_x: 16, size_y: height, size_z: 16, min_x: x * 16, min_y: g.min_y(), min_z: z * 16 }
     let out = if found is .Some(beard) { beard.volume(v) } else { minecraft.volume.filled(v.size(), 0.0) }
     let at: u64 = 0
     for _ in 0..16u64 {
         let hash: u64 = 0
-        for _ in 0..16u64 * 384 {
+        for _ in 0..16 * height {
             hash = minecraft.parity.mix(hash, out[at].to_bits().to_u64())
             at += 1
         }
@@ -124,15 +128,15 @@ fn dump_beard(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g: 
     }
     if found is .Some(beard) {
         let hash: u64 = 0
-        for y in -64..320i32 { hash = minecraft.parity.mix(hash, beard.value(x * 16 + 5, y, z * 16 + 9).to_bits().to_u64()) }
+        for y in g.min_y()..=g.max_y() { hash = minecraft.parity.mix(hash, beard.value(x * 16 + 5, y, z * 16 + 9).to_bits().to_u64()) }
         minecraft.parity.line(mut b, "beard_points", hash)
     }
 }
 
-fn dump_region(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g: minecraft.structure.Ground, center: i32) {
+fn dump_region(mut b: std.bytes.Bytes, mut s: minecraft.structure.Structures, g: minecraft.structure.Ground, center: i32, reach: i32) {
     let near: Vec<(i32, i32)> = []
-    for x in center - REGION..=center + REGION {
-        for z in center - REGION..=center + REGION {
+    for x in center - reach..=center + reach {
+        for z in center - reach..=center + reach {
             for set in 0..s.placements.sets.len() {
                 if !s.placements.sets[set].rings.is_empty() || !s.prepare(g, set, x, z) { continue }
                 dump_start(mut b, s, set, x, z)
@@ -186,8 +190,15 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
         dump_grid(mut b, mut t.structures, ground, FAR[i])
         dump_rings(mut b, mut t.structures, ground, RINGS[i])
         dump_heights(mut b, ground, seed)
-        dump_region(mut b, mut t.structures, ground, FAR[i])
+        dump_region(mut b, mut t.structures, ground, FAR[i], REGION)
         if i == 0 { dump_spots(mut b, mut t.structures, ground) }
+    }
+    for i in 0..3u64 {
+        for area in [("minecraft:nether", NETHER[i]), ("minecraft:end", END[i])] {
+            let t = minecraft.terrain.Terrain.load(root, area.0, minecraft.parity.DENSITY_SEEDS[i])?
+            let ground = minecraft.structure.Ground { generator: t.generator, biomes: t.biomes }
+            dump_region(mut b, mut t.structures, ground, area.1[0], area.1[1])
+        }
     }
 }
 
@@ -221,9 +232,19 @@ fn dump_chunk(mut b: std.bytes.Bytes, t: minecraft.terrain.Terrain, names: Vec<u
     minecraft.parity.line(mut b, "zone_biomes", biomes)
 }
 
-pub fn dump_zones(mut b: std.bytes.Bytes, mut t: minecraft.terrain.Terrain) {
+pub fn dump_zones(mut b: std.bytes.Bytes, root: str, seed: i64)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let overworld = minecraft.terrain.Terrain.load(root, "minecraft:overworld", seed)?
+    dump_areas(mut b, mut overworld, ZONES)
+    let nether = minecraft.terrain.Terrain.load(root, "minecraft:nether", seed)?
+    dump_areas(mut b, mut nether, NETHER_ZONES)
+}
+
+fn dump_areas(mut b: std.bytes.Bytes, mut t: minecraft.terrain.Terrain, zones: [[i32; 3]]) {
     let names = minecraft.blocks_parity.name_hashes(t.generator.states)
-    for zone in ZONES {
+    for zone in zones {
         for z in zone[1] - zone[2]..=zone[1] + zone[2] {
             for x in zone[0] - zone[2]..=zone[0] + zone[2] {
                 let column = t.generate(x, z)

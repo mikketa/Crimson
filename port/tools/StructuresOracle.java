@@ -17,6 +17,7 @@ import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.densityfunction.*;
 import net.minecraft.world.level.levelgen.presets.*;
@@ -43,7 +44,8 @@ class StructuresOracle {
     {-105, 49}, {-314, -380}, {22, -75}, {60, -80}, {86, -178}, {6, -244}, {25, -271}, {36, -104},
     {0, -188}, {77, -213}, {81, -254}
     };
-    static final LevelHeightAccessor LEVEL = LevelHeightAccessor.create(-64, 384);
+    static final int[][] NETHER = {{0, 40}, {-20011, 40}, {5000, 40}};
+    static final int[][] END = {{100, 60}, {-3000, 60}, {20000, 60}};
 
     record Game(RegistryAccess registries, ResourceManager resources) {}
 
@@ -83,11 +85,14 @@ class StructuresOracle {
         final List<Holder.Reference<StructureSet>> sets;
         final Map<ChunkPos, ProtoChunk> chunks = new HashMap<>();
 
-        World(Game game, StructureTemplateManager templates, long seed) {
+        final LevelHeightAccessor level;
+
+        World(Game game, StructureTemplateManager templates, long seed, ResourceKey<LevelStem> dimension) {
             super(null, new WorldOptions(seed, true, false), null);
             this.game = game;
             this.templates = templates;
-            generator = (NoiseBasedChunkGenerator) WorldPresets.getNormalOverworld(game.registries).generator();
+            generator = (NoiseBasedChunkGenerator) WorldPresets.createNormalWorldDimensions(game.registries).get(dimension).orElseThrow().generator();
+            level = dimension == LevelStem.OVERWORLD ? LevelHeightAccessor.create(-64, 384) : LevelHeightAccessor.create(0, 256);
             HolderLookup<StructureSet> lookup = game.registries.lookupOrThrow(Registries.STRUCTURE_SET);
             random = RandomState.create(game.registries.lookupOrThrow(Registries.NOISE), seed, generator.generatorSettings().value());
             state = generator.createState(lookup, random, seed);
@@ -106,7 +111,7 @@ class StructuresOracle {
 
         ProtoChunk chunk(int x, int z) {
             return chunks.computeIfAbsent(new ChunkPos(x, z), pos -> {
-                ProtoChunk c = new ProtoChunk(pos, UpgradeData.EMPTY, LEVEL, factory, null);
+                ProtoChunk c = new ProtoChunk(pos, UpgradeData.EMPTY, level, factory, null);
                 for (Holder.Reference<StructureSet> set : sets) {
                     if (possible(set) && set.value().placement().isStructureChunk(state, x, z)) {
                         generator.createStructures(game.registries, state, this, c, templates, Level.OVERWORLD);
@@ -173,8 +178,8 @@ class StructuresOracle {
             for (int i = 0; i < HEIGHTS; i++) {
                 int x = r.nextIntBetweenInclusive(-300000, 300000);
                 int z = r.nextIntBetweenInclusive(-300000, 300000);
-                Oracle.line("free_surface", generator.getFirstFreeHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, LEVEL, random));
-                Oracle.line("free_floor", generator.getFirstFreeHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, LEVEL, random));
+                Oracle.line("free_surface", generator.getFirstFreeHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, random));
+                Oracle.line("free_floor", generator.getFirstFreeHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, random));
             }
         }
 
@@ -218,7 +223,7 @@ class StructuresOracle {
 
         void beard(int x, int z) {
             Beardifier beard = Beardifier.forStructuresInChunk(this, new ChunkPos(x, z));
-            DensityVolume v = new DensityVolume(16, 384, 16, x * 16, -64, z * 16);
+            DensityVolume v = new DensityVolume(16, level.getHeight(), 16, x * 16, level.getMinY(), z * 16);
             float[] all = new float[v.sizeX() * v.sizeY() * v.sizeZ()];
             try (ScopedDensityBuffer out = beard.bind(SamplerContext.EMPTY_UNCACHED).sampleVolume(v)) {
                 for (int i = 0; i < all.length; i++) all[i] = out.get(i);
@@ -226,12 +231,12 @@ class StructuresOracle {
             int at = 0;
             for (int row = 0; row < 16; row++) {
                 long hash = 0;
-                for (int i = 0; i < 16 * 384; i++) hash = hash * 31 + (Float.floatToRawIntBits(all[at++]) & 0xFFFFFFFFL);
+                for (int i = 0; i < 16 * level.getHeight(); i++) hash = hash * 31 + (Float.floatToRawIntBits(all[at++]) & 0xFFFFFFFFL);
                 Oracle.line("beard", hash);
             }
             if (startsForStructure(x, z, s -> s.terrainAdaptation() != TerrainAdjustment.NONE).isEmpty()) return;
             long hash = 0;
-            for (int y = -64; y < 320; y++) {
+            for (int y = level.getMinY(); y <= level.getMaxY(); y++) {
                 hash = hash * 31 + (Float.floatToRawIntBits(beard.sampleValue(SamplerContext.EMPTY_UNCACHED, x * 16 + 5, y, z * 16 + 9)) & 0xFFFFFFFFL);
             }
             Oracle.line("beard_points", hash);
@@ -247,9 +252,9 @@ class StructuresOracle {
             return possible(set) && !adapts(set.value()) && !set.key().identifier().getPath().equals("woodland_mansions");
         }
 
-        void region(int center) {
+        void region(int center, int reach) {
             List<int[]> near = new ArrayList<>();
-            for (int x = center - REGION; x <= center + REGION; x++) for (int z = center - REGION; z <= center + REGION; z++) {
+            for (int x = center - reach; x <= center + reach; x++) for (int z = center - reach; z <= center + reach; z++) {
                 for (Holder.Reference<StructureSet> set : sets) {
                     if (!small(set) && (!possible(set) || !adapts(set.value()))) continue;
                     if (set.value().placement() instanceof ConcentricRingsStructurePlacement) continue;
@@ -272,15 +277,23 @@ class StructuresOracle {
     };
     static final Set<String> WANTED = Set.of(
         "village_plains", "village_desert", "village_taiga", "village_savanna", "ancient_city", "pillager_outpost", "trial_chambers", "stronghold",
-        "trail_ruins", "abandoned_camp_taiga");
+        "trail_ruins", "abandoned_camp_taiga", "nether_fossil");
+    static final int[][] NETHER_ZONES = {{30, 0, 3}};
 
     static void zones(MinecraftServer server) {
+        Set<String> met = new TreeSet<>();
+        zones(server, Level.OVERWORLD, ZONES, met);
+        zones(server, Level.NETHER, NETHER_ZONES, met);
+        WorldOracle.check(met.containsAll(WANTED), "structures met: " + met);
+    }
+
+    static void zones(MinecraftServer server, ResourceKey<Level> level, int[][] zones, Set<String> all) {
         Registry<Structure> structures = server.registryAccess().lookupOrThrow(Registries.STRUCTURE);
         Set<String> met = new TreeSet<>();
         int total = 0;
         int near = 0;
-        for (int[] zone : ZONES) for (int z = zone[1] - zone[2]; z <= zone[1] + zone[2]; z++) for (int x = zone[0] - zone[2]; x <= zone[0] + zone[2]; x++) {
-            ChunkAccess c = server.overworld().getChunkSource().getChunk(x, z, ChunkStatus.TERRAIN, true);
+        for (int[] zone : zones) for (int z = zone[1] - zone[2]; z <= zone[1] + zone[2]; z++) for (int x = zone[0] - zone[2]; x <= zone[0] + zone[2]; x++) {
+            ChunkAccess c = server.getLevel(level).getChunkSource().getChunk(x, z, ChunkStatus.TERRAIN, true);
             WorldOracle.check(c != null && c.getPersistedStatus() == ChunkStatus.TERRAIN, "the server went past the terrain of " + x + " " + z);
             List<String> around = c.getAllReferences().entrySet().stream()
                 .filter(e -> !e.getValue().isEmpty() && e.getKey().terrainAdaptation() != TerrainAdjustment.NONE)
@@ -290,8 +303,8 @@ class StructuresOracle {
             if (!around.isEmpty()) near++;
             chunk(c);
         }
-        WorldOracle.check(met.containsAll(WANTED), "structures met: " + met);
-        System.out.println("generated: " + total + " more chunks sent for comparison, " + near + " of them near " + met);
+        all.addAll(met);
+        System.out.println("generated: " + level.identifier() + ", " + total + " more chunks sent for comparison, " + near + " of them near " + met);
     }
 
     static void chunk(ChunkAccess c) {
@@ -340,6 +353,7 @@ class StructuresOracle {
     }
 
     static void dump() throws Exception {
+        org.apache.logging.log4j.core.config.Configurator.setRootLevel(org.apache.logging.log4j.Level.OFF);
         Field kernel = Beardifier.class.getDeclaredField("BEARD_KERNEL");
         kernel.setAccessible(true);
         for (float k : (float[]) kernel.get(null)) Oracle.f("beard_kernel", k);
@@ -350,15 +364,20 @@ class StructuresOracle {
             StructureTemplateManager templates = new StructureTemplateManager(
                 game.resources, access, DataFixers.getDataFixer(), game.registries.lookupOrThrow(Registries.BLOCK));
             for (int i = 0; i < 3; i++) {
-                World w = new World(game, templates, Oracle.DENSITY_SEEDS[i]);
+                World w = new World(game, templates, Oracle.DENSITY_SEEDS[i], LevelStem.OVERWORLD);
                 w.grid(FAR[i]);
                 w.rings(RINGS[i]);
                 w.heights(Oracle.DENSITY_SEEDS[i]);
-                w.region(FAR[i]);
+                w.region(FAR[i], REGION);
                 if (i == 0) w.spots();
+            }
+            for (int i = 0; i < 3; i++) {
+                new World(game, templates, Oracle.DENSITY_SEEDS[i], LevelStem.NETHER).region(NETHER[i][0], NETHER[i][1]);
+                new World(game, templates, Oracle.DENSITY_SEEDS[i], LevelStem.END).region(END[i][0], END[i][1]);
             }
             access.deleteLevel();
         }
         Files.deleteIfExists(folder);
+        org.apache.logging.log4j.core.config.Configurator.setRootLevel(org.apache.logging.log4j.Level.INFO);
     }
 }

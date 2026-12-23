@@ -1,0 +1,197 @@
+// Port of the layout of net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces: rooms and their boxes, without blocks.
+// Beyond the farthest rooms Java builds a bridge end and drops it: only its random number remains.
+namespace minecraft.fortress
+
+const MAX_DEPTH: i32 = 30
+const MAX_REACH: i32 = 112
+const LOWEST: i32 = 10
+const START_Y: i32 = 64
+const TRIES: i32 = 5
+
+@derive(Copy, Eq)
+enum Room {
+    Straight, Crossing, RoomCrossing, Stairs, Throne, Entrance
+    Corridor, CorridorCrossing, RightTurn, LeftTurn, CorridorStairs, Balcony, Stalks, End
+}
+
+@derive(Copy)
+struct Piece { room: Room, box: minecraft.structure_template.Box, facing: minecraft.structure_template.Direction, depth: i32 }
+
+@derive(Copy)
+struct Weight { room: Room, weight: i32, max: i32, in_row: bool, placed: i32 }
+
+struct Layout { pieces: Vec<Piece>, waiting: Vec<Piece>, bridges: Vec<Weight>, castle: Vec<Weight>, previous: Option<Room> }
+
+fn weights(list: [(Room, i32, i32, bool)]) -> Vec<Weight> {
+    let out: Vec<Weight> = []
+    for w in list { out.push(Weight { room: w.0, weight: w.1, max: w.2, in_row: w.3, placed: 0 }) }
+    out
+}
+
+fn shape(room: Room, d: minecraft.stronghold.Door) -> minecraft.structure_template.Box {
+    match room {
+        .Straight => minecraft.stronghold.oriented(d, -1, -3, 5, 10, 19),
+        .Crossing => minecraft.stronghold.oriented(d, -8, -3, 19, 10, 19),
+        .RoomCrossing => minecraft.stronghold.oriented(d, -2, 0, 7, 9, 7),
+        .Stairs => minecraft.stronghold.oriented(d, -2, 0, 7, 11, 7),
+        .Throne => minecraft.stronghold.oriented(d, -2, 0, 7, 8, 9),
+        .Entrance | .Stalks => minecraft.stronghold.oriented(d, -5, -3, 13, 14, 13),
+        .Corridor | .CorridorCrossing | .RightTurn | .LeftTurn => minecraft.stronghold.oriented(d, -1, 0, 5, 7, 5),
+        .CorridorStairs => minecraft.stronghold.oriented(d, -1, -7, 5, 14, 10),
+        .Balcony => minecraft.stronghold.oriented(d, -3, 0, 9, 7, 9),
+        .End => minecraft.stronghold.oriented(d, -1, -3, 5, 10, 8),
+    }
+}
+
+fn Layout.make(l: Layout, mut r: minecraft.random.RandomSource, room: Room, d: minecraft.stronghold.Door, depth: i32) -> Option<Piece> {
+    let box = shape(room, d)
+    if box.min_y <= LOWEST { return .None }
+    for p in l.pieces {
+        if p.box.meets(box) { return .None }
+    }
+    if room == Room.End { let _ = r.next_int() }
+    if room == Room.RightTurn || room == Room.LeftTurn { let _ = r.next_int_bounded(3) }
+    .Some(Piece { room: room, box: box, facing: d.facing, depth: depth })
+}
+
+fn Layout.choose(mut l: Layout, mut r: minecraft.random.RandomSource, d: minecraft.stronghold.Door, depth: i32, castle: bool) -> Option<Piece> {
+    let list = if castle { l.castle.clone() } else { l.bridges.clone() }
+    let total: i32 = 0
+    let open = false
+    for w in list {
+        open = open || (w.max > 0 && w.placed < w.max)
+        total += w.weight
+    }
+    if !open || depth > MAX_DEPTH { return l.make(mut r, Room.End, d, depth) }
+    for _ in 0..TRIES {
+        let selection = r.next_int_bounded(total)
+        for i in 0..list.len() {
+            let w = list[i]
+            selection -= w.weight
+            if selection >= 0 { continue }
+            if (w.max != 0 && w.placed >= w.max) || (l.previous == .Some(w.room) && !w.in_row) { break }
+            let .Some(piece) = l.make(mut r, w.room, d, depth) else { continue }
+            l.previous = .Some(w.room)
+            list[i].placed += 1
+            if w.max != 0 && list[i].placed >= w.max { let _ = list.try_remove(i) }
+            if castle { l.castle = move list } else { l.bridges = move list }
+            return .Some(piece)
+        }
+    }
+    l.make(mut r, Room.End, d, depth)
+}
+
+fn Layout.open(
+    mut l: Layout, mut r: minecraft.random.RandomSource, x: i32, y: i32, z: i32, facing: minecraft.structure_template.Direction, depth: i32, castle: bool,
+) {
+    let d = minecraft.stronghold.Door { x: x, y: y, z: z, facing: facing }
+    let start = l.pieces[0].box
+    if (x - start.min_x).abs() > MAX_REACH || (z - start.min_z).abs() > MAX_REACH {
+        let _ = l.make(mut r, Room.End, d, depth)
+        return
+    }
+    let .Some(piece) = l.choose(mut r, d, depth + 1, castle) else { return }
+    l.pieces.push(piece)
+    l.waiting.push(piece)
+}
+
+fn Layout.forward(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, across: i32, up: i32, castle: bool) {
+    let b = p.box
+    let y = b.min_y + up
+    match p.facing {
+        .North => l.open(mut r, b.min_x + across, y, b.min_z - 1, p.facing, p.depth, castle),
+        .West => l.open(mut r, b.min_x - 1, y, b.min_z + across, p.facing, p.depth, castle),
+        .East => l.open(mut r, b.max_x + 1, y, b.min_z + across, p.facing, p.depth, castle),
+        _ => l.open(mut r, b.min_x + across, y, b.max_z + 1, p.facing, p.depth, castle),
+    }
+}
+
+fn along_x(d: minecraft.structure_template.Direction) -> bool { d == minecraft.structure_template.Direction.West || d == minecraft.structure_template.Direction.East }
+
+fn Layout.left(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, up: i32, along: i32, castle: bool) {
+    let b = p.box
+    if along_x(p.facing) {
+        l.open(mut r, b.min_x + along, b.min_y + up, b.min_z - 1, .North, p.depth, castle)
+    } else {
+        l.open(mut r, b.min_x - 1, b.min_y + up, b.min_z + along, .West, p.depth, castle)
+    }
+}
+
+fn Layout.right(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece, up: i32, along: i32, castle: bool) {
+    let b = p.box
+    if along_x(p.facing) {
+        l.open(mut r, b.min_x + along, b.min_y + up, b.max_z + 1, .South, p.depth, castle)
+    } else {
+        l.open(mut r, b.max_x + 1, b.min_y + up, b.min_z + along, .East, p.depth, castle)
+    }
+}
+
+fn Layout.grow(mut l: Layout, mut r: minecraft.random.RandomSource, p: Piece) {
+    match p.room {
+        .Straight => l.forward(mut r, p, 1, 3, false),
+        .Crossing => {
+            l.forward(mut r, p, 8, 3, false)
+            l.left(mut r, p, 3, 8, false)
+            l.right(mut r, p, 3, 8, false)
+        },
+        .RoomCrossing => {
+            l.forward(mut r, p, 2, 0, false)
+            l.left(mut r, p, 0, 2, false)
+            l.right(mut r, p, 0, 2, false)
+        },
+        .Stairs => l.right(mut r, p, 6, 2, false),
+        .Entrance => l.forward(mut r, p, 5, 3, true),
+        .Corridor | .CorridorStairs => l.forward(mut r, p, 1, 0, true),
+        .CorridorCrossing => {
+            l.forward(mut r, p, 1, 0, true)
+            l.left(mut r, p, 0, 1, true)
+            l.right(mut r, p, 0, 1, true)
+        },
+        .RightTurn => l.right(mut r, p, 0, 1, true),
+        .LeftTurn => l.left(mut r, p, 0, 1, true),
+        .Balcony => {
+            let along: i32 = if p.facing == minecraft.structure_template.Direction.West || p.facing == minecraft.structure_template.Direction.North { 5 } else { 1 }
+            let first = r.next_int_bounded(8) > 0
+            l.left(mut r, p, 0, along, first)
+            let second = r.next_int_bounded(8) > 0
+            l.right(mut r, p, 0, along, second)
+        },
+        .Stalks => {
+            l.forward(mut r, p, 5, 3, true)
+            l.forward(mut r, p, 5, 11, true)
+        },
+        .Throne | .End => {},
+    }
+}
+
+pub fn generate(mut r: minecraft.random.RandomSource, chunk_x: i32, chunk_z: i32) -> Vec<minecraft.structure_template.Box> {
+    let sides: [minecraft.structure_template.Direction; 4] = [.North, .East, .South, .West]
+    let facing = sides[r.next_int_bounded(4).to_u64()]
+    let x = chunk_x * 16 + 2
+    let z = chunk_z * 16 + 2
+    let box = minecraft.structure_template.Box { min_x: x, min_y: START_Y, min_z: z, max_x: x + 18, max_y: START_Y + 9, max_z: z + 18 }
+    let start = Piece { room: Room.Crossing, box: box, facing: facing, depth: 0 }
+    let l = Layout {
+        pieces: [start], waiting: [], previous: .None
+        bridges: weights([
+            (Room.Straight, 30, 0, true), (Room.Crossing, 10, 4, false), (Room.RoomCrossing, 10, 4, false)
+            (Room.Stairs, 10, 3, false), (Room.Throne, 5, 2, false), (Room.Entrance, 5, 1, false)
+        ])
+        castle: weights([
+            (Room.Corridor, 25, 0, true), (Room.CorridorCrossing, 15, 5, false), (Room.RightTurn, 5, 10, false)
+            (Room.LeftTurn, 5, 10, false), (Room.CorridorStairs, 10, 3, true), (Room.Balcony, 7, 2, false), (Room.Stalks, 5, 2, false)
+        ])
+    }
+    l.grow(mut r, start)
+    while !l.waiting.is_empty() {
+        let .Some(next) = l.waiting.try_remove(r.next_int_bounded(l.waiting.len().to_i32()).to_u64()) else { break }
+        l.grow(mut r, next)
+    }
+    let whole = box
+    for p in l.pieces { whole = whole.union(p.box) }
+    let room = 23 - whole.y_span()
+    let dy = 48 + (if room > 1 { r.next_int_bounded(room) } else { 0 }) - whole.min_y
+    let out: Vec<minecraft.structure_template.Box> = []
+    for p in l.pieces { out.push(p.box.up(dy)) }
+    out
+}

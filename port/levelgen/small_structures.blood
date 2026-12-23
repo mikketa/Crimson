@@ -1,5 +1,5 @@
-// Position and boxes of the Overworld structures that leave the ground as it is: temples, huts, igloos, wrecks, ruins, portals, treasures,
-// monuments (outer box only) and mineshafts. Port of their Structure classes and of what their pieces decide before blocks are placed.
+// Position and boxes of the structures made without template pools: temples, huts, igloos, wrecks, ruins, portals, treasures, monuments
+// (outer box only), mineshafts, fossils, fortresses and End cities. Port of their Structure classes and of what their pieces decide before blocks are placed.
 namespace minecraft.small_structures
 
 const GENERATION_Y: i32 = 90
@@ -23,7 +23,7 @@ const CLUSTER: [[i32; 6]; 8] = [
 const BIG_COLD: [i32; 4] = [1, 2, 3, 8]
 
 @derive(Copy, Eq)
-pub enum Vertical { OnLand, PartlyBuried, OnOceanFloor, InMountain, Underground }
+pub enum Vertical { OnLand, PartlyBuried, OnOceanFloor, InMountain, Underground, InNether }
 
 @derive(Copy)
 pub struct Setup { vertical: Vertical, air_pocket: f32, weight: f32 }
@@ -37,6 +37,9 @@ pub enum Shape {
     Treasure
     Monument(Vec<bool>)
     Mineshaft { mesa: bool }
+    Fossil(minecraft.provider.HeightProvider)
+    Fortress
+    EndCity
 }
 
 pub struct Part { template: str, box: minecraft.structure_template.Box }
@@ -51,6 +54,7 @@ fn read_setup(c: std.json.Cursor) -> Setup fails { std.json.Bad, std.Malformed, 
         "on_ocean_floor" => Vertical.OnOceanFloor,
         "in_mountain" => Vertical.InMountain,
         "underground" => Vertical.Underground,
+        "in_nether" => Vertical.InNether,
         _ => fail minecraft.density_json.Unsupported { what: "portal placement $name" },
     }
     Setup { vertical: vertical, air_pocket: decimal(c, "air_pocket_probability")?, weight: decimal(c, "weight")? }
@@ -67,6 +71,15 @@ pub fn Shape.read(
         "minecraft:jungle_temple" => .Some(.Temple { width: 12, height: 10, depth: 15, above_sea: true }),
         "minecraft:swamp_hut" => .Some(.Temple { width: 7, height: 7, depth: 9, above_sea: false }),
         "minecraft:buried_treasure" => .Some(.Treasure),
+        "minecraft:fortress" => .Some(.Fortress),
+        "minecraft:end_city" => {
+            for name in minecraft.end_city.TEMPLATES { let _ = s.template("end_city/$name")? }
+            .Some(.EndCity)
+        },
+        "minecraft:nether_fossil" => {
+            for i in 1..=14i32 { let _ = s.template("nether_fossils/fossil_$i")? }
+            .Some(.Fossil(minecraft.provider.HeightProvider.read(c.field("height")?)?))
+        },
         "minecraft:mineshaft" => .Some(.Mineshaft { mesa: c.field("mineshaft_type")?.as_str()? == "mesa" }),
         "minecraft:ocean_monument" => {
             .Some(.Monument(minecraft.structure_placement.tagged(s.root, biomes, "#minecraft:required_ocean_monument_surrounding")?))
@@ -229,10 +242,12 @@ fn portal(
     let y = match setup.vertical {
         .InMountain => within(mut r, 70, surface - box.y_span()),
         .Underground => within(mut r, lowest, surface - box.y_span()),
+        .InNether => {
+            if airy { next_int(mut r, 32, 100) } else if r.next_float() < 0.5 { next_int(mut r, 27, 29) } else { next_int(mut r, 29, 100) }
+        },
         .PartlyBuried => surface - box.y_span() + next_int(mut r, 2, 8),
         _ => surface,
     }
-    let _ = airy
     let columns = [
         ground.opaque(box.min_x, box.min_z, map), ground.opaque(box.max_x, box.min_z, map)
         ground.opaque(box.min_x, box.max_z, map), ground.opaque(box.max_x, box.max_z, map)
@@ -240,13 +255,50 @@ fn portal(
     while y > lowest {
         let solid: i32 = 0
         for c in columns {
-            let row = y - ground.min_y()
-            if row < ground.max_y() - ground.min_y() + 1 && c[row.to_u64()] { solid += 1 }
+            let row = y - ground.generator.min_y
+            if row >= 0 && row < ground.generator.height && c[row.to_u64()] { solid += 1 }
         }
         if solid >= 3 { break }
         y -= 1
     }
     Placed { stub: at(x, y, z), parts: [Part { template: "minecraft:$name", box: box.up(y) }] }
+}
+
+fn fossil(
+    s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, ground: minecraft.structure.Ground,
+    height: minecraft.provider.HeightProvider, x: i32, z: i32,
+) -> Option<Placed> {
+    let at_x = x + r.next_int_bounded(16)
+    let at_z = z + r.next_int_bounded(16)
+    let y = height.sample(mut r, ground.world())
+    let filled = ground.opaque(at_x, at_z, minecraft.jigsaw.Heightmap.WorldSurface)
+    let sturdy = ground.opaque(at_x, at_z, minecraft.jigsaw.Heightmap.OceanFloor)
+    while y > ground.sea_level() {
+        let row = (y - ground.generator.min_y).to_u64()
+        y -= 1
+        if !filled[row] && sturdy[row - 1] { break }
+    }
+    if y <= ground.sea_level() { return .None }
+    let stub = at(at_x, y, at_z)
+    let turn = rotation(mut r)
+    let i = r.next_int_bounded(14) + 1
+    .Some(Placed { stub: stub, parts: [part(s, "nether_fossils/fossil_$i", stub, turn, at(0, 0, 0))] })
+}
+
+fn end_city(
+    s: minecraft.structure_template.Store, mut r: minecraft.random.RandomSource, ground: minecraft.structure.Ground, x: i32, z: i32,
+) -> Option<Placed> {
+    let turn = r.next_int_bounded(4)
+    let far_x: i32 = if turn == 1 || turn == 2 { -5 } else { 5 }
+    let far_z: i32 = if turn == 2 || turn == 3 { -5 } else { 5 }
+    let y = ground.max_y()
+    for corner in [(0i32, 0i32), (0, far_z), (far_x, 0), (far_x, far_z)] {
+        let found = ground.first_free(x + corner.0, z + corner.1, minecraft.jigsaw.Heightmap.WorldSurface) - 1
+        if found < y { y = found }
+    }
+    if y < 60 { return .None }
+    let stub = at(x, y, z)
+    .Some(Placed { stub: stub, parts: minecraft.end_city.generate(s, mut r, stub, turn) })
 }
 
 fn monument_fits(around: Vec<bool>, ground: minecraft.structure.Ground, x: i32, z: i32) -> bool {
@@ -275,6 +327,20 @@ pub fn Shape.place(
         .Portal(setups) => {
             let found = portal(s, mut r, ground, setups, x, z)
             return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+        },
+        .Fossil(height) => {
+            let .Some(found) = fossil(s, mut r, ground, height, x, z) else { return [] }
+            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+        },
+        .EndCity => {
+            let .Some(found) = end_city(s, mut r, ground, x + 7, z + 7) else { return [] }
+            return if ground.allows(allowed, found.stub) { found.parts } else { [] }
+        },
+        .Fortress => {
+            if !ground.allows(allowed, at(x, 64, z)) { return [] }
+            let out: Vec<Part> = []
+            for b in minecraft.fortress.generate(mut r, chunk_x, chunk_z) { out.push(Part { template: "", box: b }) }
+            return out
         },
         .Mineshaft { mesa } => {
             let found = minecraft.mineshaft.generate(mut r, ground, mesa, chunk_x, chunk_z)

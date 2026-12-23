@@ -1,7 +1,8 @@
-// Where structures start in the Overworld, their pieces, and the ground they reshape. Placing their blocks comes later.
+// Where structures start, their pieces, and the ground they reshape. Placing their blocks comes later.
 // Port of the structure steps of ChunkGenerator, of Structure and of JigsawStructure and StrongholdStructure.
-// Woodland mansions, Nether and End structures only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
+// Woodland mansions only have their possible chunks for now. Java sorts the structures of a chunk by identity hash, which changes
 // at every launch: here they keep the order of their files. Starts of one structure keep the order of fastutil's LongOpenHashSet.
+// `enabled` is the "generate structures" option of a world.
 namespace minecraft.structure
 
 const REACH: i32 = 8
@@ -11,9 +12,9 @@ const KEPT_STARTS: u64 = 4096
 @derive(Copy)
 pub struct Ground { generator: view minecraft.generator.Generator, biomes: view minecraft.biome.Biomes }
 
-pub fn Ground.min_y(g: Ground) -> i32 { g.generator.min_y }
+pub fn Ground.min_y(g: Ground) -> i32 { g.generator.world_min_y }
 
-pub fn Ground.max_y(g: Ground) -> i32 { g.generator.min_y + g.generator.height - 1 }
+pub fn Ground.max_y(g: Ground) -> i32 { g.generator.world_min_y + g.generator.world_height - 1 }
 
 fn Ground.world(g: Ground) -> minecraft.provider.World {
     minecraft.provider.World { min_y: g.generator.min_y, height: g.generator.height, sea_level: g.generator.sea.level }
@@ -71,6 +72,7 @@ pub enum Pieces { Jigsaw(Vec<minecraft.jigsaw.Piece>), Stronghold(Vec<minecraft.
 pub struct Start { structure: u64, x: i32, z: i32, box: minecraft.structure_template.Box, pieces: Pieces }
 
 pub struct Structures {
+    enabled: bool
     store: minecraft.structure_template.Store
     list: Vec<Structure>
     placements: minecraft.structure_placement.Placements
@@ -143,7 +145,7 @@ pub fn Structures.load(l: minecraft.density_json.Loader, biomes: Vec<minecraft.b
     }
     store.load_waiting()?
     Structures {
-        store: move store, list: move list, placements: minecraft.structure_placement.Placements { seed: seed, sets: move sets }
+        enabled: true, store: move store, list: move list, placements: minecraft.structure_placement.Placements { seed: seed, sets: move sets }
         starts: move starts, kernel: minecraft.beardifier.kernel()
     }
 }
@@ -226,6 +228,7 @@ pub fn Structures.start(s: Structures, set: u64, x: i32, z: i32) -> Option<view 
 
 pub fn Structures.adapts(s: Structures, set: u64) -> bool {
     for c in s.placements.sets[set].choices {
+        if s.list[c.structure].kind is .Other(_) { continue }
         if s.list[c.structure].adjustment != minecraft.beardifier.Adjustment.None { return true }
     }
     false
@@ -298,6 +301,7 @@ fn Structures.references(mut s: Structures, ground: Ground, x: i32, z: i32) -> V
 }
 
 pub fn Structures.beardifier(mut s: Structures, ground: Ground, x: i32, z: i32) -> Option<minecraft.beardifier.Beardifier> {
+    if !s.enabled { return .None }
     let found = s.references(ground, x, z)
     if found.is_empty() { return .None }
     let b = minecraft.beardifier.Beardifier.new(s.kernel)
