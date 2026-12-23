@@ -2,6 +2,7 @@
 // a name and a placed feature for each line in braces, then "run <dimension> <seed> <x> <z> <times> <names>",
 // which places them again and again around one chunk of bare terrain with a single random source,
 // and "real <dimension> <seed> <x> <z>", which decorates that chunk as the game does.
+// "walk" lines are those of parity/explorer.blood.
 // The game keeps every chunk until the end: two requests of the same world must stay three chunks apart.
 namespace minecraft.more_features_parity
 
@@ -68,7 +69,7 @@ fn dump_orders(mut b: std.bytes.Bytes) {
     }
 }
 
-fn dump_area(mut b: std.bytes.Bytes, mut l: minecraft.level.Level, x: i32, z: i32) {
+pub fn dump_area(mut b: std.bytes.Bytes, mut l: minecraft.level.Level, x: i32, z: i32) {
     for dx in -1..=1i32 {
         for dz in -1..=1i32 {
             let slot = l.load(x + dx, z + dz)
@@ -136,6 +137,10 @@ pub fn dump(mut b: std.bytes.Bytes, root: str, requests: str)
                 if words.len() < 5 || words[1] != dimension || words[2] != "$seed" { continue }
                 let x = (std.text.parse_i64(words[3]) ?? 0).to_i32()
                 let z = (std.text.parse_i64(words[4]) ?? 0).to_i32()
+                if words[0] == "walk" {
+                    minecraft.explorer_parity.walk(mut b, root, "minecraft:$dimension", seed, x, z)?
+                    continue
+                }
                 if words[0] == "run" {
                     for i in 6..words.len() {
                         if !features.contains(words[i]) { features.insert(words[i].clone(), read_feature(mut d, requests, words[i])?) }

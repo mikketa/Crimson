@@ -135,3 +135,4 @@ real nether 0 20 8
 real end 0 -94 -100
 real overworld 0 -276 -253
 real overworld 42 69 299
+walk overworld 0 500 500

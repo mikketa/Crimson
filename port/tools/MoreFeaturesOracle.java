@@ -177,6 +177,10 @@ class MoreFeaturesOracle {
                     if (request.length < 5 || !request[1].equals(dimension) || !request[2].equals(Long.toString(seed))) continue;
                     int x = Integer.parseInt(request[3]);
                     int z = Integer.parseInt(request[4]);
+                    if (request[0].equals("walk")) {
+                        ExplorerOracle.walk(level, x, z);
+                        continue;
+                    }
                     if (request[0].equals("run")) place(level, features, request, x, z);
                     else level.getChunkSource().getChunk(x, z, ChunkStatus.FEATURES, true);
                     area(level, x, z);

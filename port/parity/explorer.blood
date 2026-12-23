@@ -1,0 +1,31 @@
+// "walk <dimension> <seed> <x> <z>" lines of parity/more_features.txt: someone looks at chunks, goes away, and comes back when most were packed.
+// Then someone else takes the same walk the other way without forgetting anything. Both must find what the game makes when it decorates
+// the same chunks by rank, in tools/ExplorerOracle.java: nothing cut, nothing placed twice, whatever the path.
+namespace minecraft.explorer_parity
+
+const AWAY: i32 = 4
+
+fn dump_both(mut b: std.bytes.Bytes, mut e: minecraft.explorer.Explorer, x: i32, z: i32) {
+    for start in [x, x + AWAY] {
+        let _ = e.finish(start, z)
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 { let _ = e.slot(start + dx, z + dz) }
+        }
+        minecraft.more_features_parity.dump_area(mut b, mut e.decorator.level, start, z)
+    }
+}
+
+pub fn walk(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, x: i32, z: i32)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let first = minecraft.explorer.Explorer.new(minecraft.decoration.Decorator.load(root, settings, seed)?, false)
+    for start in [x, x + AWAY, x] {
+        let _ = first.finish(start, z)
+        first.trim(start, z, 4)
+    }
+    dump_both(mut b, mut first, x, z)
+    let second = minecraft.explorer.Explorer.new(minecraft.decoration.Decorator.load(root, settings, seed)?, false)
+    for start in [x + AWAY, x] { let _ = second.finish(start, z) }
+    dump_both(mut b, mut second, x, z)
+}

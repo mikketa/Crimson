@@ -1,0 +1,116 @@
+// The world around someone who walks: chunks are decorated once, in an order that depends on where they are and never on the path that led to them.
+// A chunk writes at most one chunk away, so two chunks compete only when they are at most two apart. Every chunk has one of nine ranks, from its
+// position modulo 3, and waits for the chunks of lower rank around it. Two chunks that compete never share a rank, so the world is the same whatever
+// comes first. A feature may read further than it writes: there it finds air, as in the game when nothing further is generated yet. The game has no such rule: its threads decide, and two servers can differ where trees compete. RANKS is the arrangement of
+// a search that reaches the least far: a chunk never waits for one more than 7 away.
+// A chunk is final when its eight neighbors are decorated too. Nothing is ever made twice: chunks out of use are packed, with the blocks they got
+// from their neighbors and their block entities, and structures keep the height they were given.
+// `needs` lists the terrain to generate elsewhere and give to `receive`. `finish` generates what is still missing.
+namespace minecraft.explorer
+
+const RANKS: [u8; 9] = [0, 1, 8, 5, 3, 4, 6, 2, 7]
+const ROOM: u64 = 400
+
+@derive(Copy, Eq)
+pub struct Spot { x: i32, z: i32 }
+
+struct Stored { slot: minecraft.level.Slot, blocks: minecraft.pack.Packed }
+
+pub struct Explorer { decorator: minecraft.decoration.Decorator, bare: bool, stored: Map<u64, Stored>, decorated: Map<u64, bool> }
+
+pub fn Explorer.new(move decorator: minecraft.decoration.Decorator, bare: bool) -> Explorer {
+    let d = move decorator
+    d.level.terrain.structures.kept = std.u64.MAX
+    Explorer { decorator: move d, bare: bare, stored: Map.new(), decorated: Map.new() }
+}
+
+fn rank(x: i32, z: i32) -> u8 { RANKS[(minecraft.mth.floor_mod(x, 3) + minecraft.mth.floor_mod(z, 3) * 3).to_u64()] }
+
+fn around(x: i32, z: i32, reach: i32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for dz in -reach..=reach {
+        for dx in -reach..=reach { out.push(Spot { x: x + dx, z: z + dz }) }
+    }
+    out
+}
+
+fn Explorer.is_decorated(e: Explorer, s: Spot) -> bool { e.decorated.contains(minecraft.level.place_key(s.x, s.z)) }
+
+fn Explorer.waits(e: Explorer, s: Spot) -> Vec<Spot> {
+    around(s.x, s.z, 2).filter { o => rank(o.x, o.z) < rank(s.x, s.z) && !e.is_decorated(o) }
+}
+
+pub fn Explorer.known(e: Explorer, x: i32, z: i32) -> bool {
+    let k = minecraft.level.place_key(x, z)
+    e.decorator.level.places.contains(k) || e.stored.contains(k)
+}
+
+pub fn Explorer.needs(e: Explorer, x: i32, z: i32, reach: i32) -> Vec<Spot> {
+    if e.bare { return around(x, z, reach).filter { s => !e.known(s.x, s.z) } }
+    let out: Vec<Spot> = []
+    let listed: Map<u64, bool> = Map.new()
+    let seen: Map<u64, bool> = Map.new()
+    let left = around(x, z, reach + 1)
+    while !left.is_empty() {
+        let s = left.pop() ?? break
+        let k = minecraft.level.place_key(s.x, s.z)
+        if seen.contains(k) || e.is_decorated(s) { continue }
+        seen.insert(k, true)
+        for o in e.waits(s) { left.push(o) }
+        for o in around(s.x, s.z, 1) {
+            let near = minecraft.level.place_key(o.x, o.z)
+            if listed.contains(near) || e.known(o.x, o.z) { continue }
+            listed.insert(near, true)
+            out.push(o)
+        }
+    }
+    out
+}
+
+pub fn Explorer.receive(mut e: Explorer, move column: minecraft.terrain.Column) {
+    let minecraft.terrain.Column { chunk, biomes } = move column
+    if !e.known(chunk.x, chunk.z) { let _ = e.decorator.level.keep(move chunk, move biomes) }
+}
+
+pub fn Explorer.slot(mut e: Explorer, x: i32, z: i32) -> u64 {
+    let k = minecraft.level.place_key(x, z)
+    if e.stored.remove(k) is .Some(found) {
+        let Stored { slot, blocks } = move found
+        slot.chunk.blocks = blocks.blocks()
+        e.decorator.level.slots.push(move slot)
+        e.decorator.level.places.insert(k, e.decorator.level.slots.len() - 1)
+    }
+    e.decorator.level.load(x, z)
+}
+
+fn Explorer.decorate(mut e: Explorer, s: Spot) {
+    if e.is_decorated(s) { return }
+    for o in e.waits(s) { e.decorate(o) }
+    let near: Map<u64, u64> = Map.new()
+    for o in around(s.x, s.z, 1) { near.insert(minecraft.level.place_key(o.x, o.z), e.slot(o.x, o.z)) }
+    let all = std.mem.replace(mut e.decorator.level.places, move near)
+    e.decorator.decorate(s.x, s.z)
+    e.decorator.level.places = move all
+    e.decorated.insert(minecraft.level.place_key(s.x, s.z), true)
+}
+
+pub fn Explorer.finish(mut e: Explorer, x: i32, z: i32) -> u64 {
+    if !e.bare {
+        for s in around(x, z, 1) { e.decorate(s) }
+    }
+    e.slot(x, z)
+}
+
+pub fn Explorer.trim(mut e: Explorer, x: i32, z: i32, room: u64 = ROOM) {
+    if e.decorator.level.slots.len() <= room { return }
+    let far: Vec<(i32, Spot)> = []
+    for s in e.decorator.level.slots { far.push((std.num.max((s.chunk.x - x).abs(), (s.chunk.z - z).abs()), Spot { x: s.chunk.x, z: s.chunk.z })) }
+    far.sort_by { a, b => b.0.cmp(a.0) }
+    for i in 0..far.len() - room / 2 {
+        let s = far[i].1
+        let .Some(slot) = e.decorator.level.take(s.x, s.z) else { continue }
+        let blocks = minecraft.pack.pack(slot.chunk)
+        slot.chunk.blocks = []
+        e.stored.insert(minecraft.level.place_key(s.x, s.z), Stored { slot: move slot, blocks: move blocks })
+    }
+}

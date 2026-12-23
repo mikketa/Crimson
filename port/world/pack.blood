@@ -1,0 +1,75 @@
+// The blocks of a chunk in little memory, for chunks that must be kept as they are but aren't used for now.
+// Each section keeps the list of its states and one number per block, with just enough bits. A section made of one state keeps only that state.
+namespace minecraft.pack
+
+const CELLS: u64 = 4096
+
+struct Section { states: Vec<minecraft.block.State>, words: Vec<u64> }
+
+pub struct Packed { sections: Vec<Section> }
+
+fn width(count: u64) -> u64 {
+    let bits: u64 = 1
+    while 1u64 << bits < count { bits = bits * 2 }
+    bits
+}
+
+fn cell(height: u64, section: u64, i: u64) -> u64 { (i >> 4) * height + section * 16 + (i & 15) }
+
+pub fn pack(c: minecraft.chunk.Chunk) -> Packed {
+    let height = c.height.to_u64()
+    let out = Packed { sections: [] }
+    let ranks: Vec<u16> = Vec.filled(CELLS, 0)
+    for section in 0..height / 16 {
+        let states: Vec<minecraft.block.State> = [c.blocks[cell(height, section, 0)]]
+        let last: u64 = 0
+        for i in 0..CELLS {
+            let state = c.blocks[cell(height, section, i)]
+            if states[last] != state {
+                last = 0
+                while last < states.len() && states[last] != state { last += 1 }
+                if last == states.len() { states.push(state) }
+            }
+            ranks[i] = last.to_u16()
+        }
+        let words: Vec<u64> = []
+        if states.len() > 1 {
+            let bits = width(states.len())
+            let each = 64 / bits
+            for w in 0..CELLS / each {
+                let word: u64 = 0
+                for j in 0..each { word |= ranks[w * each + j].to_u64() << (j * bits) }
+                words.push(word)
+            }
+        }
+        out.sections.push(Section { states: move states, words: move words })
+    }
+    out
+}
+
+pub fn Packed.blocks(p: Packed) -> Vec<minecraft.block.State> {
+    let height = p.sections.len() * 16
+    let out: Vec<minecraft.block.State> = Vec.filled(height * 256, minecraft.block.AIR)
+    for section in 0..p.sections.len() {
+        let s: view Section = p.sections[section]
+        let bits = width(s.states.len())
+        let each = 64 / bits
+        for i in 0..CELLS {
+            let rank = if s.words.is_empty() { 0 } else { (s.words[i / each] >> (i % each * bits)) & ((1u64 << bits) - 1) }
+            out[cell(height, section, i)] = s.states[rank]
+        }
+    }
+    out
+}
+
+test "blocks come back from any number of states" {
+    let r = minecraft.random.RandomSource.legacy(3)
+    let c = minecraft.chunk.Chunk.new(0, 0, -64, 160)
+    for section in 0..10u64 {
+        let kinds = [1i32, 2, 3, 4, 5, 16, 17, 256, 257, 4096][section]
+        for i in 0..CELLS { c.blocks[cell(160, section, i)] = minecraft.block.State { id: (r.next_int_bounded(kinds) * 7).to_u16(), flags: 1 } }
+    }
+    let back = pack(c).blocks()
+    assert back.len() == c.blocks.len()
+    for i in 0..back.len() { assert back[i] == c.blocks[i] }
+}
