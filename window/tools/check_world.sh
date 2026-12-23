@@ -38,8 +38,9 @@ cmp "$out/first.bmp" "$out/again.bmp" || { echo "the world isn't the same once i
 play built other --time 6000 --do "click left; look 0,60; press left; wait 10; release left; look 0,40; wait $((ticks - 16)); tell"
 if cmp -s "$out/first.bmp" "$out/other.bmp"; then echo "nothing that was done shows"; exit 1; fi
 
-play trip there "${start[@]}" --do "$work; go 300,120,300; wait 5; go -88.5,69.2,-86.5; wait 40; look 0,40; wait 40; tell"
-play trip back --time 6000 --do "wait $((ticks + 47)); tell"
+play trip there "${start[@]}" --do "$work; go 300,120,300; wait 5; go -88.5,69.2,-86.5; wait 40; look 0,60; tell; look 0,40; wait 40; tell"
+grep -q ": minecraft:stone," "$out/there.txt" || { echo "what was built is gone after a trip: $(cat "$out/there.txt")"; exit 1; }
+play trip back --time 6000 --do "look 0,60; tell; look 0,40; wait $((ticks + 46)); tell"
 cmp "$out/there.txt" "$out/back.txt"
 cmp "$out/there.bmp" "$out/back.bmp" || { echo "a chunk that was left and found again isn't saved as it was"; exit 1; }
 
@@ -112,7 +113,7 @@ if [ -n "${MC_JAVA:-}" ]; then
     play made box --do "click left; look 0,28; press left; wait 90; release left; tell"
     for world in kept trip killed made; do
         server "$out/$world"
-        [ "$world" != made ] || grep -q "with 5 stacks" "$out/server.log" || { echo "what was in a broken chest is lost"; exit 1; }
+        [ "$world" != made ] || grep -q "with 5 stacks, 3 with components" "$out/server.log" || { echo "what was in a broken chest is lost, or what its stacks hold"; exit 1; }
         grep -oE 'lived: [0-9].*' "$out/server.log" | tail -1
         rm -rf "$out/$world-seen" "$out/$world-dark" "$out/$world-lives"
     done

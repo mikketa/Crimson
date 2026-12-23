@@ -70,7 +70,8 @@ class LivedOracle {
         WorldOracle.check(problems.isEmpty(), "the player has problems: " + problems.getReport());
         CompoundTag again = output.buildResult();
         for (String name : PLAYER) WholeOracle.same(wrap(again.get(name)), wrap(tag.get(name)), "player " + name + " ");
-        System.out.println("lived: the player is read whole, with " + tag.getListOrEmpty("Inventory").size() + " stacks");
+        long rich = tag.getListOrEmpty("Inventory").stream().filter(t -> ((CompoundTag) t).getCompoundOrEmpty("components").keySet().stream().anyMatch(k -> !k.equals("minecraft:damage"))).count();
+        System.out.println("lived: the player is read whole, with " + tag.getListOrEmpty("Inventory").size() + " stacks, " + rich + " with components");
     }
 
     static CompoundTag wrap(Tag t) {
