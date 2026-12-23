@@ -311,6 +311,7 @@ fn World.tick_block(mut w: World, state: minecraft.block.State, p: minecraft.pos
         },
         .Speleothem => w.tick_speleothem(state, p),
         .Repeater => w.tick_repeater(state, p),
+        .Rail(.Detector) => w.release_rail(state, p),
         .Rod => {
             let _ = w.set(p, w.switched(state, "powered", false))
             w.update_behind(state, p)

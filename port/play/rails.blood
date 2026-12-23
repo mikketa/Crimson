@@ -1,5 +1,5 @@
 // How rails join, climb, turn and carry power: port of RailState, BaseRailBlock, RailBlock and PoweredRailBlock.
-// Minecarts aren't ported, so detector rails never notice one.
+// Minecarts aren't ported, so a detector rail only lets go of a power it already had.
 namespace minecraft.living
 
 struct Rail { at: minecraft.pos.Pos, state: minecraft.block.State, straight: bool, ends: Vec<minecraft.pos.Pos> }
@@ -138,6 +138,18 @@ fn World.lay(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, f
 fn World.rail_placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, track: Track, moved: bool) {
     let laid = w.lay(state, p, true)
     if track != .Plain { w.update_given(laid, p, w.block_of(laid), moved) }
+    if track == .Detector { w.release_rail(laid, p) }
+}
+
+fn World.release_rail(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos) {
+    if !w.on(state, "powered") || !w.survives(state, p) || !w.same(w.get(p), state) { return }
+    let _ = w.set(p, w.switched(state, "powered", false))
+    for end in ends_of(w.rail_shape(state), p) {
+        let other = w.get(end)
+        w.update_given(other, end, w.block_of(other))
+    }
+    w.update_around(p, w.block_of(state))
+    w.update_around(p.below(), w.block_of(state))
 }
 
 fn World.rail_changed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, track: Track, by: u64, moved: bool) {
