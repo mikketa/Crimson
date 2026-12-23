@@ -200,7 +200,7 @@ To check that our shaders give the same pixels as the client's own:
 | [`client/sound/engine`](port/client/sound/engine.blood) | [`sounds.json`](port/client/sound/library.blood), weighted choices, volumes, pitches, distances, channels, delays, loops, fades | Sounds of resource packs |
 | [`client/sound/music`](port/client/sound/music.blood) | Music and its delays, [what each biome sounds like](port/client/sound/places.blood), [loops, moods and water](port/client/sound/ambience.blood) | |
 | [`client/sound/events`](port/client/sound/events.blood) | [Sounds of every block](port/client/sound/blocks.blood), doors, levers and other changes, [steps, falls, swimming](port/client/sound/steps.blood), [fire, lava, water, rain, plants](port/client/sound/nature.blood) | Creaking hearts, dripping dripstone |
-| [`client/sound/mixer`](port/client/sound/mixer.blood) | Stereo mix like OpenAL Soft: direction, distance, pitch, fades | HRTF, the exact curve of its limiter above full scale |
+| [`client/sound/mixer`](port/client/sound/mixer.blood) | Stereo mix like OpenAL Soft: direction, distance, pitch, fades. Files are read and decoded on other threads | HRTF, the exact curve of its limiter above full scale |
 | [`window`](window/main.blood) | Window, keyboard, mouse, shaders of the terrain, the sky, the light, the clouds, the animated textures, chests, bells and mobs, breaking and placing blocks, the hands, crosshair and hotbar, saved worlds, offline mode for developers | Account, menus, sounds, particles, moving entities, other block entities |
 
 ## What creatures don't do yet
