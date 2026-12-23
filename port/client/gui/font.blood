@@ -1,0 +1,660 @@
+// The fonts of the game: FontManager, FontSet, BitmapProvider, UnihexProvider, SpaceProvider, Font and StringSplitter.
+// A line of text becomes quads around glyphs. A quad has the corners of its picture in the order top left, bottom left, bottom right, top right.
+// `picture` gives the pixels of a glyph, for the renderer to pack in the sheet it wants: the place of a glyph in the sheets of the game is not kept.
+namespace minecraft.font
+
+pub const LINE_HEIGHT: i32 = 9
+const MISSING: u32 = 0
+const WHITE: u32 = 1
+const NONE: u32 = 0xFFFF_FFFF
+const NAMES: [str; 4] = ["default", "uniform", "alt", "illageralt"]
+const HUGE: f32 = 340282346638528860000000000000000000000.0
+const TINY: f32 = -340282346638528860000000000000000000000.0
+
+@derive(Copy)
+enum Source {
+    Nothing
+    Box
+    Solid
+    Sheet { image: u32, x: u32, y: u32 }
+    Bits { row: u32, left: i32 }
+}
+
+@derive(Copy)
+pub struct Glyph {
+    advance: f32
+    bold: f32 = 1.0
+    shadow: f32 = 1.0
+    right: f32 = 0.0
+    up: f32 = 0.0
+    down: f32 = 0.0
+    width: u32 = 0
+    height: u32 = 0
+    source: Source = .Nothing
+}
+
+struct Provider { pages: Vec<u32>, cells: Vec<u32> }
+
+@derive(Copy)
+struct Choice { provider: u64, uniform: Option<bool> = .None, japanese: Option<bool> = .None }
+
+struct Loader { files: view minecraft.assets.Assets, definitions: Map<str, u64>, choices: Vec<Vec<Choice>> }
+
+pub struct Fonts {
+    glyphs: Vec<Glyph>
+    images: Vec<minecraft.png.Image>
+    rows: Vec<u32>
+    providers: Vec<Provider>
+    all: Vec<Vec<Choice>>
+    active: Vec<Vec<u64>>
+    by_width: Vec<Vec<Vec<u32>>>
+}
+
+@derive(Copy)
+pub struct Quad { glyph: u32, x: [f32; 4], y: [f32; 4], color: u32 }
+
+@derive(Copy, Eq)
+pub struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+@derive(Copy)
+pub struct Bounds { left: f32 = HUGE, top: f32 = HUGE, right: f32 = TINY, bottom: f32 = TINY }
+
+pub struct Line { quads: Vec<Quad>, bounds: Bounds, advance: f32 }
+
+pub fn ceil(v: f32) -> i32 { v.ceil().to_i32() }
+
+fn Provider.new() -> Provider {
+    let p = Provider { pages: Vec.with_capacity(4352), cells: [] }
+    for _ in 0..4352u64 { p.pages.push(NONE) }
+    p
+}
+
+@inline
+fn Provider.get(p: Provider, code: u32) -> u32 {
+    let page = p.pages[(code >> 8).to_u64()]
+    if page == NONE { NONE } else { p.cells[(page + (code & 255)).to_u64()] }
+}
+
+fn Provider.put(mut p: Provider, code: u32, glyph: u32) {
+    let at = (code >> 8).to_u64()
+    if p.pages[at] == NONE {
+        p.pages[at] = p.cells.len().to_u32()
+        for _ in 0..256u64 { p.cells.push(NONE) }
+    }
+    p.cells[(p.pages[at] + (code & 255)).to_u64()] = glyph
+}
+
+fn Fonts.add(mut f: Fonts, g: Glyph) -> u32 {
+    f.glyphs.push(g)
+    (f.glyphs.len() - 1).to_u32()
+}
+
+fn Fonts.load_space(mut f: Fonts, source: std.json.Cursor) -> Provider fails { std.json.Bad } {
+    let out = Provider.new()
+    let advances = source.field("advances")?
+    while advances.next_field()? is .Some(a) {
+        let glyph = f.add(Glyph { advance: a.value.as_f64()?.to_f32() })
+        for c in a.key_str()?.chars() { out.put(c, glyph) }
+    }
+    out
+}
+
+fn drawn_width(image: minecraft.png.Image, x: u64, y: u64, w: u64, h: u64) -> u64 {
+    let width = w
+    while width > 0 {
+        for row in 0..h { if image.at(x + width - 1, y + row) >> 24 != 0 { return width } }
+        width -= 1
+    }
+    0
+}
+
+fn Fonts.load_bitmap(mut f: Fonts, files: minecraft.assets.Assets, source: std.json.Cursor) -> Provider
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let out = Provider.new()
+    let name = minecraft.atlas.plain(source.field("file")?.as_str()?)
+    let image = minecraft.png.decode(files.read("minecraft/textures/$name")?)?
+    let height = source.i64_or("height", 8)?
+    let ascent = source.field("ascent")?.as_i64()?
+    let grid: Vec<Vec<u32>> = []
+    let lines = source.field("chars")?
+    while lines.next_elem()? is .Some(line) {
+        let codes: Vec<u32> = []
+        let row = line.as_str()?
+        for c in row.chars() {
+            let code: u32 = c
+            codes.push(code)
+        }
+        grid.push(move codes)
+    }
+    if grid.is_empty() || grid[0].is_empty() { fail std.Malformed { at: 0 } }
+    let w = image.width / grid[0].len()
+    let h = image.height / grid.len()
+    let scale = height.to_f32() / h.to_f32()
+    let sheet = f.images.len().to_u32()
+    for j in 0..grid.len() {
+        for i in 0..grid[j].len() {
+            let code = grid[j][i]
+            if code == 0 { continue }
+            let drawn = drawn_width(image, i * w, j * h, w, h)
+            let up = 7.0f32 - ascent.to_f32()
+            out.put(code, f.add(Glyph {
+                advance: ((0.5 + (drawn.to_f32() * scale).to_f64()).to_i32() + 1).to_f32()
+                right: w.to_f32() / (1.0f32 / scale)
+                up: up
+                down: up + h.to_f32() / (1.0f32 / scale)
+                width: w.to_u32()
+                height: h.to_u32()
+                source: .Sheet { image: sheet, x: (i * w).to_u32(), y: (j * h).to_u32() }
+            }))
+        }
+    }
+    f.images.push(move image)
+    out
+}
+
+fn digit(b: u8) -> u32 fails { std.Malformed } {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { fail std.Malformed { at: 0 } }
+}
+
+fn code_of(c: std.json.Cursor) -> u32 fails { std.json.Bad } {
+    let out: u32 = 0
+    let s = c.as_str()?
+    for c in s.chars() {
+        let code: u32 = c
+        out = code
+    }
+    out
+}
+
+fn Fonts.load_unihex(mut f: Fonts, files: minecraft.assets.Assets, source: std.json.Cursor) -> Provider
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let out = Provider.new()
+    let text = minecraft.assets.unzip(files.read("minecraft/${minecraft.atlas.plain(source.field("hex_file")?.as_str()?)}")?, ".hex")?
+    let ranges: Vec<[i32; 4]> = []
+    if source.get_field("size_overrides")? is .Some(list) {
+        while list.next_elem()? is .Some(r) {
+            ranges.push([
+                code_of(r.field("from")?)?.to_i32(), code_of(r.field("to")?)?.to_i32(), r.field("left")?.as_i64()?.to_i32(), r.field("right")?.as_i64()?.to_i32()
+            ])
+        }
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let code: u32 = 0
+        while at < text.len() && text[at] != ':' {
+            code = code << 4 | digit(text[at])?
+            at += 1
+        }
+        let start = at + 1
+        at = start
+        while at < text.len() && text[at] != 10 { at += 1 }
+        let digits = at - start
+        if digits != 32 && digits != 64 && digits != 96 && digits != 128 || code > 0x10FFFF { fail std.Malformed { at: start } }
+        let each = digits / 16
+        let mask: u32 = 0
+        let row = f.rows.len().to_u32()
+        for i in 0..16u64 {
+            let v: u32 = 0
+            for k in 0..each { v = v << 4 | digit(text[start + i * each + k])? }
+            v = v << (32 - each * 4).to_u32()
+            mask = mask | v
+            f.rows.push(v)
+        }
+        let left: i32 = 0
+        let right = (each * 4).to_i32()
+        if mask != 0 {
+            left = mask.leading_zeros().to_i32()
+            right = 31 - mask.trailing_zeros().to_i32()
+        }
+        for r in ranges {
+            if code.to_i32() >= r[0] && code.to_i32() <= r[1] {
+                left = r[2]
+                right = r[3]
+                break
+            }
+        }
+        let width = right - left + 1
+        out.put(code, f.add(Glyph {
+            advance: (width / 2 + 1).to_f32(), bold: 0.5, shadow: 0.5, right: width.to_f32() / 2.0, down: 8.0, width: width.to_u32(), height: 16
+            source: .Bits { row: row, left: left }
+        }))
+        at += 1
+    }
+    out
+}
+
+fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a is .Some(_) { a } else { b } }
+
+fn Fonts.define(mut f: Fonts, mut l: Loader, name: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if l.definitions.lookup_str(name) is .Some(i) { return i }
+    let list: Vec<Choice> = []
+    let bytes = l.files.read("minecraft/font/$name.json")?
+    let sources = std.json.Cursor.new(bytes).field("providers")?
+    while sources.next_elem()? is .Some(source) {
+        let uniform: Option<bool> = .None
+        let japanese: Option<bool> = .None
+        if source.get_field("filter")? is .Some(filter) {
+            uniform = filter.opt_bool("uniform")?
+            japanese = filter.opt_bool("jp")?
+        }
+        let kind = source.field("type")?.as_str()?
+        if kind == "reference" {
+            let inner = f.define(mut l, minecraft.atlas.plain(source.field("id")?.as_str()?))?
+            for c in l.choices[inner] { list.push(Choice { provider: c.provider, uniform: either(uniform, c.uniform), japanese: either(japanese, c.japanese) }) }
+            continue
+        }
+        let provider = match kind {
+            "space" => f.load_space(source)?,
+            "bitmap" => f.load_bitmap(l.files, source)?,
+            "unihex" => f.load_unihex(l.files, source)?,
+            _ => fail std.Malformed { at: 0 },
+        }
+        list.push(Choice { provider: f.providers.len(), uniform: uniform, japanese: japanese })
+        f.providers.push(move provider)
+    }
+    l.choices.push(move list)
+    l.definitions.insert(name.clone(), l.choices.len() - 1)
+    l.choices.len() - 1
+}
+
+pub fn Fonts.load(files: minecraft.assets.Assets, uniform: bool = false, japanese: bool = false) -> Fonts
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let f = Fonts { glyphs: [], images: [], rows: [], providers: [], all: [], active: [], by_width: [] }
+    let _ = f.add(Glyph { advance: 6.0, right: 5.0, down: 8.0, width: 5, height: 8, source: .Box })
+    let _ = f.add(Glyph { advance: 6.0, right: 5.0, down: 8.0, width: 5, height: 8, source: .Solid })
+    let l = Loader { files: files, definitions: Map.new(), choices: [] }
+    for name in NAMES {
+        let i = f.define(mut l, name)?
+        let list: Vec<Choice> = l.choices[i].clone()
+        f.all.push(move list)
+    }
+    f.choose(uniform, japanese)
+    f
+}
+
+pub fn Fonts.choose(mut f: Fonts, uniform: bool, japanese: bool) {
+    f.active = []
+    f.by_width = []
+    for i in 0..f.all.len() {
+        let list: Vec<u64> = []
+        for c in f.all[i] { if (c.uniform ?? uniform) == uniform && (c.japanese ?? japanese) == japanese { list.push(c.provider) } }
+        f.active.push(move list)
+        let widths: Vec<Vec<u32>> = []
+        for page in 0..4352u32 {
+            let used = false
+            for p in f.active[i] { used = used || f.providers[p].pages[page.to_u64()] != NONE }
+            if !used { continue }
+            for code in page * 256..page * 256 + 256 {
+                let g = f.find(i.to_u32(), code)
+                if g == MISSING { continue }
+                let w = ceil(f.glyphs[g.to_u64()].advance).to_u64()
+                while widths.len() <= w { widths.push([]) }
+                widths[w].push(g)
+            }
+        }
+        f.by_width.push(move widths)
+    }
+}
+
+pub fn Fonts.find(f: Fonts, font: u32, code: u32) -> u32 {
+    if font.to_u64() < f.active.len() {
+        for p in f.active[font.to_u64()] {
+            let g = f.providers[p].get(code)
+            if g != NONE { return g }
+        }
+    }
+    MISSING
+}
+
+pub fn Fonts.picture(f: Fonts, glyph: u32) -> minecraft.png.Image {
+    let g = f.glyphs[glyph.to_u64()]
+    let out = minecraft.png.Image.filled(g.width.to_u64(), g.height.to_u64(), 0)
+    for y in 0..out.height {
+        for x in 0..out.width {
+            out.pixels[x + y * out.width] = match g.source {
+                .Nothing => 0u32,
+                .Solid => 0xFFFF_FFFF,
+                .Box => if x == 0 || y == 0 || x == 4 || y == 7 { 0xFFFF_FFFF } else { 0 },
+                .Sheet { image, x: x0, y: y0 } => f.images[image.to_u64()].at(x0.to_u64() + x, y0.to_u64() + y),
+                .Bits { row, left } => {
+                    let bit = left + x.to_i32()
+                    if bit >= 0 && bit < 32 && (f.rows[row.to_u64() + y] >> (31 - bit).to_u32()) & 1 != 0 { 0xFFFF_FFFF } else { 0 }
+                },
+            }
+        }
+    }
+    out
+}
+
+@inline
+pub fn Fonts.advance(f: Fonts, l: minecraft.text.Letter) -> f32 {
+    let g: view Glyph = f.glyphs[f.find(l.style.font, l.code).to_u64()]
+    g.advance + (if l.style.bold == .On { g.bold } else { 0.0 })
+}
+
+pub fn Fonts.length(f: Fonts, letters: [minecraft.text.Letter]) -> f32 {
+    let w: f32 = 0.0
+    for l in letters { w += f.advance(l) }
+    w
+}
+
+pub fn Fonts.width(f: Fonts, letters: [minecraft.text.Letter]) -> i32 { ceil(f.length(letters)) }
+
+pub fn Fonts.width_of(f: Fonts, t: minecraft.text.Text) -> i32 { f.width(t.visual()) }
+
+pub fn Fonts.width_plain(f: Fonts, units: [u16]) -> i32 { f.width(minecraft.text.formatted(units, 0, minecraft.text.EMPTY, minecraft.text.EMPTY)) }
+
+pub fn Fonts.head(f: Fonts, units: [u16], width: i32) -> u64 {
+    let left = width.to_f32()
+    let at: u64 = 0
+    for l in minecraft.text.plain(units, minecraft.text.EMPTY) {
+        left -= f.advance(l)
+        if left < 0.0 { break }
+        at = (l.at + minecraft.text.code_length(l.code)).to_u64()
+    }
+    at
+}
+
+pub fn Fonts.tail(f: Fonts, units: [u16], width: i32) -> u64 {
+    let used: f32 = 0.0
+    let at = units.len()
+    let letters = minecraft.text.plain(units, minecraft.text.EMPTY)
+    let i = letters.len()
+    while i > 0 {
+        i -= 1
+        used += f.advance(letters[i])
+        if used > width.to_f32() { break }
+        at = letters[i].at.to_u64()
+    }
+    at
+}
+
+pub fn Fonts.head_of(f: Fonts, t: minecraft.text.Text, width: i32) -> minecraft.text.Text {
+    let left = width.to_f32()
+    let out = minecraft.text.Text.empty()
+    for s in t.spans {
+        let at: u64 = 0
+        for l in minecraft.text.formatted(s.text, 0, s.style, s.style) {
+            left -= f.advance(l)
+            if left < 0.0 {
+                if at > 0 { out.spans.push(minecraft.text.Span { text: s.text[0..at].to_vec(), style: s.style }) }
+                return out
+            }
+            at = (l.at + minecraft.text.code_length(l.code)).to_u64()
+        }
+        if !s.text.is_empty() { out.spans.push(s.clone()) }
+    }
+    out
+}
+
+pub fn Fonts.clipped(f: Fonts, t: minecraft.text.Text, width: i32) -> minecraft.text.Text {
+    if f.width_of(t) <= width { return t.clone() }
+    let out = f.head_of(t, width - f.width_of(minecraft.text.Text.of("...")))
+    out.add(minecraft.text.Text.of("..."))
+    out
+}
+
+struct Breaker {
+    limit: f32
+    found: i32 = -1
+    style: minecraft.text.Style = minecraft.text.EMPTY
+    solid: bool = false
+    width: f32 = 0.0
+    space: i32 = -1
+    space_style: minecraft.text.Style = minecraft.text.EMPTY
+    next: i32 = 0
+    offset: i32 = 0
+}
+
+fn Breaker.new(width: i32) -> Breaker { Breaker { limit: if width < 1 { 1.0 } else { width.to_f32() } } }
+
+fn Breaker.take(mut b: Breaker, f: Fonts, l: minecraft.text.Letter) -> bool {
+    let at = l.at + b.offset
+    if l.code == 10 {
+        b.found = at
+        b.style = l.style
+        return false
+    }
+    if l.code == 32 {
+        b.space = at
+        b.space_style = l.style
+    }
+    let w = f.advance(l)
+    b.width += w
+    if !b.solid || !(b.width > b.limit) {
+        b.solid = b.solid || w != 0.0
+        b.next = at + minecraft.text.code_length(l.code)
+        return true
+    }
+    b.found = if b.space != -1 { b.space } else { at }
+    b.style = if b.space != -1 { b.space_style } else { l.style }
+    false
+}
+
+fn Breaker.at(b: Breaker) -> u64 { (if b.found != -1 { b.found } else { b.next }).to_u64() }
+
+@derive(Copy)
+pub struct Cut { style: minecraft.text.Style, start: u64, end: u64 }
+
+pub fn Fonts.cuts(f: Fonts, units: [u16], width: i32, whole: bool) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    let start: u64 = 0
+    let style = minecraft.text.EMPTY
+    while start < units.len() {
+        let b = Breaker.new(width)
+        let more = false
+        for l in minecraft.text.formatted(units, start, style, minecraft.text.EMPTY) {
+            if !b.take(f, l) {
+                more = true
+                break
+            }
+        }
+        if !more {
+            out.push(Cut { style: style, start: start, end: units.len() })
+            break
+        }
+        let at = b.at()
+        let after = if units[at] == 10 || units[at] == 32 { at + 1 } else { at }
+        out.push(Cut { style: style, start: start, end: if whole { after } else { at } })
+        start = after
+        style = b.style
+    }
+    out
+}
+
+fn split_at(mut parts: Vec<minecraft.text.Span>, at: u64, skip: u64, style: minecraft.text.Style) -> minecraft.text.Text {
+    let out = minecraft.text.Text.empty()
+    let rest: Vec<minecraft.text.Span> = []
+    let place = at
+    let skipping = false
+    let done = false
+    for p in parts {
+        if done {
+            rest.push(p.clone())
+            continue
+        }
+        let size = p.text.len()
+        if !skipping {
+            if place > size {
+                out.spans.push(p.clone())
+                place -= size
+            } else {
+                if place > 0 { out.spans.push(minecraft.text.Span { text: p.text[0..place].to_vec(), style: p.style }) }
+                place += skip
+                skipping = true
+            }
+        }
+        if skipping {
+            if place <= size {
+                if place < size { rest.push(minecraft.text.Span { text: p.text[place..size].to_vec(), style: style }) }
+                done = true
+            } else {
+                place -= size
+            }
+        }
+    }
+    parts = move rest
+    out
+}
+
+pub fn Fonts.split(f: Fonts, t: minecraft.text.Text, width: i32) -> Vec<minecraft.text.Text> {
+    let out: Vec<minecraft.text.Text> = []
+    let parts: Vec<minecraft.text.Span> = []
+    for s in t.spans { if !s.text.is_empty() { parts.push(s.clone()) } }
+    let again = true
+    let newline = false
+    while again {
+        again = false
+        let b = Breaker.new(width)
+        let flat: Vec<u16> = []
+        for p in parts { for u in p.text { flat.push(u) } }
+        for p in parts {
+            for l in minecraft.text.formatted(p.text, 0, p.style, minecraft.text.EMPTY) {
+                if !b.take(f, l) {
+                    again = true
+                    break
+                }
+            }
+            if again { break }
+            b.offset += p.text.len().to_i32()
+        }
+        if again {
+            let at = b.at()
+            newline = flat[at] == 10
+            out.push(split_at(mut parts, at, if newline || flat[at] == 32 { 1 } else { 0 }, b.style))
+        }
+    }
+    if !parts.is_empty() { out.push(minecraft.text.Text { spans: move parts }) } else if newline { out.push(minecraft.text.Text.empty()) }
+    out
+}
+
+pub fn word(units: [u16], dir: i32, from: u64, strip: bool) -> u64 {
+    let at = from
+    for _ in 0..dir.abs().to_u64() {
+        if dir < 0 {
+            while strip && at > 0 && (units[at - 1] == 32 || units[at - 1] == 10) { at -= 1 }
+            while at > 0 && units[at - 1] != 32 && units[at - 1] != 10 { at -= 1 }
+        } else {
+            while at < units.len() && units[at] != 32 && units[at] != 10 { at += 1 }
+            while strip && at < units.len() && (units[at] == 32 || units[at] == 10) { at += 1 }
+        }
+    }
+    at
+}
+
+fn Bounds.mark(mut b: Bounds, left: f32, top: f32, right: f32, bottom: f32) {
+    b.left = minecraft.mth.min(b.left, left)
+    b.top = minecraft.mth.min(b.top, top)
+    b.right = minecraft.mth.max(b.right, right)
+    b.bottom = minecraft.mth.max(b.bottom, bottom)
+}
+
+pub fn Bounds.rect(b: Bounds) -> Option<Rect> {
+    if b.left >= b.right || b.top >= b.bottom { return .None }
+    let x = minecraft.mth.floor(b.left.to_f64())
+    let y = minecraft.mth.floor(b.top.to_f64())
+    .Some(Rect { x: x, y: y, w: ceil(b.right) - x, h: ceil(b.bottom) - y })
+}
+
+pub fn with_alpha(alpha: f32, color: u32) -> u32 { minecraft.mth.floor((alpha * 255.0).to_f64()).to_u32() << 24 | color & 0xFFFFFF }
+
+pub fn alpha_of(color: u32) -> f32 { (color >> 24).to_f32() / 255.0 }
+
+pub fn scaled(color: u32, by: f32) -> u32 {
+    let out = color & 0xFF00_0000
+    for i in 0..3u32 {
+        let v = (((color >> i * 8) & 255).to_f32() * by).to_i32()
+        out = out | std.num.min(v, 255).to_u32() << i * 8
+    }
+    out
+}
+
+fn effect(x0: f32, y0: f32, x1: f32, y1: f32, offset: f32, color: u32) -> Quad {
+    Quad { glyph: WHITE, x: [x0 + offset, x1 + offset, x1 + offset, x0 + offset], y: [y1 + offset, y1 + offset, y0 + offset, y0 + offset], color: color }
+}
+
+fn drawn(id: u32, g: Glyph, s: minecraft.text.Style, x: f32, y: f32, color: u32) -> Quad {
+    let x0 = x + 0.0
+    let x1 = x + g.right
+    let y0 = y + g.up
+    let y1 = y + g.down
+    let top: f32 = if s.italic == .On { 1.0 - 0.25 * g.up } else { 0.0 }
+    let bottom: f32 = if s.italic == .On { 1.0 - 0.25 * g.down } else { 0.0 }
+    let more: f32 = if s.bold == .On { 0.1 } else { 0.0 }
+    Quad {
+        glyph: id
+        x: [x0 + top - more, x0 + bottom - more, x1 + bottom + more, x1 + top + more]
+        y: [y0 - more, y1 + more, y1 + more, y0 - more]
+        color: color
+    }
+}
+
+pub fn Fonts.lay(f: Fonts, letters: [minecraft.text.Letter], x0: f32, y: f32, color: u32, shadowed: bool, background: u32 = 0, noise: i64 = 0) -> Line {
+    let out = Line { quads: Vec.with_capacity(letters.len() * 2), bounds: Bounds {}, advance: 0.0 }
+    let effects: Vec<Quad> = []
+    let random = minecraft.random.RandomSource.xoroshiro(noise)
+    let x = x0
+    let back = Bounds {}
+    if background >> 24 != 0 {
+        back.mark(x - 1.0, y - 1.0, x + 0.0, y + 9.0)
+        out.quads.push(effect(0.0, 0.0, 0.0, 0.0, 0.0, background))
+    }
+    for l in letters {
+        let s = l.style
+        let id = f.find(s.font, l.code)
+        if s.obfuscated == .On && l.code != 32 {
+            let w = ceil(f.glyphs[id.to_u64()].advance).to_u64()
+            id = MISSING
+            if s.font.to_u64() < f.by_width.len() && w < f.by_width[s.font.to_u64()].len() {
+                let same: view Vec<u32> = f.by_width[s.font.to_u64()][w]
+                if !same.is_empty() { id = same[random.next_int_bounded(same.len().to_i32()).to_u64()] }
+            }
+        }
+        let g = f.glyphs[id.to_u64()]
+        let bold = s.bold == .On
+        let ink = if s.color >= 0 { color & 0xFF00_0000 | s.color.to_u32() } else { color }
+        let shadow = if s.shadowed {
+            let alpha = alpha_of(ink)
+            if alpha != 1.0 { with_alpha(alpha * alpha_of(s.shadow), s.shadow) } else { s.shadow }
+        } else if shadowed {
+            scaled(ink, 0.25)
+        } else {
+            0
+        }
+        let advance = g.advance + (if bold { g.bold } else { 0.0 })
+        if g.width > 0 {
+            let more: f32 = if bold { 0.1 } else { 0.0 }
+            let reach: f32 = if shadow != 0 { g.shadow } else { 0.0 }
+            let top: f32 = 1.0 - 0.25 * g.up
+            let bottom: f32 = 1.0 - 0.25 * g.down
+            let lean: [f32; 2] = if s.italic == .On { [minecraft.mth.min(top, bottom), minecraft.mth.max(top, bottom)] } else { [0.0, 0.0] }
+            out.bounds.mark(x + 0.0 + lean[0] - more, y + g.up - more, x + g.right + reach + lean[1] + more, y + g.down + reach + more)
+            if shadow != 0 {
+                out.quads.push(drawn(id, g, s, x + g.shadow, y + g.shadow, shadow))
+                if bold { out.quads.push(drawn(id, g, s, x + g.bold + g.shadow, y + g.shadow, shadow)) }
+            }
+            out.quads.push(drawn(id, g, s, x, y, ink))
+            if bold { out.quads.push(drawn(id, g, s, x + g.bold, y, ink)) }
+        }
+        if background >> 24 != 0 { back.mark(x - 1.0, y - 1.0, x + advance, y + 9.0) }
+        let from = if l.at == 0 { x - 1.0 } else { x }
+        for low in [4.5f32, 9.0] {
+            if (if low < 5.0 { s.struck } else { s.underlined }) != .On { continue }
+            let reach: f32 = if shadow != 0 { g.shadow } else { 0.0 }
+            out.bounds.mark(from, y + low - 1.0, x + advance + reach, y + low + reach)
+            if shadow != 0 { effects.push(effect(from, y + low - 1.0, x + advance, y + low, g.shadow, shadow)) }
+            effects.push(effect(from, y + low - 1.0, x + advance, y + low, 0.0, ink))
+        }
+        x += advance
+    }
+    if background >> 24 != 0 {
+        out.quads[0] = effect(back.left, back.top, back.right, back.bottom, 0.0, background)
+        out.bounds.mark(back.left, back.top, back.right, back.bottom)
+    }
+    out.quads.append_move(move effects)
+    out.advance = x - x0
+    out
+}

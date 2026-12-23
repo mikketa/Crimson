@@ -1,0 +1,218 @@
+// Text with styles, cut in units of UTF-16 like the strings of the game: Style, StringDecomposer, SubStringSource and the parts of Component that screens use.
+// A Letter is what the game gives to a FormattedCharSink. Its position starts again at each change of style, which moves the start of underlines.
+// Not ported: text written from right to left, which stays in the order it is stored in.
+namespace minecraft.text
+
+pub const NO_COLOR: i32 = -1
+pub const EMPTY: Style = Style {}
+
+pub const DEFAULT: u32 = 0
+pub const UNIFORM: u32 = 1
+pub const ALT: u32 = 2
+pub const ILLAGER: u32 = 3
+
+@derive(Copy, Eq)
+pub enum Flag { Unset, On, Off }
+
+@derive(Copy, Eq)
+pub struct Style {
+    color: i32 = -1
+    shadowed: bool = false
+    shadow: u32 = 0
+    bold: Flag = .Unset
+    italic: Flag = .Unset
+    underlined: Flag = .Unset
+    struck: Flag = .Unset
+    obfuscated: Flag = .Unset
+    click: u32 = 0
+    hover: u32 = 0
+    font: u32 = 0
+}
+
+pub struct Span { text: Vec<u16>, style: Style }
+
+pub struct Text { spans: Vec<Span> }
+
+@derive(Copy)
+pub struct Letter { at: i32, code: u32, style: Style }
+
+const CODES: str = "0123456789abcdefklmnor"
+pub const COLORS: [i32; 16] = [
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF
+]
+
+pub const BLACK: Style = Style { color: 0x000000 }
+pub const GOLD: Style = Style { color: 0xFFAA00 }
+pub const GRAY: Style = Style { color: 0xAAAAAA }
+pub const DARK_GRAY: Style = Style { color: 0x555555 }
+pub const RED: Style = Style { color: 0xFF5555 }
+pub const YELLOW: Style = Style { color: 0xFFFF55 }
+pub const WHITE: Style = Style { color: 0xFFFFFF }
+
+fn Flag.over(a: Flag, b: Flag) -> Flag { if a == .Unset { b } else { a } }
+
+pub fn Style.over(a: Style, b: Style) -> Style {
+    Style {
+        color: if a.color >= 0 { a.color } else { b.color }
+        shadowed: a.shadowed || b.shadowed
+        shadow: if a.shadowed { a.shadow } else { b.shadow }
+        bold: a.bold.over(b.bold)
+        italic: a.italic.over(b.italic)
+        underlined: a.underlined.over(b.underlined)
+        struck: a.struck.over(b.struck)
+        obfuscated: a.obfuscated.over(b.obfuscated)
+        click: if a.click != 0 { a.click } else { b.click }
+        hover: if a.hover != 0 { a.hover } else { b.hover }
+        font: if a.font != 0 { a.font } else { b.font }
+    }
+}
+
+pub fn Style.legacy(s: Style, code: u64, reset: Style) -> Style {
+    let out = s
+    match code {
+        16 => { out.obfuscated = .On },
+        17 => { out.bold = .On },
+        18 => { out.struck = .On },
+        19 => { out.underlined = .On },
+        20 => { out.italic = .On },
+        21 => { out = reset },
+        _ => { out = Style { color: COLORS[code], obfuscated: .Off, bold: .Off, struck: .Off, underlined: .Off, italic: .Off, ..s } },
+    }
+    out
+}
+
+pub fn units(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(s.len())
+    for c in s.chars() { push_code(mut out, c) }
+    out
+}
+
+pub fn push_code(mut out: Vec<u16>, c: u32) {
+    if c >= 0x10000 {
+        out.push((0xD800 + ((c - 0x10000) >> 10)).to_u16())
+        out.push((0xDC00 + (c & 1023)).to_u16())
+    } else {
+        out.push(c.to_u16())
+    }
+}
+
+pub fn is_high(u: u16) -> bool { u >= 0xD800 && u < 0xDC00 }
+
+pub fn is_low(u: u16) -> bool { u >= 0xDC00 && u < 0xE000 }
+
+fn joined(high: u16, low: u16) -> u32 { ((high.to_u32() & 1023) << 10 | low.to_u32() & 1023) + 0x10000 }
+
+pub fn code_length(c: u32) -> i32 { if c >= 0x10000 { 2 } else { 1 } }
+
+pub fn decode(units: [u16]) -> str {
+    let out = ""
+    for l in plain(units, EMPTY) { out.push_scalar(l.code) }
+    out
+}
+
+fn format_code(u: u16) -> Option<u64> {
+    let wanted = if u >= 'A' && u <= 'Z' { u + 32 } else { u }
+    for i in 0..CODES.len() { if CODES.byte(i).to_u16() == wanted { return .Some(i) } }
+    .None
+}
+
+fn read(units: [u16], mut i: u64) -> u32 {
+    let u = units[i]
+    if is_high(u) && i + 1 < units.len() && is_low(units[i + 1]) {
+        i += 1
+        return joined(u, units[i])
+    }
+    if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u.to_u32() }
+}
+
+pub fn plain(units: [u16], style: Style) -> Vec<Letter> {
+    let out: Vec<Letter> = Vec.with_capacity(units.len())
+    let i: u64 = 0
+    while i < units.len() {
+        let at = i.to_i32()
+        out.push(Letter { at: at, code: read(units, mut i), style: style })
+        i += 1
+    }
+    out
+}
+
+pub fn formatted(units: [u16], offset: u64, style: Style, reset: Style) -> Vec<Letter> {
+    let out: Vec<Letter> = Vec.with_capacity(units.len())
+    let now = style
+    let i = offset
+    while i < units.len() {
+        if units[i] == 0xA7 {
+            if i + 1 >= units.len() { break }
+            if format_code(units[i + 1]) is .Some(code) { now = now.legacy(code, reset) }
+            i += 2
+            continue
+        }
+        let at = i.to_i32()
+        out.push(Letter { at: at, code: read(units, mut i), style: now })
+        i += 1
+    }
+    out
+}
+
+pub fn Text.empty() -> Text { Text { spans: [] } }
+
+pub fn Text.of(s: str, style: Style = EMPTY) -> Text { Text { spans: [Span { text: units(s), style: style }] } }
+
+pub fn Text.of_units(u: [u16], style: Style = EMPTY) -> Text { Text { spans: [Span { text: u.to_vec(), style: style }] } }
+
+pub fn Text.styled(move t: Text, style: Style) -> Text {
+    for s in mut t.spans { s.style = s.style.over(style) }
+    t
+}
+
+pub fn Text.recolored(move t: Text, over: Style) -> Text {
+    for s in mut t.spans { s.style = over.over(s.style) }
+    t
+}
+
+pub fn Text.add(mut t: Text, move other: Text) { t.spans.append_move(move other.spans) }
+
+pub fn Text.string(t: Text) -> str {
+    let out = ""
+    for s in t.spans {
+        let piece = decode(s.text)
+        out.push(piece)
+    }
+    out
+}
+
+pub fn Text.visual(t: Text) -> Vec<Letter> {
+    let out: Vec<Letter> = []
+    let place: i32 = 0
+    for s in t.spans {
+        for l in formatted(s.text, 0, s.style, s.style) {
+            if !out.is_empty() && out[out.len() - 1].style != l.style { place = 0 }
+            out.push(Letter { at: place, code: l.code, style: l.style })
+            place += code_length(l.code)
+        }
+    }
+    out
+}
+
+pub fn allowed(u: u16) -> bool { u != 0xA7 && u >= 32 && u != 127 }
+
+pub fn filter(units: [u16]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for u in units { if allowed(u) { out.push(u) } }
+    out
+}
+
+test "a letter outside of the first plane takes two units" {
+    let u = units("a😀b")
+    assert u.len() == 4
+    assert decode(u) == "a😀b"
+    assert decode(u[0..2]) == "a\u{fffd}"
+}
+
+test "codes change the style and leave the text" {
+    let l = Text.of("a§cb§lc§rd").visual()
+    assert l.len() == 4
+    assert l[1].style.color == 0xFF5555
+    assert l[2].style.bold == .On && l[2].at == 0
+    assert l[3].style == EMPTY
+}

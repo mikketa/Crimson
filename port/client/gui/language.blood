@@ -1,0 +1,161 @@
+// The words of the game, read from the language files of the player's own copy: Language, ClientLanguage, LanguageManager and TranslatableContents.
+// English comes first and the chosen language covers it. Names of keys that changed are fixed like DeprecatedTranslationsInfo does.
+namespace minecraft.language
+
+pub const DEFAULT: str = "en_us"
+
+pub struct Info { code: str, name: str, country: str, rtl: bool }
+
+pub struct Language { code: str, words: Map<str, str> }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn supported(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '%' {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        let digits = end
+        while digits < s.len() && is_digit(s.byte(digits)) { digits += 1 }
+        if digits > end && digits < s.len() && s.byte(digits) == '$' { end = digits + 1 }
+        while end < s.len() && (is_digit(s.byte(end)) || s.byte(end) == '.') { end += 1 }
+        if end < s.len() && (s.byte(end) == 'd' || s.byte(end) == 'f') {
+            out.push(s[from..i])
+            out.push("%s")
+            from = end + 1
+            i = from
+        } else {
+            i += 1
+        }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+fn Language.read(mut l: Language, files: minecraft.assets.Assets, code: str) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = files.read("minecraft/lang/$code.json")?
+    let all = std.json.Cursor.new(bytes)
+    while all.next_field()? is .Some(f) { l.words.insert(f.key_str()?, supported(f.value.as_str()?)) }
+}
+
+pub fn Language.load(files: minecraft.assets.Assets, code: str) -> Language needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let l = Language { code: code.clone(), words: Map.new() }
+    l.read(files, DEFAULT)?
+    if code != DEFAULT { l.read(files, code)? }
+    let bytes = files.read("minecraft/lang/deprecated.json")?
+    let old = std.json.Cursor.new(bytes)
+    let removed = old.field("removed")?
+    while removed.next_elem()? is .Some(k) {
+        let key = k.as_str()?
+        let _ = l.words.remove(key)
+    }
+    let renamed = old.field("renamed")?
+    while renamed.next_field()? is .Some(f) {
+        let from = f.key_str()?
+        let to = f.value.as_str()?
+        if l.words.remove(from) is .Some(word) { l.words.insert(to.clone(), word) } else { let _ = l.words.remove(to) }
+    }
+    l
+}
+
+pub fn list(files: minecraft.assets.Assets) -> Vec<Info> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let out: Vec<Info> = []
+    if files.has("pack.mcmeta")? {
+        let bytes = files.read("pack.mcmeta")?
+        if std.json.Cursor.new(bytes).get_field("language")? is .Some(all) {
+            while all.next_field()? is .Some(f) {
+                let code = f.key_str()?
+                if !files.has("minecraft/lang/$code.json")? { continue }
+                out.push(Info { code: code.clone(), name: f.value.str_or("name", "")?, country: f.value.str_or("region", "")?, rtl: f.value.bool_or("bidirectional", false)? })
+            }
+        }
+    }
+    if out.is_empty() { out.push(Info { code: DEFAULT.clone(), name: "English", country: "US", rtl: false }) }
+    out.sort_by { a, b => a.code.cmp(b.code) }
+    out
+}
+
+pub fn Language.has(l: Language, key: str) -> bool { l.words.contains_str(key) }
+
+pub fn Language.word(l: Language, key: str) -> str { if l.words.lookup_str(key) is .Some(v) { v.clone() } else { key.clone() } }
+
+pub fn Language.text(l: Language, key: str) -> minecraft.text.Text {
+    let none: Vec<minecraft.text.Text> = []
+    l.filled(key, none)
+}
+
+pub fn Language.with(l: Language, key: str, arg: str) -> minecraft.text.Text {
+    let one = [minecraft.text.Text.of(arg)]
+    l.filled(key, one)
+}
+
+pub fn Language.with_text(l: Language, key: str, move arg: minecraft.text.Text) -> minecraft.text.Text {
+    let one: Vec<minecraft.text.Text> = []
+    one.push(move arg)
+    l.filled(key, one)
+}
+
+pub fn Language.pair(l: Language, key: str, move a: minecraft.text.Text, move b: minecraft.text.Text) -> minecraft.text.Text {
+    let two: Vec<minecraft.text.Text> = []
+    two.push(move a)
+    two.push(move b)
+    l.filled(key, two)
+}
+
+pub fn Language.filled(l: Language, key: str, args: [minecraft.text.Text]) -> minecraft.text.Text {
+    let template = l.word(key)
+    let out = minecraft.text.Text.empty()
+    let from: u64 = 0
+    let i: u64 = 0
+    let next: u64 = 0
+    while i < template.len() {
+        if template.byte(i) != '%' {
+            i += 1
+            continue
+        }
+        if i > from { out.add(minecraft.text.Text.of(template[from..i])) }
+        let at = i + 1
+        let index: u64 = 0
+        while at < template.len() && is_digit(template.byte(at)) && index < 1000 {
+            index = index * 10 + (template.byte(at) - '0').to_u64()
+            at += 1
+        }
+        let placed = at > i + 1
+        if placed {
+            if at >= template.len() || template.byte(at) != '$' { return minecraft.text.Text.of(template) }
+            at += 1
+        }
+        if at >= template.len() { return minecraft.text.Text.of(template) }
+        if template.byte(at) == '%' && !placed {
+            out.add(minecraft.text.Text.of("%"))
+        } else {
+            if !placed {
+                next += 1
+                index = next
+            }
+            if template.byte(at) != 's' || index == 0 || index > args.len() { return minecraft.text.Text.of(template) }
+            out.add(args[index - 1].clone())
+        }
+        i = at + 1
+        from = i
+    }
+    if from < template.len() { out.add(minecraft.text.Text.of(template[from..template.len()])) }
+    out
+}
+
+test "numbers become plain places" {
+    assert supported("a %d %2$$d %.2f%% %s") == "a %s %s %s%% %s"
+}
+
+test "a template that asks for too much stays as it is" {
+    let l = Language { code: "x", words: Map.new() }
+    l.words.insert("a", "%2$$s and %1$$s, 100%%")
+    l.words.insert("b", "%s %s")
+    assert l.pair("a", minecraft.text.Text.of("1"), minecraft.text.Text.of("2")).string() == "2 and 1, 100%"
+    assert l.with("b", "1").string() == "%s %s"
+}
