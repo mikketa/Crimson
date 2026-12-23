@@ -1,0 +1,100 @@
+// The player's 36 slots, of which the first nine are the hotbar, and the other hand: port of how net.minecraft.world.entity.player.Inventory
+// takes, stacks and picks items. Armor isn't ported.
+namespace minecraft.inventory
+
+pub const OFFHAND: u64 = 40
+const NOWHERE: u64 = std.u64.MAX
+
+pub struct Inventory { slots: Vec<minecraft.items.Stack>, other_hand: minecraft.items.Stack, selected: u64 }
+
+pub fn Inventory.new() -> Inventory { Inventory { slots: Vec.filled(36, minecraft.items.NONE), other_hand: minecraft.items.NONE, selected: 0 } }
+
+pub fn Inventory.get(v: Inventory, slot: u64) -> minecraft.items.Stack { if slot == OFFHAND { v.other_hand } else { v.slots[slot] } }
+
+pub fn Inventory.put(mut v: Inventory, slot: u64, stack: minecraft.items.Stack) {
+    let kept = if stack.is_empty() { minecraft.items.NONE } else { stack }
+    if slot == OFFHAND { v.other_hand = kept } else { v.slots[slot] = kept }
+}
+
+pub fn Inventory.held(v: Inventory) -> minecraft.items.Stack { v.slots[v.selected] }
+
+pub fn Inventory.replace_held(mut v: Inventory, stack: minecraft.items.Stack) { v.put(v.selected, stack) }
+
+pub fn Inventory.select(mut v: Inventory, slot: u64) { if slot < 9 { v.selected = slot } }
+
+fn Inventory.takes(v: Inventory, items: minecraft.items.Items, slot: u64, stack: minecraft.items.Stack) -> bool {
+    let there = v.get(slot)
+    !there.is_empty() && there.item == stack.item && there.damage == stack.damage && there.count < items.limit(there.item)
+}
+
+fn Inventory.free(v: Inventory) -> u64 {
+    for i in 0..v.slots.len() {
+        if v.slots[i].is_empty() { return i }
+    }
+    NOWHERE
+}
+
+fn Inventory.room(v: Inventory, items: minecraft.items.Items, stack: minecraft.items.Stack) -> u64 {
+    if v.takes(items, v.selected, stack) { return v.selected }
+    if v.takes(items, OFFHAND, stack) { return OFFHAND }
+    for i in 0..v.slots.len() {
+        if v.takes(items, i, stack) { return i }
+    }
+    v.free()
+}
+
+pub fn Inventory.add(mut v: Inventory, items: minecraft.items.Items, stack: minecraft.items.Stack, creative: bool) -> minecraft.items.Stack {
+    if stack.is_empty() { return minecraft.items.NONE }
+    let left = stack
+    if stack.damage > 0 {
+        let slot = v.free()
+        if slot != NOWHERE { v.put(slot, stack) }
+        return if slot != NOWHERE || creative { minecraft.items.NONE } else { stack }
+    }
+    while left.count > 0 {
+        let slot = v.room(items, left)
+        if slot == NOWHERE { break }
+        let there = v.get(slot)
+        let had = if there.is_empty() { 0 } else { there.count }
+        let moved = std.num.min(left.count, items.limit(left.item) - had)
+        if moved <= 0 { break }
+        v.put(slot, minecraft.items.Stack { count: had + moved, ..left })
+        left = minecraft.items.Stack { count: left.count - moved, ..left }
+    }
+    if left.count <= 0 || (creative && left.count == stack.count) { minecraft.items.NONE } else { left }
+}
+
+fn Inventory.suitable(v: Inventory) -> u64 {
+    for i in 0..9u64 {
+        let slot = (v.selected + i) % 9
+        if v.slots[slot].is_empty() { return slot }
+    }
+    v.selected
+}
+
+pub fn Inventory.pick(mut v: Inventory, stack: minecraft.items.Stack, creative: bool) {
+    for i in 0..v.slots.len() {
+        if v.slots[i].is_empty() || v.slots[i].item != stack.item || v.slots[i].damage != stack.damage { continue }
+        if i < 9 {
+            v.selected = i
+            return
+        }
+        v.selected = v.suitable()
+        let had = v.held()
+        v.put(v.selected, v.slots[i])
+        v.put(i, had)
+        return
+    }
+    if !creative { return }
+    v.selected = v.suitable()
+    let free = v.free()
+    if !v.held().is_empty() && free != NOWHERE { v.put(free, v.held()) }
+    v.put(v.selected, stack)
+}
+
+pub fn Inventory.swap_hands(mut v: Inventory) {
+    let held = v.held()
+    let other = v.other_hand
+    v.replace_held(other)
+    v.put(OFFHAND, held)
+}
