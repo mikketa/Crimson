@@ -1,0 +1,69 @@
+// The Nether and End biome maps, printed like tools/NetherEndOracle.java, then `parity-far`: whole chunks of every dimension,
+// in 4x4 groups scattered from the origin to the world border, saved for tools/WorldOracle.java to compare with a real server.
+// The fixed End groups sit on the circle where the main island's biome stops, and the Nether ones near the origin.
+namespace minecraft.nether_end_parity
+
+const SEEDS: [i64; 4] = [0, 42, -4172144997902289642, 9007199254740993]
+const FIXED: [[i32; 2]; 6] = [[60, 0], [-68, -4], [44, 44], [0, -68], [-48, 40], [64, -8]]
+const REACH: [i32; 3] = [400, 20000, 1874900]
+
+fn dump_dimension(mut b: std.bytes.Bytes, root: str, settings: str, layout: minecraft.biome.Layout, mut seen: Map<str, u64>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    for seed in SEEDS {
+        let l = minecraft.density_json.Loader.new(root, seed, true)
+        let biomes = minecraft.biome.Biomes.open(mut l, settings, layout, seed, 0, 256)?
+        minecraft.biomes_parity.dump_samples(mut b, l.graph, biomes, seed, 600, 100, mut seen)
+        minecraft.biomes_parity.dump_samples(mut b, l.graph, biomes, seed, 400000, 60000, mut seen)
+        if seed == 0 { minecraft.biomes_parity.dump_temperatures(mut b, biomes) }
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes, root: str)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    minecraft.biomes_parity.dump_table(mut b, minecraft.nether_biomes.table())
+    let seen: Map<str, u64> = Map.new()
+    dump_dimension(mut b, root, "minecraft:nether", .Nether, mut seen)?
+    dump_dimension(mut b, root, "minecraft:end", .End, mut seen)?
+    let names = seen.keys()
+    for name in names { minecraft.parity.line(mut b, "seen_$name", seen.lookup(name) ?? 0) }
+}
+
+fn write_group(mut t: minecraft.terrain.Terrain, names: Vec<str>, folder: str, x: i32, z: i32)
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let r = minecraft.region.Region.new(folder, x >> 5, z >> 5)
+    for dz in 0..4i32 {
+        for dx in 0..4i32 { minecraft.save.put_chunk(mut t, names, mut r, x + dx, z + dz, 1)? }
+    }
+    r.save()?
+}
+
+pub fn run(args: Vec<str>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let seed = minecraft.slice.option(args, 1, 0)?
+    let groups = minecraft.slice.option(args, 3, 0)?.to_i32()
+    let r = minecraft.parity.source(false, seed)
+    for id in minecraft.dimension.IDS {
+        let t = minecraft.terrain.Terrain.open(args[0], minecraft.dimension.Dimension.read(args[0], args[4], id)?, seed)?
+        let names = minecraft.save.biome_names(t)
+        let folder = minecraft.save.region_folder(args[2], id)
+        std.sys.Fs.make_dir_all(folder)?
+        let used: Set<str> = Set.new()
+        let made = 0i32
+        while made < groups {
+            let fixed = made < 6 && id == "minecraft:the_end"
+            let reach = REACH[(made % 3).to_u64()] / 4
+            let x = if fixed { FIXED[made.to_u64()][0] } else { r.next_int_between_inclusive(-reach, reach) * 4 }
+            let z = if fixed { FIXED[made.to_u64()][1] } else { r.next_int_between_inclusive(-reach, reach) * 4 }
+            if !used.insert("${x >> 5} ${z >> 5}") { continue }
+            write_group(mut t, names, folder, x, z)?
+            made += 1
+        }
+    }
+}

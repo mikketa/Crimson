@@ -197,11 +197,13 @@ pub fn run(args: Vec<str>)
 {
     let seed = minecraft.slice.option(args, 1, 0)?
     let radius = minecraft.slice.option(args, 2, 0)?.to_i32()
-    let t = minecraft.terrain.Terrain.load(args[0], "minecraft:overworld", seed)?
     let b = std.bytes.Bytes.new()
     minecraft.parity.line(mut b, "saved_seed", seed.to_u64())
-    for z in -radius..radius + 1 {
-        for x in -radius..radius + 1 { print_chunk(mut b, t.generate(x, z), t) }
+    for settings in ["minecraft:overworld", "minecraft:nether", "minecraft:end"] {
+        let t = minecraft.terrain.Terrain.load(args[0], settings, seed)?
+        for z in -radius..radius + 1 {
+            for x in -radius..radius + 1 { print_chunk(mut b, t.generate(x, z), t) }
+        }
     }
     write_sizes(args[3])?
     std.sys.Stdio.write_out(b)?

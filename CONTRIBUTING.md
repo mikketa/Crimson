@@ -15,6 +15,7 @@ To draw a slice of terrain, extract `data/minecraft` from your `26.3.jar`, then:
 ```sh
 blood build minecraft.main -o crimson
 ./crimson slice path/to/data 42 slice.bmp
+./crimson slice path/to/data 42 nether.bmp --dimension nether
 ```
 
 To save a world that the game can open, in a new folder:
@@ -47,8 +48,8 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/generator`](port/levelgen/generator.blood) | Raw terrain of every noise preset | |
 | [`levelgen/surface`](port/levelgen/surface.blood) | Surface rules, badlands pillars, icebergs, ore veins | |
 | [`levelgen/carver`](port/levelgen/carver.blood) | Caves and canyons | |
-| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the Overworld before features | Structures, features, Nether, End |
-| [`world/biome`](port/world/biome.blood) | Overworld biome map, temperatures | Nether, End |
+| [`levelgen/terrain`](port/levelgen/terrain.blood) | Whole chunks of the three dimensions before features | Structures, features |
+| [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
 | [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes, light engine |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 

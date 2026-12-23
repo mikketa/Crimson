@@ -1,6 +1,8 @@
 // The game's side of parity/world.blood. dump() joins the output of Oracle; main() checks a folder saved by `crimson world`:
 // the world list, the level loader and the region and chunk readers must accept it, then a server without network opens it.
 // Arguments: the world folder, its radius in chunks, the folder of the region with chunks of many sizes, the output file. The world folder is modified.
+// With "far" first: worlds written with radius 0, each followed by its preset and a folder of `crimson parity-far`, to compare with real servers
+// that don't place structures, so that no chunk is skipped.
 import com.mojang.serialization.*;
 import java.io.*;
 import java.net.Proxy;
@@ -21,6 +23,7 @@ import net.minecraft.server.notifications.*;
 import net.minecraft.server.packs.repository.*;
 import net.minecraft.server.permissions.*;
 import net.minecraft.server.players.*;
+import net.minecraft.resources.*;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.*;
 import net.minecraft.util.datafix.*;
@@ -32,6 +35,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.*;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.presets.*;
 import net.minecraft.world.level.storage.*;
@@ -45,6 +49,8 @@ public class WorldOracle {
     static final Heightmap.Types[] FINAL = {
         Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES
     };
+
+    static List<ResourceKey<Level>> levels() { return List.of(Level.OVERWORLD, Level.NETHER, Level.END); }
 
     static long mix(long hash, long value) { return hash * 31 + value; }
 
@@ -245,7 +251,7 @@ public class WorldOracle {
         }, WorldStem::new, Util.backgroundExecutor(), executor)).get();
     }
 
-    static void levelData(LevelStorageSource.LevelStorageAccess access, WorldStem stem) throws IOException {
+    static void levelData(LevelStorageSource.LevelStorageAccess access, WorldStem stem, String preset) throws IOException {
         CompoundTag saved = NbtIo.readCompressed(access.getLevelPath(LevelResource.LEVEL_DATA_FILE), NbtAccounter.uncompressedQuota()).getCompoundOrEmpty("Data");
         CompoundTag expected = stem.worldDataAndGenSettings().data().createTag(null);
         long played = saved.getLongOr("LastPlayed", 0);
@@ -256,19 +262,24 @@ public class WorldOracle {
         same(expected, saved, "level.dat");
         RegistryAccess registries = stem.registries().compositeAccess();
         WorldGenSettings settings = stem.worldDataAndGenSettings().genSettings();
-        WorldDimensions normal = registries.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.NORMAL).value().createWorldDimensions();
-        WorldGenSettings wanted = new WorldGenSettings(new WorldOptions(settings.options().seed(), true, false), normal);
+        ResourceKey<WorldPreset> key = ResourceKey.create(Registries.WORLD_PRESET, Identifier.parse(preset));
+        WorldDimensions dimensions = registries.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(key).value().createWorldDimensions();
+        WorldGenSettings wanted = new WorldGenSettings(new WorldOptions(settings.options().seed(), true, false), dimensions);
         CompoundTag file = NbtIo.readCompressed(access.getLevelPath(LevelResource.DATA).resolve("minecraft/world_gen_settings.dat"), NbtAccounter.unlimitedHeap());
         same(WorldGenSettings.CODEC.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), wanted).getOrThrow(), file.get("data"), "world_gen_settings.dat");
         same(SharedConstants.getCurrentVersion().dataVersion().version(), NbtUtils.getDataVersion(file), "world_gen_settings.dat version");
         Oracle.line("saved_seed", settings.options().seed());
     }
 
-    static ProtoChunk chunk(RegistryAccess registries, RegionFileStorage storage, ChunkPos pos) throws IOException {
+    static LevelHeightAccessor heights(RegistryAccess registries, ResourceKey<Level> level) {
+        DimensionType type = registries.lookupOrThrow(Registries.LEVEL_STEM).getOrThrow(Registries.levelToLevelStem(level)).value().type().value();
+        return LevelHeightAccessor.create(type.minY(), type.height());
+    }
+
+    static ProtoChunk chunk(RegistryAccess registries, LevelHeightAccessor heights, RegionFileStorage storage, ChunkPos pos) throws IOException {
         CompoundTag tag = storage.read(pos);
         check(tag != null, "missing chunk " + pos);
         same(SharedConstants.getCurrentVersion().dataVersion().version(), NbtUtils.getDataVersion(tag), "chunk version");
-        LevelHeightAccessor heights = LevelHeightAccessor.create(-64, 384);
         PalettedContainerFactory factory = PalettedContainerFactory.create(registries);
         SerializableChunkData data = SerializableChunkData.parse(heights, factory, tag);
         same(pos, data.chunkPos(), "chunk position");
@@ -321,8 +332,8 @@ public class WorldOracle {
         return n;
     }
 
-    static void play(Server server, Map<ChunkPos, ProtoChunk> saved, int radius) {
-        ServerChunkCache source = server.overworld().getChunkSource();
+    static void play(Server server, ResourceKey<Level> level, Map<ChunkPos, ProtoChunk> saved, int radius) {
+        ServerChunkCache source = server.getLevel(level).getChunkSource();
         int untouched = 0;
         for (Map.Entry<ChunkPos, ProtoChunk> e : saved.entrySet()) {
             ChunkPos pos = e.getKey();
@@ -335,14 +346,16 @@ public class WorldOracle {
         ChunkAccess full = source.getChunk(corner.x(), corner.z(), ChunkStatus.FULL, true);
         check(full instanceof LevelChunk && full.isLightCorrect(), "the server didn't finish " + corner);
         int changed = differences(saved.get(corner), full);
-        check(changed > 0 && changed < 384 * 256 / 8, "features changed " + changed + " blocks in " + corner);
-        System.out.println("server: " + untouched + " chunks untouched, " + changed + " blocks changed by features in " + corner + ", " + server.getRespawnData());
+        check((changed > 0 || level == Level.END) && changed < 384 * 256 / 8, "features changed " + changed + " blocks in " + corner);
+        System.out.println("server: " + level.identifier() + ", " + untouched + " chunks untouched, " + changed + " blocks changed by features in " + corner + ", " + server.getRespawnData());
     }
 
-    static Path emptyCopy(Path world) throws IOException {
+    static Path emptyCopy(Path world, boolean structures) throws IOException {
         Path copy = world.resolveSibling(world.getFileName() + "-generated");
         Files.createDirectories(copy.resolve("data/minecraft"));
-        Files.copy(world.resolve("data/minecraft/world_gen_settings.dat"), copy.resolve("data/minecraft/world_gen_settings.dat"));
+        CompoundTag settings = NbtIo.readCompressed(world.resolve("data/minecraft/world_gen_settings.dat"), NbtAccounter.unlimitedHeap());
+        settings.getCompoundOrEmpty("data").putBoolean("generate_structures", structures);
+        NbtIo.writeCompressed(settings, copy.resolve("data/minecraft/world_gen_settings.dat"));
         CompoundTag level = NbtIo.readCompressed(world.resolve("level.dat"), NbtAccounter.unlimitedHeap());
         CompoundTag data = level.getCompoundOrEmpty("Data");
         data.putBoolean("initialized", true);
@@ -356,18 +369,21 @@ public class WorldOracle {
             .anyMatch(e -> !e.getValue().isEmpty() && e.getKey().terrainAdaptation() != net.minecraft.world.level.levelgen.structure.TerrainAdjustment.NONE);
     }
 
-    static void generate(Server server, Map<ChunkPos, ProtoChunk> saved) {
+    static void generate(Server server, ResourceKey<Level> key, Map<ChunkPos, ProtoChunk> saved) {
+        ServerLevel level = server.getLevel(key);
         int same = 0;
         int buildings = 0;
+        int empty = 0;
         for (Map.Entry<ChunkPos, ProtoChunk> e : saved.entrySet()) {
             ChunkPos pos = e.getKey();
             ProtoChunk ours = e.getValue();
-            ChunkAccess c = server.overworld().getChunkSource().getChunk(pos.x(), pos.z(), ChunkStatus.TERRAIN, true);
+            ChunkAccess c = level.getChunkSource().getChunk(pos.x(), pos.z(), ChunkStatus.TERRAIN, true);
             check(c != null && c.getPersistedStatus() == ChunkStatus.TERRAIN, "the server went past the terrain of " + pos);
-            if (nearBuilding(server.overworld(), c)) {
+            if (nearBuilding(level, c)) {
                 buildings++;
                 continue;
             }
+            same(c.getSectionsCount(), ours.getSectionsCount(), "sections of " + pos);
             int changed = differences(ours, c);
             check(changed == 0, changed + " blocks of " + pos + " differ from the terrain generated by the game");
             for (int s = 0; s < c.getSectionsCount(); s++) {
@@ -381,15 +397,16 @@ public class WorldOracle {
             for (Heightmap.Types type : new Heightmap.Types[]{Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.OCEAN_FLOOR_WG}) {
                 check(Arrays.equals(ours.getOrCreateHeightmapUnprimed(type).getRawData(), c.getOrCreateHeightmapUnprimed(type).getRawData()), "heightmap " + type + " of " + pos);
             }
+            if (c.getHighestFilledSectionIndex() < 0) empty++;
             same++;
         }
         check(same > 0, "every chunk is near a building");
-        System.out.println("generated: " + same + " chunks identical to those generated by a real server, " + buildings + " skipped near buildings");
+        System.out.println("generated: " + key.identifier() + ", " + same + " chunks identical to those generated by a real server (" + empty + " empty), " + buildings + " skipped near buildings");
     }
 
     public static void main(String[] args) {
         try {
-            verify(args);
+            if (args[0].equals("far")) far(args); else verify(args);
             System.exit(0);
         } catch (Throwable e) {
             e.printStackTrace();
@@ -409,28 +426,72 @@ public class WorldOracle {
         LevelStorageSource.LevelStorageAccess access = source.validateAndCreateAccess(name);
         PackRepository packs = ServerPacksSource.createPackRepository(access);
         WorldStem stem = load(access, packs);
-        levelData(access, stem);
-        Map<ChunkPos, ProtoChunk> saved = new LinkedHashMap<>();
-        Path folder = access.getDimensionPath(Level.OVERWORLD).resolve("region");
-        streams(folder, (radius * 2 + 1) * (radius * 2 + 1));
-        try (RegionFileStorage storage = regions(folder)) {
-            for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
-                ProtoChunk c = chunk(stem.registries().compositeAccess(), storage, new ChunkPos(x, z));
-                print(c);
-                saved.put(c.getPos(), c);
+        levelData(access, stem, "minecraft:normal");
+        RegistryAccess registries = stem.registries().compositeAccess();
+        Map<ResourceKey<Level>, Map<ChunkPos, ProtoChunk>> saved = new LinkedHashMap<>();
+        for (ResourceKey<Level> level : levels()) {
+            Map<ChunkPos, ProtoChunk> chunks = new LinkedHashMap<>();
+            Path folder = access.getDimensionPath(level).resolve("region");
+            streams(folder, (radius * 2 + 1) * (radius * 2 + 1));
+            try (RegionFileStorage storage = regions(folder)) {
+                for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++) {
+                    ProtoChunk c = chunk(registries, heights(registries, level), storage, new ChunkPos(x, z));
+                    print(c);
+                    chunks.put(c.getPos(), c);
+                }
+                check(storage.read(new ChunkPos(radius + 1, 0)) == null && storage.read(new ChunkPos(0, -radius - 1)) == null, "chunks outside the radius");
             }
-            check(storage.read(new ChunkPos(radius + 1, 0)) == null && storage.read(new ChunkPos(0, -radius - 1)) == null, "chunks outside the radius");
+            saved.put(level, chunks);
         }
-        Path empty = emptyCopy(world);
+        Path empty = emptyCopy(world, true);
         LevelStorageSource.LevelStorageAccess emptyAccess = source.validateAndCreateAccess(empty.getFileName().toString());
         PackRepository emptyPacks = ServerPacksSource.createPackRepository(emptyAccess);
-        serve(emptyAccess, emptyPacks, load(emptyAccess, emptyPacks), server -> generate(server, saved));
-        serve(access, packs, stem, server -> play(server, saved, radius));
-        try (RegionFileStorage storage = regions(folder)) {
-            CompoundTag tag = storage.read(new ChunkPos(radius, radius));
-            same(ChunkStatus.FULL, SerializableChunkData.getChunkStatusFromTag(tag), "status saved by the server");
+        serve(emptyAccess, emptyPacks, load(emptyAccess, emptyPacks), server -> saved.forEach((level, chunks) -> generate(server, level, chunks)));
+        serve(access, packs, stem, server -> saved.forEach((level, chunks) -> play(server, level, chunks, radius)));
+        for (ResourceKey<Level> level : levels()) {
+            try (RegionFileStorage storage = regions(access.getDimensionPath(level).resolve("region"))) {
+                CompoundTag tag = storage.read(new ChunkPos(radius, radius));
+                same(ChunkStatus.FULL, SerializableChunkData.getChunkStatusFromTag(tag), "status saved by the server in " + level.identifier());
+            }
         }
         Files.writeString(Path.of(args[3]), Oracle.OUT);
+    }
+
+    static Map<ChunkPos, ProtoChunk> scattered(RegistryAccess registries, ResourceKey<Level> level, Path folder) throws Exception {
+        Map<ChunkPos, ProtoChunk> chunks = new LinkedHashMap<>();
+        try (RegionFileStorage storage = regions(folder)) {
+            for (Path file : Files.list(folder).filter(p -> p.toString().endsWith(".mca")).sorted().toList()) {
+                String[] parts = file.getFileName().toString().split("\\.");
+                for (int i = 0; i < 1024; i++) {
+                    ChunkPos pos = new ChunkPos(Integer.parseInt(parts[1]) * 32 + (i & 31), Integer.parseInt(parts[2]) * 32 + (i >> 5));
+                    if (storage.read(pos) != null) chunks.put(pos, chunk(registries, heights(registries, level), storage, pos));
+                }
+            }
+        }
+        streams(folder, chunks.size());
+        check(!chunks.isEmpty(), "no chunk in " + folder);
+        return chunks;
+    }
+
+    static void far(String[] args) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        for (int i = 1; i < args.length; i += 3) {
+            Path world = Path.of(args[i]).toAbsolutePath();
+            LevelStorageSource source = LevelStorageSource.createDefault(world.getParent());
+            LevelStorageSource.LevelStorageAccess written = source.validateAndCreateAccess(world.getFileName().toString());
+            levelData(written, load(written, ServerPacksSource.createPackRepository(written)), args[i + 1]);
+            LevelStorageSource.LevelStorageAccess access = source.validateAndCreateAccess(emptyCopy(world, false).getFileName().toString());
+            PackRepository packs = ServerPacksSource.createPackRepository(access);
+            WorldStem stem = load(access, packs);
+            Path folder = Path.of(args[i + 2]);
+            Map<ResourceKey<Level>, Map<ChunkPos, ProtoChunk>> saved = new LinkedHashMap<>();
+            for (ResourceKey<Level> level : levels()) {
+                Path regions = folder.resolve("dimensions/minecraft").resolve(level.identifier().getPath()).resolve("region");
+                saved.put(level, scattered(stem.registries().compositeAccess(), level, regions));
+            }
+            serve(access, packs, stem, server -> saved.forEach((level, chunks) -> generate(server, level, chunks)));
+        }
     }
 
     static void serve(LevelStorageSource.LevelStorageAccess access, PackRepository packs, WorldStem stem, java.util.function.Consumer<Server> work) throws Exception {

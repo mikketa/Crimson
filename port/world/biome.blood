@@ -1,5 +1,5 @@
 // Biomes: the data that world generation reads, and which biome is at a position.
-// Port of BiomeManager, MultiNoiseBiomeSource and the temperature methods of Biome.
+// Port of BiomeManager, MultiNoiseBiomeSource, TheEndBiomeSource and the temperature methods of Biome.
 // A chunk's biomes are sampled together and stored, and most of the game reads them back (at_quart, at_block).
 // Carvers sample single points instead (sample_quart, sample_block), which skips the height limits of the chunk.
 // Ties depend on the previous search of the Java thread. Here each chunk, and each Context for single points, starts without one.
@@ -9,9 +9,15 @@ const KEPT_CHUNKS: u64 = 64
 
 pub struct Biome { name: str, temperature: f32, frozen_modifier: bool, has_precipitation: bool }
 
+@derive(Copy, Eq)
+pub enum Layout { Overworld, Nether, End }
+
+const END: [str; 5] = ["the_end", "end_highlands", "end_midlands", "small_end_islands", "end_barrens"]
+const EROSION: u64 = 3
+
 struct Source {
     climate: [u64; 6]
-    tree: minecraft.climate.Tree
+    tree: Option<minecraft.climate.Tree>
     zoom_seed: u64
     min_y: i32
     height: i32
@@ -75,22 +81,33 @@ pub fn Biomes.overworld(mut l: minecraft.density_json.Loader, settings: str, see
 {
     let text = l.read("noise_settings", settings)?
     let bytes = std.bytes.of_str(text)
-    let c = std.json.Cursor.new(bytes)
-    let router = c.field("noise_router")?
+    let noise = std.json.Cursor.new(bytes).field("noise")?
+    Biomes.open(mut l, settings, .Overworld, seed, noise.field("min_y")?.as_i64()?.to_i32(), noise.field("height")?.as_i64()?.to_i32())?
+}
+
+pub fn Biomes.open(mut l: minecraft.density_json.Loader, settings: str, layout: Layout, seed: i64, min_y: i32, height: i32) -> Biomes
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
+    let text = l.read("noise_settings", settings)?
+    let bytes = std.bytes.of_str(text)
+    let router = std.json.Cursor.new(bytes).field("noise_router")?
     let climate: [u64; 6] = [0; 6]
     let keys = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"]
     for i in 0..6u64 {
         let f = l.function(router.field(keys[i])?)?
         climate[i] = l.graph.compile(f)
     }
-    let table = minecraft.overworld_biomes.Table.new()
     let list: Vec<Biome> = []
-    for name in table.names { list.push(load(l, name)?) }
-    let noise = c.field("noise")?
-    let source = Source {
-        climate: climate, tree: minecraft.climate.Tree.new(table.entries), zoom_seed: obfuscate_seed(seed)
-        min_y: noise.field("min_y")?.as_i64()?.to_i32() >> 2, height: noise.field("height")?.as_i64()?.to_i32() >> 2
+    let tree: Option<minecraft.climate.Tree> = .None
+    if layout == .End {
+        for name in END { list.push(load(l, "minecraft:$name")?) }
+    } else {
+        let table = if layout == .Nether { minecraft.nether_biomes.table() } else { minecraft.overworld_biomes.Table.new() }
+        for name in table.names { list.push(load(l, name)?) }
+        tree = .Some(minecraft.climate.Tree.new(table.entries))
     }
+    let source = Source { climate: climate, tree: move tree, zoom_seed: obfuscate_seed(seed), min_y: min_y >> 2, height: height >> 2 }
     Biomes { list: move list, fixed: 0, source: .Some(move source), noises: Noises.new() }
 }
 
@@ -109,7 +126,24 @@ fn target(climate: [f32; 6]) -> [i64; 7] {
     out
 }
 
+fn Source.end_biome(s: Source, g: minecraft.density.Graph, mut c: minecraft.density.Context, chunk_x: i32, y: i32, chunk_z: i32) -> u64 {
+    let far_x = chunk_x.to_i64()
+    let far_z = chunk_z.to_i64()
+    if far_x * far_x + far_z * far_z <= 4096 { return 0 }
+    let height = g.value(mut c, s.climate[EROSION], (chunk_x * 2 + 1) * 8, y, (chunk_z * 2 + 1) * 8)
+    if height > 0.25 { 1 } else if height >= -0.0625 { 2 } else if height < -0.21875 { 3 } else { 4 }
+}
+
+fn Source.end_chunk(s: Source, g: minecraft.density.Graph, chunk_x: i32, chunk_z: i32) -> Vec<u32> {
+    let c = minecraft.density.Context.new(true)
+    let out: Vec<u32> = Vec.with_capacity(s.height.to_u64() * 16)
+    for row in 0..s.height { out.push(s.end_biome(g, mut c, chunk_x, (s.min_y + row) * 4, chunk_z).to_u32()) }
+    for i in s.height.to_u64()..s.height.to_u64() * 16 { out.push(out[i - s.height.to_u64()]) }
+    out
+}
+
 fn Source.chunk(s: Source, g: minecraft.density.Graph, chunk_x: i32, chunk_z: i32) -> Vec<u32> {
+    let .Some(tree) = s.tree else { return s.end_chunk(g, chunk_x, chunk_z) }
     let v = minecraft.volume.Volume {
         size_x: 4, size_y: s.height, size_z: 4, min_x: chunk_x * 16, min_y: s.min_y * 4, min_z: chunk_z * 16
         step_x: 4, step_y: 4, step_z: 4
@@ -126,8 +160,8 @@ fn Source.chunk(s: Source, g: minecraft.density.Graph, chunk_x: i32, chunk_z: i3
                 for z in 0..4i32 {
                     let i = v.index(x, section * 4 + y, z)
                     let at = [climate[0][i], climate[1][i], climate[2][i], climate[3][i], climate[4][i], climate[5][i]]
-                    let found = s.tree.search(target(at), last)
-                    out[i] = s.tree.value(found).to_u32()
+                    let found = tree.search(target(at), last)
+                    out[i] = tree.value(found).to_u32()
                     last = .Some(found)
                 }
             }
@@ -154,11 +188,12 @@ pub fn Biomes.at_quart(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.d
 pub fn Biomes.sample_quart(b: Biomes, g: minecraft.density.Graph, mut c: minecraft.density.Context, x: i32, y: i32, z: i32) -> u64 {
     let .Some(s) = b.source else { return b.fixed }
     let free = minecraft.density.Context.new(false)
+    let .Some(tree) = s.tree else { return s.end_biome(g, mut free, x >> 2, y * 4, z >> 2) }
     let at: [f32; 6] = [0.0; 6]
     for i in 0..6u64 { at[i] = g.value(mut free, s.climate[i], x * 4, y * 4, z * 4) }
-    let found = s.tree.search(target(at), c.biomes.last)
+    let found = tree.search(target(at), c.biomes.last)
     c.biomes.last = .Some(found)
-    s.tree.value(found)
+    tree.value(found)
 }
 
 @derive(Copy)

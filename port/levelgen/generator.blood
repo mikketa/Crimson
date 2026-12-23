@@ -12,6 +12,8 @@ pub struct Generator {
     sea: minecraft.aquifer.Fluid
     min_y: i32
     height: i32
+    world_min_y: i32
+    world_height: i32
     surface: minecraft.surface.Surface
 }
 
@@ -80,7 +82,8 @@ fn Generator.assemble(mut l: minecraft.density_json.Loader, text: str) -> Genera
     let surface = minecraft.surface.Surface.load(mut l, mut states, c, world)?
     Generator {
         states: move states, graph: minecraft.density.Graph.new(), final_density: final_density, aquifers: aquifers, aquifer_random: positional
-        default_block: default_block, sea: sea, min_y: min_y, height: height, surface: move surface
+        default_block: default_block, sea: sea, min_y: min_y, height: height
+        world_min_y: min_y, world_height: height, surface: move surface
     }
 }
 
@@ -112,7 +115,7 @@ pub fn Generator.fill(g: Generator, chunk_x: i32, chunk_z: i32) -> minecraft.chu
 
 pub fn Generator.fill_from(g: Generator, mut n: NoiseChunk) -> minecraft.chunk.Chunk {
     let v = n.volume
-    let chunk = minecraft.chunk.Chunk.new(v.min_x >> 4, v.min_z >> 4, g.min_y, g.height)
+    let chunk = minecraft.chunk.Chunk.new(v.min_x >> 4, v.min_z >> 4, g.world_min_y, g.world_height)
     let densities = g.graph.volume(mut n.context, g.final_density, v)
     for z in 0..16i32 {
         for x in 0..16i32 {

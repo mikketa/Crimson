@@ -1,0 +1,42 @@
+// Options shared by the `slice` and `world` commands, written anywhere after the command:
+// --dimension NAME (overworld, nether or end, repeated for several) and --preset NAME (normal, large_biomes or amplified).
+namespace minecraft.options
+
+pub struct Options { plain: Vec<str>, dimensions: Vec<str>, preset: str }
+
+pub fn Options.read(args: Vec<str>) -> Options fails { std.Malformed, minecraft.density_json.Unsupported } {
+    let o = Options { plain: [], dimensions: [], preset: "minecraft:normal" }
+    let i: u64 = 0
+    while i < args.len() {
+        if !args[i].starts_with("--") {
+            o.plain.push(args[i].clone())
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { fail std.Malformed { at: i } }
+        match args[i] {
+            "--dimension" => {
+                let id = minecraft.dimension.named(args[i + 1])?
+                if !o.dimensions.contains(id) { o.dimensions.push(id) }
+            },
+            "--preset" => { o.preset = minecraft.density_json.qualified(args[i + 1]) },
+            _ => fail minecraft.density_json.Unsupported { what: "option ${args[i]}" },
+        }
+        i += 2
+    }
+    o
+}
+
+test "options are read anywhere and keep the other arguments in order" {
+    let o = Options.read(["data", "--dimension", "nether", "-42", "--preset", "amplified", "out", "--dimension", "the_nether"])?
+    assert o.plain.len() == 3 && o.plain[1] == "-42" && o.plain[2] == "out"
+    assert o.dimensions.len() == 1 && o.dimensions[0] == "minecraft:the_nether"
+    assert o.preset == "minecraft:amplified"
+}
+
+test "unknown and unfinished options are refused" {
+    let size: Option<Options> = try Options.read(["--size", "3"])
+    let unfinished: Option<Options> = try Options.read(["data", "--preset"])
+    let aether: Option<Options> = try Options.read(["--dimension", "aether"])
+    assert size is .None && unfinished is .None && aether is .None
+}

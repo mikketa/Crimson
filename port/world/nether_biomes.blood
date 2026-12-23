@@ -1,0 +1,20 @@
+// The biomes of the Nether and their climates: the "nether" preset of net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList.
+namespace minecraft.nether_biomes
+
+const BIOMES: [str; 5] = ["nether_wastes", "soul_sand_valley", "crimson_forest", "warped_forest", "basalt_deltas"]
+const TEMPERATURES: [f32; 5] = [0.0, 0.0, 0.4, 0.0, -0.5]
+const HUMIDITIES: [f32; 5] = [0.0, -0.5, 0.0, 0.5, 0.0]
+const OFFSETS: [f32; 5] = [0.0, 0.0, 0.0, 0.375, 0.175]
+
+pub fn table() -> minecraft.overworld_biomes.Table {
+    let t = minecraft.overworld_biomes.Table { names: [], entries: [] }
+    let zero = minecraft.climate.Range.point(0.0)
+    for i in 0..5u64 {
+        t.names.push("minecraft:${BIOMES[i]}")
+        let temperature = minecraft.climate.Range.point(TEMPERATURES[i])
+        let humidity = minecraft.climate.Range.point(HUMIDITIES[i])
+        let offset = minecraft.climate.Range.point(OFFSETS[i])
+        t.entries.push(minecraft.climate.Entry { space: [temperature, humidity, zero, zero, zero, zero, offset], value: i })
+    }
+    t
+}

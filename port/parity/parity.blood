@@ -218,5 +218,6 @@ pub fn run(args: Vec<str>)
     minecraft.world_parity.dump(mut b, args[0])?
     for seed in DENSITY_SEEDS { minecraft.surface_parity.dump(mut b, args[0], seed)? }
     minecraft.blocks_parity.dump(mut b, args[0])?
+    minecraft.nether_end_parity.dump(mut b, args[0])?
     std.sys.Stdio.write_out(b)?
 }

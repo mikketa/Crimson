@@ -22,8 +22,7 @@ fn hashes(names: Vec<str>) -> Vec<u64> {
     out
 }
 
-fn dump_table(mut b: std.bytes.Bytes) {
-    let table = minecraft.overworld_biomes.Table.new()
+pub fn dump_table(mut b: std.bytes.Bytes, table: minecraft.overworld_biomes.Table) {
     let names = hashes(table.names)
     for e in table.entries {
         let hash = names[e.value]
@@ -62,6 +61,13 @@ fn dump_world(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, mut s
 {
     let l = minecraft.density_json.Loader.new(root, seed)
     let biomes = minecraft.biome.Biomes.overworld(mut l, settings, seed)?
+    dump_samples(mut b, l.graph, biomes, seed, 400000, 60000, mut seen)
+}
+
+pub fn dump_samples(
+    mut b: std.bytes.Bytes, g: minecraft.density.Graph, biomes: minecraft.biome.Biomes, seed: i64, quarts: i32, chunks: i32,
+    mut seen: Map<str, u64>,
+) {
     let names: Vec<str> = []
     for e in biomes.list { names.push(e.name.clone()) }
     let codes = hashes(names)
@@ -72,13 +78,13 @@ fn dump_world(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, mut s
     let points = minecraft.density.Context.new(false)
     let hash: u64 = 0
     for n in 0..20000u64 {
-        let x = r.next_int_between_inclusive(-400000, 400000)
+        let x = r.next_int_between_inclusive(-quarts, quarts)
         let y = r.next_int_between_inclusive(-20, 84)
-        let z = r.next_int_between_inclusive(-400000, 400000)
+        let z = r.next_int_between_inclusive(-quarts, quarts)
         let id = if n % 2 == 0 {
-            biomes.sample_quart(l.graph, mut points, x, y, z)
+            biomes.sample_quart(g, mut points, x, y, z)
         } else {
-            biomes.sample_block(l.graph, mut points, x, y * 4, z)
+            biomes.sample_block(g, mut points, x, y * 4, z)
         }
         counts[id] = counts[id] + 1
         hash = minecraft.parity.mix(hash, codes[id])
@@ -89,13 +95,13 @@ fn dump_world(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, mut s
     }
     for _ in 0..30u64 {
         let c = minecraft.density.Context.new(true)
-        let chunk_x = r.next_int_between_inclusive(-60000, 60000)
-        let chunk_z = r.next_int_between_inclusive(-60000, 60000)
+        let chunk_x = r.next_int_between_inclusive(-chunks, chunks)
+        let chunk_z = r.next_int_between_inclusive(-chunks, chunks)
         for z in 0..4i32 {
             for x in 0..4i32 {
                 hash = 0
                 for y in -19..=83i32 {
-                    let id = biomes.at_quart(l.graph, mut c, chunk_x * 4 + x, y, chunk_z * 4 + z)
+                    let id = biomes.at_quart(g, mut c, chunk_x * 4 + x, y, chunk_z * 4 + z)
                     counts[id] = counts[id] + 1
                     hash = minecraft.parity.mix(hash, codes[id])
                 }
@@ -107,7 +113,7 @@ fn dump_world(mut b: std.bytes.Bytes, root: str, settings: str, seed: i64, mut s
             let x = chunk_x * 16 + r.next_int_between_inclusive(-3, 18)
             let y = r.next_int_between_inclusive(-70, 325)
             let z = chunk_z * 16 + r.next_int_between_inclusive(-3, 18)
-            hash = minecraft.parity.mix(hash, codes[biomes.at_block(l.graph, mut c, x, y, z)])
+            hash = minecraft.parity.mix(hash, codes[biomes.at_block(g, mut c, x, y, z)])
             if n % 10 == 9 {
                 minecraft.parity.line(mut b, "biome_block", hash)
                 hash = 0
@@ -138,12 +144,7 @@ fn dump_zoom(mut b: std.bytes.Bytes, seed: i64) {
     }
 }
 
-fn dump_temperatures(mut b: std.bytes.Bytes, root: str)
-    needs { std.sys.Fs }
-    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
-{
-    let l = minecraft.density_json.Loader.new(root, 0)
-    let biomes = minecraft.biome.Biomes.overworld(mut l, "minecraft:overworld", 0)?
+pub fn dump_temperatures(mut b: std.bytes.Bytes, biomes: minecraft.biome.Biomes) {
     let r = minecraft.random.RandomSource.xoroshiro(5)
     for id in 0..biomes.list.len() {
         minecraft.parity.line(mut b, "precipitation", if biomes.list[id].has_precipitation { 1 } else { 0 })
@@ -178,7 +179,7 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    dump_table(mut b)
+    dump_table(mut b, minecraft.overworld_biomes.Table.new())
     let zoom = minecraft.biome.obfuscate_seed(0)
     for p in ZOOM_TIES {
         let q = minecraft.biome.zoomed(zoom, p[0], p[1], p[2])
@@ -191,5 +192,6 @@ pub fn dump(mut b: std.bytes.Bytes, root: str)
     }
     let names = seen.keys()
     for name in names { minecraft.parity.line(mut b, "seen_$name", seen.lookup(name) ?? 0) }
-    dump_temperatures(mut b, root)?
+    let l = minecraft.density_json.Loader.new(root, 0)
+    dump_temperatures(mut b, minecraft.biome.Biomes.overworld(mut l, "minecraft:overworld", 0)?)
 }

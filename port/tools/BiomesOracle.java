@@ -83,18 +83,25 @@ class BiomesOracle {
 
     static class World {
         final RandomState state;
-        final MultiNoiseBiomeSource source;
+        final BiomeSource source;
         final NoiseBasedChunkGenerator generator;
         final PalettedContainerFactory factory;
         final Method create;
+        final LevelHeightAccessor heights;
         final ThreadLocal<?> last;
         final Map<ChunkPos, ProtoChunk> chunks = new HashMap<>();
 
         World(HolderLookup.Provider lookup, Holder<MultiNoiseBiomeSourceParameterList> preset, String name, long seed) throws Exception {
+            this(lookup, MultiNoiseBiomeSource.createFromPreset(preset), lastResult(preset.value().parameters()), name, LevelHeightAccessor.create(-64, 384), seed);
+        }
+
+        World(HolderLookup.Provider lookup, BiomeSource source, ThreadLocal<?> last, String name, LevelHeightAccessor heights, long seed) throws Exception {
+            this.source = source;
+            this.last = last;
+            this.heights = heights;
             Holder<NoiseGeneratorSettings> settings = lookup.lookupOrThrow(Registries.NOISE_SETTINGS)
                 .getOrThrow(ResourceKey.create(Registries.NOISE_SETTINGS, Identifier.parse(name)));
             state = RandomState.create(lookup.lookupOrThrow(Registries.NOISE), seed, settings.value());
-            source = MultiNoiseBiomeSource.createFromPreset(preset);
             generator = new NoiseBasedChunkGenerator(source, settings);
             IdMapper<Holder<Biome>> ids = new IdMapper<>();
             source.possibleBiomes().forEach(ids::add);
@@ -103,12 +110,11 @@ class BiomesOracle {
                 Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState(), null, Strategy.createForBiomes(ids), plains, null);
             create = ChunkGenerator.class.getDeclaredMethod("doCreateBiomes", Blender.class, RandomState.class, ChunkAccess.class);
             create.setAccessible(true);
-            last = lastResult(preset.value().parameters());
         }
 
         Holder<Biome> stored(int x, int y, int z) {
             ProtoChunk chunk = chunks.computeIfAbsent(new ChunkPos(x >> 2, z >> 2), pos -> {
-                ProtoChunk c = new ProtoChunk(pos, UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), factory, null);
+                ProtoChunk c = new ProtoChunk(pos, UpgradeData.EMPTY, heights, factory, null);
                 last.remove();
                 try {
                     create.invoke(generator, Blender.empty(), state, c);
@@ -122,7 +128,9 @@ class BiomesOracle {
         }
     }
 
-    static void world(World w, long seed, Map<String, Long> seen) {
+    static void world(World w, long seed, Map<String, Long> seen) { world(w, seed, 400000, 60000, seen); }
+
+    static void world(World w, long seed, int quarts, int chunks, Map<String, Long> seen) {
         long zoom = BiomeManager.obfuscateSeed(seed);
         Oracle.line("zoom_seed", zoom);
         RandomSource r = Oracle.source(false, seed);
@@ -131,9 +139,9 @@ class BiomesOracle {
         BiomeManager sampled = new BiomeManager(uncached, zoom);
         long hash = 0;
         for (int n = 0; n < 20000; n++) {
-            int x = r.nextIntBetweenInclusive(-400000, 400000);
+            int x = r.nextIntBetweenInclusive(-quarts, quarts);
             int y = r.nextIntBetweenInclusive(-20, 84);
-            int z = r.nextIntBetweenInclusive(-400000, 400000);
+            int z = r.nextIntBetweenInclusive(-quarts, quarts);
             Holder<Biome> biome = n % 2 == 0 ? uncached.getNoiseBiome(x, y, z) : sampled.getBiome(new BlockPos(x, y * 4, z));
             seen.merge(name(biome), 1L, Long::sum);
             hash = hash * 31 + code(biome);
@@ -144,8 +152,8 @@ class BiomesOracle {
         }
         BiomeManager manager = new BiomeManager(w::stored, zoom);
         for (int i = 0; i < 30; i++) {
-            int chunkX = r.nextIntBetweenInclusive(-60000, 60000);
-            int chunkZ = r.nextIntBetweenInclusive(-60000, 60000);
+            int chunkX = r.nextIntBetweenInclusive(-chunks, chunks);
+            int chunkZ = r.nextIntBetweenInclusive(-chunks, chunks);
             for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) {
                 hash = 0;
                 for (int y = -19; y <= 83; y++) {

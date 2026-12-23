@@ -1,13 +1,69 @@
 // Draws a vertical slice of generated terrain as a BMP picture, one pixel per block.
 // Arguments: the game's data folder, the seed, the output file, then optionally the first chunk x, the block z and the width in chunks.
+// --dimension and --preset choose the terrain, as in minecraft.options.
 namespace minecraft.slice
 
-fn color(b: minecraft.block.State, y: i32) -> [u8; 3] {
-    if b == minecraft.block.AIR { return if y >= 63 { [235, 206, 160] } else { [38, 30, 30] } }
-    if b == minecraft.block.WATER { return [200, 105, 45] }
-    if b == minecraft.block.LAVA { return [30, 110, 245] }
-    let shade = (95 + (y + 64) / 6).to_u8()
-    [shade, shade, shade]
+const UNKNOWN: u32 = 0xE040E0
+
+fn color(name: str) -> u32 {
+    let colon = name.find(":") ?? 0
+    match name[colon + 1..name.len()] {
+        "stone" => 0x7F7F7F,
+        "deepslate" => 0x4A4A50,
+        "bedrock" => 0x1E1E1E,
+        "granite" => 0x9A6A58,
+        "tuff" => 0x66695F,
+        "calcite" => 0xE2E3DE,
+        "water" => 0x2D69C8,
+        "lava" => 0xF56E1E,
+        "ice" => 0x9CC4F5,
+        "packed_ice" => 0x7FA8EE,
+        "snow_block" => 0xFAFEFE,
+        "powder_snow" => 0xE4F0F2,
+        "grass_block" => 0x5FAE3C,
+        "dirt" => 0x86603F,
+        "coarse_dirt" => 0x6E4D32,
+        "podzol" => 0x5E3F18,
+        "mycelium" => 0x85707A,
+        "mud" => 0x3D3A41,
+        "gravel" => 0x8E8783,
+        "sand" => 0xE0D39F,
+        "sandstone" => 0xCFBE85,
+        "red_sand" => 0xC5692A,
+        "red_sandstone" => 0xA9551C,
+        "terracotta" => 0x985E44,
+        "white_terracotta" => 0xD2B2A1,
+        "light_gray_terracotta" => 0x876B62,
+        "orange_terracotta" => 0xA25426,
+        "yellow_terracotta" => 0xBA8524,
+        "brown_terracotta" => 0x4D3324,
+        "red_terracotta" => 0x8F3D2F,
+        "cinnabar" => 0xB23A3A,
+        "sulfur" => 0xDCD04A,
+        "copper_ore" => 0x7C8F72,
+        "raw_copper_block" => 0xC06A4A,
+        "deepslate_iron_ore" => 0x8F7A6B,
+        "raw_iron_block" => 0xD0A583,
+        "netherrack" => 0x7A2F2F,
+        "soul_sand" => 0x54402F,
+        "soul_soil" => 0x453425,
+        "basalt" => 0x5A5A60,
+        "blackstone" => 0x2E2630,
+        "crimson_nylium" => 0xC01F2E,
+        "nether_wart_block" => 0x99100F,
+        "warped_nylium" => 0x1FA08A,
+        "warped_wart_block" => 0x177A78,
+        "end_stone" => 0xDDE0A5,
+        _ => UNKNOWN,
+    }
+}
+
+fn background(dimension: str, y: i32) -> u32 {
+    match dimension {
+        "minecraft:the_nether" => 0x2A0C0C,
+        "minecraft:the_end" => 0x15101F,
+        _ => if y >= 63 { 0xA0CEEB } else { 0x1E1E26 },
+    }
 }
 
 fn option(args: Vec<str>, i: u64, fallback: i64) -> i64 fails { std.Malformed } {
@@ -22,29 +78,40 @@ fn header(width: i32, height: i32, size: u32) -> std.bytes.Bytes {
     b
 }
 
-fn draw(g: minecraft.generator.Generator, first: i32, z: i32, count: i32) -> std.bytes.Bytes {
+fn draw(mut t: minecraft.terrain.Terrain, dimension: str, first: i32, z: i32, count: i32) -> std.bytes.Bytes {
     let chunks: Vec<minecraft.chunk.Chunk> = []
-    for i in 0..count { chunks.push(g.fill(first + i, z >> 4)) }
+    for i in 0..count {
+        let minecraft.terrain.Column { chunk, .. } = t.generate(first + i, z >> 4)
+        chunks.push(move chunk)
+    }
+    let g: view minecraft.generator.Generator = t.generator
+    let colors: Vec<u32> = []
+    for block in g.states.blocks { colors.push(color(block.name)) }
     let b = header(count * 16, g.height, (count * 16 * 3 * g.height).to_u32())
     for y in g.min_y..g.min_y + g.height {
         for i in 0..chunks.len() {
             for x in 0..16i32 {
-                let rgb = color(chunks[i].get(x, y, z & 15), y)
-                for k in 0..3u64 { b.push_byte(rgb[k]) }
+                let state = chunks[i].get(x, y, z & 15)
+                let rgb = if state == minecraft.block.AIR { background(dimension, y) } else { colors[g.states.block(state)] }
+                for shift in [0u32, 8, 16] { b.push_byte(((rgb >> shift) & 255).to_u8()) }
             }
         }
     }
     b
 }
 
-pub fn run(args: Vec<str>)
+pub fn run(all: Vec<str>)
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
+    let minecraft.options.Options { plain: args, dimensions, preset } = minecraft.options.Options.read(all)?
+    if args.len() < 3 || args.len() > 6 { fail std.Malformed { at: args.len() } }
+    if dimensions.len() > 1 { fail minecraft.density_json.Unsupported { what: "several dimensions in one picture" } }
     let seed = option(args, 1, 0)?
     let first = option(args, 3, 0)?.to_i32()
     let z = option(args, 4, 0)?.to_i32()
     let count = option(args, 5, 48)?.to_i32()
-    let g = minecraft.generator.Generator.load(args[0], "minecraft:overworld", seed)?
-    std.sys.Fs.write_atomic(args[2], draw(g, first, z, count))?
+    let id = if dimensions.is_empty() { "minecraft:overworld" } else { dimensions[0].clone() }
+    let t = minecraft.terrain.Terrain.open(args[0], minecraft.dimension.Dimension.read(args[0], preset, id)?, seed)?
+    std.sys.Fs.write_atomic(args[2], draw(mut t, id, first, z, count))?
 }

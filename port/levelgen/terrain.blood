@@ -1,4 +1,4 @@
-// The whole "terrain" step of the Overworld: filling, surface, then carvers, on the real biome map.
+// The whole "terrain" step of a dimension: filling, surface, then carvers, on the real biome map.
 // Structures aren't ported: the ground isn't adapted around villages and other buildings yet.
 namespace minecraft.terrain
 
@@ -15,10 +15,22 @@ pub fn Terrain.load(root: str, settings: str, seed: i64) -> Terrain
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
+    Terrain.open(root, minecraft.dimension.Dimension.of_settings(root, settings)?, seed)?
+}
+
+pub fn Terrain.open(root: str, d: minecraft.dimension.Dimension, seed: i64) -> Terrain
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
+{
     let l = minecraft.density_json.Loader.new(root, seed)
-    let text = l.read("noise_settings", settings)?
+    let text = l.read("noise_settings", d.settings)?
     let g = minecraft.generator.Generator.assemble(mut l, text)?
-    let biomes = minecraft.biome.Biomes.overworld(mut l, settings, seed)?
+    if g.min_y < d.min_y || g.min_y + g.height > d.min_y + d.height {
+        fail minecraft.density_json.Unsupported { what: "terrain taller than ${d.id}" }
+    }
+    g.world_min_y = d.min_y
+    g.world_height = d.height
+    let biomes = minecraft.biome.Biomes.open(mut l, d.settings, d.layout, seed, d.min_y, d.height)?
     let carvers = minecraft.carver.Carvers.load(l, mut g.states, biomes.list, seed)?
     let minecraft.density_json.Loader { graph, .. } = move l
     g.graph = move graph
