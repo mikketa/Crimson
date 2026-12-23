@@ -73,6 +73,10 @@ pub fn Recipes.least_height(r: Recipes, feature: u64) -> i32 {
     if r.features[feature] is .Tree(i) { r.woods.trees[i].base_height } else { 0 }
 }
 
+pub fn Recipes.cap_radius(r: Recipes, feature: u64) -> i32 {
+    if r.features[feature] is .HugeMushroom(i) { r.woods.mushrooms[i].radius } else { 0 }
+}
+
 fn Recipes.raise_tree(
     r: Recipes, mut l: minecraft.level.Level, mut random: minecraft.random.RandomSource, t: Tree, origin: minecraft.pos.Pos, mut g: TreeGrowth,
 ) -> bool {

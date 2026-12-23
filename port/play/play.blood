@@ -4,9 +4,10 @@
 //   `tick` with the player and whether each button is held: it digs, places again every 4 ticks, then runs the world's ticks and light,
 //   `world.changed` lists the blocks to draw again and `world.events` what broke, dropped, fell or gave experience. Empty both after reading.
 // `target` is the block in sight, `crack` how far its breaking is, from 0 to 9. `inventory` holds 36 slots, the hotbar first; `pick_up` fills it.
-// Items and falling blocks become entities in the game, and entities aren't ported: here they are only events, and what falls is gone.
+// The world lives alone once it has the chunks of the player's surroundings in `world.ticking`: plants, fire, ice and snow. With
+// `world.bodies.awake`, items, falling blocks, orbs and primed TNT are entities; without it they are only events, and what falls is gone.
 // Whatever isn't ported writes the name of its block or item in `world.gaps` when it matters, and leaves the world as it was.
-// Not ported at all: random ticks (growth, decay, spread), what entities do, menus, and tools used on blocks, such as stripping a log.
+// Not ported at all: creatures, the weather cycle, and menus, which are in minecraft.menu.
 namespace minecraft.play
 
 const USE_PAUSE: i32 = 4
@@ -132,24 +133,39 @@ pub fn Play.use_on(mut g: Play, player: minecraft.player.Player, hit: minecraft.
     if stack.is_empty() { return .Passed }
     let name = g.world.items.name(stack.item)
     if name == "lily_pad" || name == "frogspawn" { return .Passed }
-    if g.world.items.is_tool(stack) {
-        if !name.ends_with("_sword") && name != "mace" && name != "trident" { g.world.lack(name) }
-        return .Passed
+    if g.world.items.block(stack.item).is_none() {
+        let used = g.world.use_item(stack, hit, gaze)
+        if used == .Done { g.inventory.wear(g.world.items, slot, g.creative) }
+        return used
     }
-    if name == "bone_meal" { g.world.lack(name) }
-    if g.world.items.block(stack.item).is_none() { return .Passed }
     if !g.world.place(stack.item, hit, gaze) { return .Failed }
     g.spend(slot)
     .Done
 }
 
-fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
+fn Play.use_bucket(mut g: Play, player: minecraft.player.Player, slot: u64, name: str) -> bool {
+    let hit = g.sight(player, if name == "bucket" { .Sources } else { .Ignored })
+    if hit.missed { return false }
+    let p = minecraft.pos.at(hit.pos.x, hit.pos.y, hit.pos.z)
+    if name == "bucket" {
+        let filled = g.world.fill_bucket(p, g.creative) ?? return false
+        let rest = g.inventory.trade(g.world.items, slot, g.world.items.stack(filled), g.creative)
+        g.world.throw_back(rest)
+        return true
+    }
+    if !g.world.empty_bucket(name == "water_bucket", hit, player.keys.sneak, g.creative) { return false }
+    if !g.creative { g.inventory.put(slot, g.world.items.stack("bucket")) }
+    true
+}
+
+pub fn Play.use_in_air(mut g: Play, player: minecraft.player.Player, slot: u64) -> bool {
     let stack = g.inventory.get(slot)
     let name = g.world.items.name(stack.item)
-    if name == "trident" || name == "bucket" || name == "snowball" {
+    if name == "trident" || name == "snowball" {
         g.world.lack(name)
         return true
     }
+    if name == "bucket" || name == "water_bucket" || name == "lava_bucket" { return g.use_bucket(player, slot, name) }
     if stack.is_empty() || (name != "lily_pad" && name != "frogspawn") { return false }
     let hit = g.sight(player, .Sources)
     let above = minecraft.phys.Hit { pos: hit.pos.offset(0, 1, 0), ..hit }

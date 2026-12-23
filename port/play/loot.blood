@@ -59,6 +59,7 @@ pub struct Loot {
     named: Map<str, u64>
     lists: Vec<Vec<u64>>
     matching: Vec<Matching>
+    others: Map<str, u64>
 }
 
 fn Loot.read(l: Loot, path: str) -> str
@@ -72,7 +73,7 @@ pub fn Loot.new(root: str, s: minecraft.block.States, mut items: minecraft.items
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let l = Loot { root: root.clone(), tables: [], of_block: [], tests: [.Always, .Never], named: Map.new(), lists: [], matching: [] }
+    let l = Loot { root: root.clone(), tables: [], of_block: [], tests: [.Always, .Never], named: Map.new(), lists: [], matching: [], others: Map.new() }
     let known: Map<str, u64> = Map.new()
     for b in 0..s.blocks.len() {
         let name = s.blocks[b].name[10..s.blocks[b].name.len()].clone()
@@ -84,11 +85,16 @@ pub fn Loot.new(root: str, s: minecraft.block.States, mut items: minecraft.items
         }
         let path = if name.contains("wall_") { name.replace("wall_", "") } else { name }
         if known.lookup(path) is .None {
-            let table = l.table(s, mut items, seed, path)?
+            let table = l.table(s, mut items, seed, "blocks/$path")?
             l.tables.push(move table)
             let _ = known.insert(path.clone(), l.tables.len() - 1)
         }
         l.of_block.push(known.lookup(path))
+    }
+    for name in ["till/rooted_dirt", "carve/pumpkin", "harvest/beehive"] {
+        let table = l.table(s, mut items, seed, name)?
+        l.tables.push(move table)
+        let _ = l.others.insert("minecraft:$name", l.tables.len() - 1)
     }
     l
 }
@@ -105,7 +111,7 @@ fn Loot.table(mut l: Loot, s: minecraft.block.States, mut items: minecraft.items
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {
-    let text = l.read("loot_table/blocks/$name")?
+    let text = l.read("loot_table/$name")?
     let c = std.json.Cursor.new(std.bytes.of_str(text))
     let random = sequence(seed, c.field("random_sequence")?.as_str()?)
     let modifiers = l.modifiers(s, mut items, c)?
@@ -379,8 +385,14 @@ fn Loot.expand(l: Loot, mut random: minecraft.random.RandomSource, e: Entry, b: 
 }
 
 pub fn Loot.roll(mut l: Loot, items: minecraft.items.Items, block: u64, b: Broken) -> Vec<minecraft.items.Stack> {
+    let index = l.of_block[block] ?? return []
+    l.roll_table(items, index, b)
+}
+
+pub fn Loot.other(l: Loot, name: str) -> Option<u64> { l.others.lookup(name) }
+
+pub fn Loot.roll_table(mut l: Loot, items: minecraft.items.Items, index: u64, b: Broken) -> Vec<minecraft.items.Stack> {
     let stacks: Vec<minecraft.items.Stack> = []
-    let index = l.of_block[block] ?? return stacks
     let random = l.tables[index].random.clone()
     let brick = items.find("brick") ?? 0
     for pool in l.tables[index].pools {

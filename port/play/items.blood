@@ -30,7 +30,7 @@ pub const NONE: Stack = Stack { item: 0, count: 0 }
 pub struct Drop { at: minecraft.phys.Vec3, stack: Stack }
 
 @derive(Copy)
-enum Kind { Digger { denied: u64, mines: u64, speed: f32 }, Sword, Shears, Blunt }
+enum Kind { Digger { denied: u64, mines: u64, speed: f32 }, Sword, Shears, Blunt, Lighter }
 
 @derive(Copy)
 struct Tool { kind: Kind, durability: i32 }
@@ -48,7 +48,7 @@ pub struct Items {
 }
 
 fn limit_of(name: str) -> i32 {
-    if name.ends_with("shulker_box") || name.ends_with("cake") || name == "powder_snow_bucket" { return 1 }
+    if name.ends_with("shulker_box") || name.ends_with("cake") || (name.ends_with("_bucket")) { return 1 }
     if name.ends_with("banner") || name.ends_with("sign") || name == "bucket" || name == "snowball" || name == "ender_pearl" || name == "straw_bed" { return 16 }
     if name.ends_with("_bed") { 1 } else { 64 }
 }
@@ -125,6 +125,8 @@ fn Items.add_tools(mut t: Items, root: str, s: minecraft.block.States)
     t.add_tool("shears", .Shears, 238)
     t.add_tool("mace", .Blunt, 500)
     t.add_tool("trident", .Blunt, 250)
+    t.add_tool("flint_and_steel", .Lighter, 64)
+    for name in ["water_bucket", "lava_bucket", "fire_charge", "bone_meal", "honeycomb"] { let _ = t.intern(name) }
 }
 
 fn Items.add_tool(mut t: Items, name: str, kind: Kind, durability: i32) {
@@ -160,7 +162,7 @@ pub fn Items.speed(t: Items, held: Stack, state: minecraft.block.State) -> f32 {
         .Digger { denied: _, mines, speed } => if t.sets[mines].contains(state) { speed } else { 1.0 },
         .Sword => if state == t.cobweb { 15.0 } else if t.sets[0].contains(state) { std.f32.MAX } else if t.sets[1].contains(state) { 1.5 } else { 1.0 },
         .Shears => if state == t.cobweb || t.sets[2].contains(state) { 15.0 } else if t.sets[3].contains(state) { 5.0 } else if t.sets[4].contains(state) { 2.0 } else { 1.0 },
-        .Blunt => 1.0,
+        .Blunt | .Lighter => 1.0,
     }
 }
 
@@ -170,7 +172,7 @@ pub fn Items.is_right(t: Items, s: minecraft.block.States, held: Stack, state: m
     match tool.kind {
         .Digger { denied, mines, speed: _ } => !t.sets[denied].contains(state) && t.sets[mines].contains(state),
         .Sword | .Shears => state == t.cobweb,
-        .Blunt => false,
+        .Blunt | .Lighter => false,
     }
 }
 

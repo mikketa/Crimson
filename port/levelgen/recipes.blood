@@ -425,7 +425,7 @@ fn Recipes.rule_list(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.C
     r.lists.len() - 1
 }
 
-fn Recipes.provider(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
+pub fn Recipes.provider(mut r: Recipes, mut l: minecraft.level.Level, c: std.json.Cursor) -> u64
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, minecraft.density_json.Unsupported }
 {

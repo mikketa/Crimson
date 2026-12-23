@@ -46,9 +46,25 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
     let state = w.get(p)
     let name = w.short_name(state)
     let family = w.family(state)
-    if !c.main && name != "flower_pot" && family != "redstone_ore" { return .Passed }
     let empty = c.held == 0
     let held = w.items.name(c.held)
+    let slot = if c.main { hand.selected } else { minecraft.inventory.OFFHAND }
+    let lights = held == "flint_and_steel" || held == "fire_charge"
+    if name == "tnt" && lights {
+        let turn = w.level.random.next_double() * 6.2831854820251465
+        w.events.push(.Primed { at: p, turn: turn })
+        w.charge(p, turn, false, true)
+        let _ = w.set(p, minecraft.block.AIR, 11)
+        hand.wear(w.items, slot, c.creative)
+        return .Done
+    }
+    if name.ends_with("cauldron") && held.ends_with("bucket") { return w.use_cauldron(state, p, held, mut hand, slot, c.creative) }
+    if held == "shears" && (name == "pumpkin" || (family == "beehive" && w.is(state, "honey_level", "5"))) {
+        if name == "pumpkin" { w.carve(state, p, c, hand.get(slot)) } else { w.shear_hive(state, p, hand.get(slot)) }
+        hand.wear(w.items, slot, c.creative)
+        return .Done
+    }
+    if !c.main && name != "flower_pot" && family != "redstone_ore" { return .Passed }
     match w.act(state) {
         .Door { by_hand } => return if by_hand { w.swing(state, p, 10) } else { .Passed },
         .Trapdoor { by_hand } => return if by_hand { w.swing(state, p, 2) } else { .Passed },
@@ -87,7 +103,6 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
     if name == "flower_pot" {
         let potted = w.pot_for(c.held) ?? return if c.main { .Consumed } else { .Passed }
         let _ = w.set(p, potted)
-        let slot = if c.main { hand.selected } else { minecraft.inventory.OFFHAND }
         let stack = hand.get(slot)
         if !c.creative { hand.put(slot, minecraft.items.Stack { count: stack.count - 1, ..stack }) }
         return .Done
@@ -161,14 +176,13 @@ pub fn World.use_block(mut w: World, p: minecraft.pos.Pos, c: Click, mut hand: m
         "crafting_table" | "cartography_table" | "enchanting_table" | "smithing_table" | "beacon" | "loom" | "moving_piston" => w.gap(state),
         "test_instance_block" => if c.gaze.operator { w.gap(state) } else { .Passed },
         "sweet_berry_bush" => if w.number(state, "age") > 1 { w.gap(state) } else { .Passed },
-        "pumpkin" => if held == "shears" { w.gap(state) } else { .Passed },
         "cauldron" | "water_cauldron" | "powder_snow_cauldron" | "lava_cauldron" => {
-            if held == "powder_snow_bucket" { return w.gap(state) }
+            if name == "water_cauldron" && held == "glass_bottle" { w.missing(state) }
             if name == "water_cauldron" && (held.ends_with("shulker_box") || held.ends_with("banner")) { w.missing(state) }
             .Passed
         },
         _ => {
-            if name.ends_with("candle_cake") { return if c.creative || (empty && w.on(state, "lit") && c.hit.at.y - p.y.to_f64() > 0.5) { w.gap(state) } else { .Passed } }
+            if name.ends_with("candle_cake") { return if lights { .Passed } else if c.creative || (empty && w.on(state, "lit") && c.hit.at.y - p.y.to_f64() > 0.5) { w.gap(state) } else { .Passed } }
             .Passed
         },
     }

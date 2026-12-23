@@ -37,7 +37,7 @@ fn read_growth(mut l: minecraft.level.Level, c: std.json.Cursor) -> Growth
     }
 }
 
-fn shuffle<T: std.Copy>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
+pub fn shuffle<T: std.Copy>(mut list: Vec<T>, mut random: minecraft.random.RandomSource) {
     for done in 0..list.len() {
         let size = list.len() - done
         if size < 2 { return }
@@ -46,7 +46,7 @@ fn shuffle<T: std.Copy>(mut list: Vec<T>, mut random: minecraft.random.RandomSou
     }
 }
 
-fn shuffled_sides(mut random: minecraft.random.RandomSource) -> Vec<u64> {
+pub fn shuffled_sides(mut random: minecraft.random.RandomSource) -> Vec<u64> {
     let sides: Vec<u64> = [0, 1, 2, 3, 4, 5]
     shuffle(mut sides, mut random)
     sides

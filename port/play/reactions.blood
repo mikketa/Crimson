@@ -1,7 +1,6 @@
 // What each block does when it is placed or removed, when a block beside it changes, and when its tick comes.
 // `acts_of` gives every block its part. A `Gap` is a block whose reaction isn't ported: it stays as it is and its name goes to `gaps`.
-// Not ported: pistons, comparators, dispensers, droppers, crafters, tripwires, sculk, shelves, frosted ice, golems, primed TNT, the spread
-// of fire, nether portals, eggs that hatch, creaking hearts, and all that entities do to blocks.
+// Not ported: pistons, comparators, dispensers, droppers, crafters, tripwires, sculk, shelves, golems, creaking hearts and sniffer eggs.
 namespace minecraft.living
 
 const HEAVY_TICKS: i32 = 2
@@ -54,13 +53,14 @@ pub enum Act {
     Portal
     Ghast
     Gap
+    Golem
 }
 
 @derive(Copy)
 pub enum Source { Nothing, Always, Held, Below, BelowRail, Torch, WallTorch, Wire, Diode, Behind, Level, Sculk, Gap }
 
 @derive(Copy)
-struct Sets { fire: u64, washed: u64, rises: u64, sinks: u64, melts: u64 }
+struct Sets { fire: u64, washed: u64, rises: u64, sinks: u64, melts: u64, copper: u64 }
 
 fn Sets.new(mut t: minecraft.traits.Traits, s: minecraft.block.States) -> Sets
     needs { std.sys.Fs }
@@ -68,7 +68,7 @@ fn Sets.new(mut t: minecraft.traits.Traits, s: minecraft.block.States) -> Sets
 {
     Sets {
         fire: t.tag(s, "fire")?, washed: t.tag(s, "washed_away_by_fluids")?, rises: t.tag(s, "enables_bubble_column_push_up")?
-        sinks: t.tag(s, "enables_bubble_column_drag_down")?, melts: t.tag(s, "ice_melts_when_destroyed_above")?
+        sinks: t.tag(s, "enables_bubble_column_drag_down")?, melts: t.tag(s, "ice_melts_when_destroyed_above")?, copper: t.tag(s, "copper")?
     }
 }
 
@@ -131,7 +131,8 @@ fn acts_of(s: minecraft.block.States) -> Vec<Act> {
                 "closed_eyeblossom" => .Blossom { open: false },
                 "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => .Cauldron,
                 "big_dripleaf_stem" | "twisting_vines_plant" | "weeping_vines_plant" => .Fragile,
-                "frogspawn" | "carved_pumpkin" | "jack_o_lantern" => .Gap,
+                "frogspawn" => .Gap,
+                "carved_pumpkin" | "jack_o_lantern" => .Golem,
                 _ => if name.ends_with("_concrete_powder") { .Falls { delay: HEAVY_TICKS } } else if name.contains("coral") && !name.starts_with("dead_") {
                     .Coral { dead: s.intern("dead_$name") }
                 } else { .Nothing },
@@ -177,9 +178,18 @@ fn World.placed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos
             w.ask(p, state, delay)
         },
         .Tnt => if fresh { w.set_off(p) },
+        .Golem => if fresh && w.near_golem(p) { w.missing(state) },
         .Gap => w.missing(state),
         _ => (),
     }
+}
+
+fn World.near_golem(w: World, p: minecraft.pos.Pos) -> bool {
+    for d in minecraft.pos.DIRECTIONS {
+        let state = w.get(p.plus(d))
+        if w.named_like(state, "snow_block") || w.named_like(state, "iron_block") || w.level.traits.has(w.sets.copper, state) { return true }
+    }
+    false
 }
 
 fn World.removed(mut w: World, state: minecraft.block.State, p: minecraft.pos.Pos, moved: bool) {

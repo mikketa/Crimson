@@ -36,7 +36,7 @@ pub struct Forest {
     blooms: Vec<Vec<u64>>
 }
 
-enum Habit { Tree, Mushroom, Fungus, Plants }
+enum Habit { Tree, Mushroom, Plants }
 
 fn read_feature(mut r: minecraft.recipes.Recipes, mut l: minecraft.level.Level, name: str) -> u64
     needs { std.sys.Fs }
@@ -141,11 +141,10 @@ fn blooms_of(root: str, mut r: minecraft.recipes.Recipes, mut l: minecraft.level
     out
 }
 
-fn Habit.flags(h: Habit, first: bool, marked: bool, vine: bool) -> u32 {
+fn Habit.flags(h: Habit, marked: bool) -> u32 {
     match h {
         .Tree => if marked { 2 } else { 19 },
         .Mushroom => 3,
-        .Fungus => if first { 260 } else if vine { 2 } else { 3 },
         .Plants => 2,
     }
 }
@@ -166,12 +165,10 @@ fn World.grow(mut w: World, feature: u64, p: minecraft.pos.Pos, habit: Habit, pl
             .Asked { .. } => (),
         }
     }
-    let first = true
     for step in steps {
         match step {
             .Set { at, old: _, state, marked } => {
-                let vine = w.level.terrain.generator.states.name(state).starts_with("minecraft:weeping_vines")
-                let _ = w.set(at, state, habit.flags(first, marked, vine))
+                let _ = w.set(at, state, habit.flags(marked))
             },
             .Broken { at, .. } => { let _ = w.destroy(at, true) },
             .Asked { at, state, fluid } => {
@@ -179,9 +176,86 @@ fn World.grow(mut w: World, feature: u64, p: minecraft.pos.Pos, habit: Habit, pl
                 w.ask_again(at, state, fluid, before)
             },
         }
-        first = false
     }
     done
+}
+
+fn World.grow_fungus(mut w: World, feature: u64, origin: minecraft.pos.Pos) {
+    let .HugeFungus(index) = w.forest.recipes.features[feature] else { return }
+    let f = w.forest.recipes.woods.fungi[index]
+    if !w.same(w.get(origin.below()), f.base) { return }
+    let height = 4 + w.roll(10)
+    if w.roll(12) == 0 { height *= 2 }
+    let _ = w.set(origin, minecraft.block.AIR, 260)
+    for y in 0..height {
+        let p = origin.above(y)
+        w.focus(p)
+        if !w.level.terrain.generator.states.replaceable(w.get(p)) && !w.forest.recipes.allows(w.level, f.replaceable, p) { continue }
+        w.clear_way(p)
+        let _ = w.set(p, f.stem)
+    }
+    w.grow_hat(f, origin, height)
+}
+
+fn World.clear_way(mut w: World, p: minecraft.pos.Pos) {
+    if !w.is_air(p.below()) { let _ = w.destroy(p, true) }
+}
+
+fn World.grow_hat(mut w: World, f: minecraft.recipes.HugeFungus, origin: minecraft.pos.Pos, height: i32) {
+    let depth = std.num.min(w.roll(1 + height / 3) + 5, height)
+    let start = height - depth
+    for y in start..=height {
+        let radius: i32 = if y < height - w.roll(3) { 2 } else { 1 }
+        if depth > 8 && y < start + 4 { radius = 3 }
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let p = origin.offset(x, y, z)
+                if !w.level.terrain.generator.states.replaceable(w.get(p)) { continue }
+                w.clear_way(p)
+                let edge_x = x.abs() == radius
+                let edge_z = z.abs() == radius
+                let inside = !edge_x && !edge_z && y != height
+                if y < start + 3 {
+                    if !inside { w.hang_hat(f, p) }
+                } else if inside { w.put_hat(f, p, 0.1, 0.2, 0.1) } else if edge_x && edge_z { w.put_hat(f, p, 0.01, 0.7, 0.083) } else {
+                    w.put_hat(f, p, 0.0005, 0.98, 0.07)
+                }
+            }
+        }
+    }
+}
+
+fn World.put_hat(mut w: World, f: minecraft.recipes.HugeFungus, p: minecraft.pos.Pos, decor: f32, hat: f32, vines: f32) {
+    if w.chance() < decor {
+        let _ = w.set(p, f.decor)
+        return
+    }
+    if w.chance() >= hat { return }
+    let _ = w.set(p, f.hat)
+    if w.chance() < vines && f.vines { w.hang_vines(p.below()) }
+}
+
+fn World.hang_hat(mut w: World, f: minecraft.recipes.HugeFungus, p: minecraft.pos.Pos) {
+    let below = w.same(w.get(p.below()), f.hat)
+    if !below && w.chance().to_f64() >= 0.15 { return }
+    let _ = w.set(p, f.hat)
+    if !below && f.vines && w.roll(11) == 0 { w.hang_vines(p.below()) }
+}
+
+fn World.hang_vines(mut w: World, top: minecraft.pos.Pos) {
+    if !w.is_air(top) { return }
+    let length = 1 + w.roll(5)
+    if w.roll(7) == 0 { length *= 2 }
+    for down in 0..=length {
+        let p = top.below(down)
+        if !w.is_air(p) { continue }
+        if down == length || !w.is_air(p.below()) {
+            let age = 23 + w.roll(3)
+            let _ = w.set(p, w.with(w.default_named("weeping_vines"), "age", "$age"), 2)
+            return
+        }
+        let _ = w.set(p, w.default_named("weeping_vines_plant"), 2)
+    }
 }
 
 fn World.grower(w: World, state: minecraft.block.State) -> u64 {

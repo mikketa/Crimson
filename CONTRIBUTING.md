@@ -134,8 +134,11 @@ To check that our shaders give the same pixels as the client's own:
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
 | [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/player`](port/world/player.blood) | Movement of the local player: walking, jumping, sprinting, sneaking, swimming, climbing, creative flight, block effects | Elytra, vehicles, effects, enchantments |
-| [`play`](port/play/play.blood) | A player who breaks, places and uses blocks: aim, speed and pauses of breaking, hotbar and 36 slots, picking a block | See `play/menus` for armor, menus and crafting |
-| [`play/living`](port/play/living.blood) | Block changes with their flags, neighbor updates in order, heightmaps, light, waiting ticks of blocks and fluids | Random ticks, what entities do |
+| [`play`](port/play/play.blood) | A player who breaks, places and uses blocks: aim, speed and pauses of breaking, hotbar and 36 slots, picking a block, picking up and throwing items | See `play/menus` for armor, menus and crafting |
+| [`play/living`](port/play/living.blood) | Block changes with their flags, neighbor updates in order, heightmaps, light, waiting ticks of blocks and fluids | The weather cycle, spawning of creatures |
+| [`play/growth`](port/play/growth.blood) | Random ticks: crops, trees, leaves, grass, ice, snow, copper, eggs, [fire and lava](port/play/fire.blood), [rain and frost](port/play/weather.blood) | The game's order of chunks, which changes from run to run |
+| [`play/bodies`](port/play/bodies.blood) | Entities that aren't alive: movement, collisions, sections, order of ticks, [items, falling blocks, orbs, primed TNT](port/play/things.blood), [explosions](port/play/explosion.blood), [saving](port/play/body_save.blood) | Portals, tripwires, hoppers, riding |
+| [`play/tools`](port/play/tools.blood) | Axes, shovels, hoes, shears, flint and steel, fire charges, honeycombs, buckets, [bone meal](port/play/bone_meal.blood) | Shields that hold tools back, angry bees |
 | [`play/placing`](port/play/placing.blood) | The state that each block takes from the face, the look and its neighbors, and where it can't go | Tripwire hooks, block entities of placed items |
 | [`play/use`](port/play/use.blood) | Doors, trapdoors, gates, levers, buttons, note blocks, repeaters, candles, pots, buckets | See [below](#blocks-that-dont-react-yet) |
 | [`play/reactions`](port/play/reactions.blood) | Plants and torches that come off, sand that starts to fall, flowing water and lava, rails, redstone wire, torches, repeaters, lamps, observers | See [below](#blocks-that-dont-react-yet) |
@@ -172,12 +175,12 @@ To check that our shaders give the same pixels as the client's own:
 When a player meets one of these, `World.gaps` receives its name and nothing else happens:
 
 - **Machines:** pistons, comparators, dispensers, droppers, crafters, tripwires and their hooks, sculk sensors and shriekers, shelves, command and structure blocks.
-- **Blocks that make or hold entities:** primed TNT, golems and the wither, creaking hearts, silverfish of infested blocks, eggs that hatch, dried ghasts.
-- **Blocks that spread or fade:** fire, frosted ice, Nether portals, potent sulfur.
+- **Blocks that make creatures:** golems and the wither, creaking hearts, silverfish of infested blocks, bees, turtles and other eggs that hatch, dried ghasts.
+- **Blocks that change alone:** potent sulfur, and the zombified piglins of Nether portals.
 - **Right clicks:** menus, beds, signs, food, records, books, compost, berries, respawn anchors, dragon eggs, bundles of candles on cakes, the potion and dye uses of cauldrons.
-- **Items:** axes, shovels, hoes and shears used on blocks, bone meal, empty buckets, tridents and snowballs. What a removed container held is reported too.
+- **Items:** tridents, snowballs, and an axe on a copper golem statue. What a removed container held is reported too.
 
-These aren't ported either, and nothing reports them: random ticks, and the movement of dropped items and falling blocks, which are only events. Items that blocks neither drop nor place, such as flint and steel or full buckets, don't exist yet.
+These aren't ported either, and nothing reports them: buckets of fish, the weather cycle, what falls on living things, and drops made in the middle of a tree or a patch that grows, which come after it. Entities take their random numbers from their id, while the game takes them from the clock.
 
 ## Where the game differs from itself
 

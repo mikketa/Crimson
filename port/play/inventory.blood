@@ -64,6 +64,32 @@ pub fn Inventory.add(mut v: Inventory, items: minecraft.items.Items, stack: mine
     if left.count <= 0 || creative { minecraft.items.NONE } else { left }
 }
 
+fn Inventory.has(v: Inventory, stack: minecraft.items.Stack) -> bool {
+    for slot in v.slots {
+        if !slot.is_empty() && slot.item == stack.item && slot.damage == stack.damage { return true }
+    }
+    v.other_hand.item == stack.item && v.other_hand.damage == stack.damage
+}
+
+pub fn Inventory.trade(
+    mut v: Inventory, items: minecraft.items.Items, slot: u64, gained: minecraft.items.Stack, creative: bool,
+) -> minecraft.items.Stack {
+    if creative { return if v.has(gained) { minecraft.items.NONE } else { v.add(items, gained, true) } }
+    let had = v.get(slot)
+    if had.count <= 1 {
+        v.put(slot, gained)
+        return minecraft.items.NONE
+    }
+    v.put(slot, minecraft.items.Stack { count: had.count - 1, ..had })
+    v.add(items, gained, false)
+}
+
+pub fn Inventory.wear(mut v: Inventory, items: minecraft.items.Items, slot: u64, creative: bool) {
+    let held = v.get(slot)
+    if creative { return }
+    v.put(slot, if items.is_tool(held) { items.worn(held, true) } else { minecraft.items.Stack { count: held.count - 1, ..held } })
+}
+
 fn Inventory.suitable(v: Inventory) -> u64 {
     for i in 0..9u64 {
         let slot = (v.selected + i) % 9
