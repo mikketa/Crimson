@@ -53,8 +53,9 @@ Development builds will have an offline, local-only mode. It will not be include
 | [`levelgen/structure`](port/levelgen/structure.blood) | Where structures start, their pieces and boxes, and the ground they reshape | Structure blocks, mansion layout |
 | [`levelgen/jigsaw`](port/levelgen/jigsaw.blood) | Structures assembled from template pools | |
 | [`world/biome`](port/world/biome.blood) | Biome maps of the three dimensions, temperatures | |
-| [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | Block shapes |
+| [`world`](port/world/chunk.blood) | Block registry with states, light and fluid data, block tags, chunks, world generation heightmaps | |
 | [`world/light`](port/world/light.blood) | Sky and block light of chunks, light after block changes, saved light, shapes that stop light | |
+| [`world/shapes`](port/world/shapes.blood) | Outline and collision shapes of every block state, collisions, ray casts | Collisions with entities and the world border |
 | [`world/save`](port/world/save.blood) | NBT, palettes, region files, world folders | Reading worlds |
 
 ## Rules

@@ -1,0 +1,954 @@
+// The outline, collision and interaction shapes of every block state, and what movement needs to know about each block.
+// A rule gives boxes, in sixteenths of a block, to the states of a family or of blocks that match its conditions.
+//   Targets are families from minecraft.block_families, block names, or names with `*` at one end.
+//   `=` gives boxes to the outline and to the collision, `~` to the outline only, `#` to the collision only, `!` to the interaction.
+// Boxes are drawn for a block that faces north, then turned with the `facing` property; `down` only turns blocks that can also face up.
+// Blocks that fill their space for collisions need no rule.
+// A shape is a grid of cells: an entity that is inside a shape stops at the edges of its cells, so the grid must be the game's.
+// Each box brings its own edges to the grid: halves, quarters or eighths of a block when all its corners are on them.
+// Scaffolding, powder snow and blocks that are shifted by their position are finished by `Shapes.collision` and `Shapes.outline`.
+// Moving pistons and open shulker boxes take their shape from a block entity: they are empty and full here.
+namespace minecraft.shapes
+
+const RULES: str = """
+    sapling ~ 2,0,2>14,12,14
+    mangrove_propagule hanging=false ~ 7,0,7>9,16,9
+    mangrove_propagule hanging=true age=0 ~ 7,13,7>9,16,9
+    mangrove_propagule hanging=true age=1 ~ 7,10,7>9,16,9
+    mangrove_propagule hanging=true age=2 ~ 7,7,7>9,16,9
+    mangrove_propagule hanging=true age=3 ~ 7,3,7>9,16,9
+    mangrove_propagule hanging=true age=4 ~ 7,0,7>9,16,9
+    bed = 0,3,0>16,9,16
+    bed part=head = 0,0,0>3,3,3 13,0,0>16,3,3
+    bed part=foot = 0,0,13>3,3,16 13,0,13>16,3,16
+    straw_bed = 0,0,0>16,4,16
+    straw_bed part=head = 0,4,0>16,5,8
+    straight_rail|rail ~ 0,0,0>16,2,16
+    straight_rail|rail shape=ascending_east|ascending_west|ascending_north|ascending_south ~ 0,2,0>16,8,16
+    piston extended=true = 0,0,4>16,16,16
+    piston_head = 0,0,0>16,16,4
+    piston_head short=true = 6,6,4>10,10,16
+    piston_head short=false = 6,6,4>10,10,20
+    cobweb|tall_grass|double_plant|end_gateway|kelp_plant|honey_block|powder_snow|sculk_shrieker|firefly_bush|soul_sand ~ 0,0,0>16,16,16
+    short_grass|fern|dead_bush|warped_roots|crimson_roots|small_dripleaf ~ 2,0,2>14,13,14
+    bush|red_shrub ~ 0,0,0>16,13,16
+    short_dry_grass ~ 2,0,2>14,10,14
+    tall_dry_grass ~ 1,0,1>15,16,15
+    nether_sprouts ~ 2,0,2>14,3,14
+    structure_void ~ 5,5,5>11,11,11
+    soul_fire ~ 0,0,0>16,1,16
+    seagrass ~ 2,0,2>14,12,14
+    tall_seagrass ~ 2,0,2>14,16,14
+    stairs half=bottom = 0,0,0>16,8,16
+    stairs half=top = 0,8,0>16,16,16
+    stairs shape=straight|inner_left|inner_right = 0,0,0>16,16,8
+    stairs shape=inner_left = 0,0,8>8,16,16
+    stairs shape=inner_right = 8,0,8>16,16,16
+    stairs shape=outer_left = 0,0,0>8,16,8
+    stairs shape=outer_right = 8,0,0>16,16,8
+    slab type=bottom = 0,0,0>16,8,16
+    slab type=top = 0,8,0>16,16,16
+    dandelion|golden_dandelion|torchflower|poppy|blue_orchid|allium|azure_bluet|red_tulip|orange_tulip|white_tulip|pink_tulip|oxeye_daisy|cornflower|wither_rose|lily_of_the_valley|open_eyeblossom|closed_eyeblossom ~ 5,0,5>11,10,11
+    brown_mushroom|red_mushroom ~ 5,0,5>11,6,11
+    warped_fungus|crimson_fungus ~ 4,0,4>12,9,12
+    weeping_vines_plant|cave_vines|cave_vines_plant ~ 1,0,1>15,16,15
+    twisting_vines_plant ~ 4,0,4>12,16,12
+    weeping_vines ~ 4,9,4>12,16,12
+    twisting_vines ~ 4,0,4>12,15,12
+    spore_blossom ~ 2,13,2>14,16,14
+    frogspawn ~ 0,0,0>16,1.5,16
+    cactus_flower ~ 1,0,1>15,12,15
+    end_portal ~ 0,6,0>16,12,16
+    torch|soul_torch|copper_torch|redstone_torch ~ 6,0,6>10,10,10
+    *wall_torch ~ 5.5,3,11>10.5,13,16
+    attached_* ~ 6,0,0>10,10,10
+    shelf = 0,0,13>16,16,16 0,0,11>16,4,16 0,12,11>16,16,16
+    fire|vine|multiface|glow_lichen north=true ~ 0,0,0>16,16,1
+    fire|vine|multiface|glow_lichen south=true ~ 0,0,15>16,16,16
+    fire|vine|multiface|glow_lichen west=true ~ 0,0,0>1,16,16
+    fire|vine|multiface|glow_lichen east=true ~ 15,0,0>16,16,16
+    fire|vine|multiface|glow_lichen up=true ~ 0,15,0>16,16,16
+    multiface|glow_lichen down=true ~ 0,0,0>16,1,16
+    fire north=false south=false west=false east=false up=false ~ 0,0,0>16,1,16
+    vine north=false south=false west=false east=false up=false ~ 0,0,0>16,16,16
+    multiface|glow_lichen north=false south=false west=false east=false up=false down=false ~ 0,0,0>16,16,16
+    chest|ender_chest = 1,0,1>15,14,15
+    chest type=left = 15,0,1>16,14,15
+    chest type=right = 0,0,1>1,14,15
+    redstone_wire ~ 3,0,3>13,1,13
+    redstone_wire north=side|up ~ 3,0,0>13,1,3
+    redstone_wire south=side|up ~ 3,0,13>13,1,16
+    redstone_wire west=side|up ~ 0,0,3>3,1,13
+    redstone_wire east=side|up ~ 13,0,3>16,1,13
+    redstone_wire north=up ~ 3,0,0>13,16,1
+    redstone_wire south=up ~ 3,0,15>13,16,16
+    redstone_wire west=up ~ 0,0,3>1,16,13
+    redstone_wire east=up ~ 15,0,3>16,16,13
+    wheat age=0..7 ~ 0,0,0>16,2,16
+    wheat age=1..7 ~ 0,2,0>16,4,16
+    wheat age=2..7 ~ 0,4,0>16,6,16
+    wheat age=3..7 ~ 0,6,0>16,8,16
+    wheat age=4..7 ~ 0,8,0>16,10,16
+    wheat age=5..7 ~ 0,10,0>16,12,16
+    wheat age=6..7 ~ 0,12,0>16,14,16
+    wheat age=7 ~ 0,14,0>16,16,16
+    carrots|potatoes ~ 0,0,0>16,2,16
+    carrots|potatoes age=1..7 ~ 0,2,0>16,3,16
+    carrots|potatoes age=2..7 ~ 0,3,0>16,4,16
+    carrots|potatoes age=3..7 ~ 0,4,0>16,5,16
+    carrots|potatoes age=4..7 ~ 0,5,0>16,6,16
+    carrots|potatoes age=5..7 ~ 0,6,0>16,7,16
+    carrots|potatoes age=6..7 ~ 0,7,0>16,8,16
+    carrots|potatoes age=7 ~ 0,8,0>16,9,16
+    stem ~ 7,0,7>9,2,9
+    stem age=1..7 ~ 7,2,7>9,4,9
+    stem age=2..7 ~ 7,4,7>9,6,9
+    stem age=3..7 ~ 7,6,7>9,8,9
+    stem age=4..7 ~ 7,8,7>9,10,9
+    stem age=5..7 ~ 7,10,7>9,12,9
+    stem age=6..7 ~ 7,12,7>9,14,9
+    stem age=7 ~ 7,14,7>9,16,9
+    nether_wart ~ 0,0,0>16,5,16
+    nether_wart age=1..3 ~ 0,5,0>16,8,16
+    nether_wart age=2..3 ~ 0,8,0>16,11,16
+    nether_wart age=3 ~ 0,11,0>16,14,16
+    beetroots ~ 0,0,0>16,2,16
+    beetroots age=1..3 ~ 0,2,0>16,4,16
+    beetroots age=2..3 ~ 0,4,0>16,6,16
+    beetroots age=3 ~ 0,6,0>16,8,16
+    sweet_berry_bush age=0 ~ 3,0,3>13,8,13
+    sweet_berry_bush age=1|2 ~ 1,0,1>15,16,15
+    sweet_berry_bush age=3 ~ 0,0,0>16,16,16
+    torchflower_crop ~ 5,0,5>11,6,11
+    torchflower_crop age=1 ~ 5,6,5>11,10,11
+    pitcher_crop half=lower age=0 = 5,-1,5>11,3,11
+    pitcher_crop half=lower age=1..4 = 3,-1,3>13,5,13
+    pitcher_crop half=lower age=1..4 ~ 3,5,3>13,14,13
+    pitcher_crop half=lower age=2..4 ~ 3,14,3>13,16,13
+    pitcher_crop half=upper age=3..4 ~ 3,0,3>13,11,13
+    pitcher_crop half=upper age=4 ~ 3,11,3>13,15,13
+    farmland|dirt_path = 0,0,0>16,15,16
+    enchanting_table = 0,0,0>16,12,16
+    end_portal_frame = 0,0,0>16,13,16
+    end_portal_frame eye=true = 4,13,4>12,16,12
+    sign|banner ~ 4,0,4>12,16,12
+    wall_sign ~ 0,4.5,14>16,12.5,16
+    wall_banner ~ 0,0,14>16,12.5,16
+    hanging_sign rotation=0|8 ~ 1,0,7>15,10,9
+    hanging_sign rotation=4|12 ~ 7,0,1>9,10,15
+    hanging_sign rotation=1..3|5..7|9..11|13..15 ~ 3,0,3>13,16,13
+    wall_hanging_sign = 0,14,6>16,16,10
+    wall_hanging_sign ~ 1,0,7>15,10,9
+    door open=false = 0,0,13>16,16,16
+    door open=true hinge=left = 0,0,0>3,16,16
+    door open=true hinge=right = 13,0,0>16,16,16
+    ladder = 0,0,13>16,16,16
+    trapdoor open=true = 0,0,13>16,16,16
+    trapdoor open=false half=top = 0,13,0>16,16,16
+    trapdoor open=false half=bottom = 0,0,0>16,3,16
+    lever face=floor ~ 5,0,4>11,6,12
+    lever face=wall ~ 5,4,10>11,12,16
+    lever face=ceiling ~ 5,10,4>11,16,12
+    *_button face=floor ~ 5,0,6>11,1,10
+    *_button face=wall ~ 5,6,15>11,10,16
+    *_button face=ceiling ~ 5,15,6>11,16,10
+    *_button face=floor powered=false ~ 5,1,6>11,2,10
+    *_button face=wall powered=false ~ 5,6,14>11,10,15
+    *_button face=ceiling powered=false ~ 5,14,6>11,15,10
+    pressure_plate|weighted_pressure_plate ~ 1,0,1>15,0.5,15
+    pressure_plate powered=false ~ 1,0.5,1>15,1,15
+    weighted_pressure_plate power=0 ~ 1,0.5,1>15,1,15
+    snow ~ 0,0,0>16,2,16
+    snow layers=2..8 = 0,0,0>16,2,16
+    snow layers=2..8 ~ 0,2,0>16,4,16
+    snow layers=3..8 = 0,2,0>16,4,16
+    snow layers=3..8 ~ 0,4,0>16,6,16
+    snow layers=4..8 = 0,4,0>16,6,16
+    snow layers=4..8 ~ 0,6,0>16,8,16
+    snow layers=5..8 = 0,6,0>16,8,16
+    snow layers=5..8 ~ 0,8,0>16,10,16
+    snow layers=6..8 = 0,8,0>16,10,16
+    snow layers=6..8 ~ 0,10,0>16,12,16
+    snow layers=7..8 = 0,10,0>16,12,16
+    snow layers=7..8 ~ 0,12,0>16,14,16
+    snow layers=8 = 0,12,0>16,14,16
+    snow layers=8 ~ 0,14,0>16,16,16
+    cactus = 1,0,1>15,15,15
+    cactus ~ 1,15,1>15,16,15
+    sugar_cane ~ 2,0,2>14,16,14
+    soul_sand # 0,0,0>16,14,16
+    nether_portal axis=x ~ 0,0,6>16,16,10
+    nether_portal axis=z ~ 6,0,0>10,16,16
+    cake = 13,0,1>15,8,15
+    cake bites=0..5 = 11,0,1>13,8,15
+    cake bites=0..4 = 9,0,1>11,8,15
+    cake bites=0..3 = 7,0,1>9,8,15
+    cake bites=0..2 = 5,0,1>7,8,15
+    cake bites=0..1 = 3,0,1>5,8,15
+    cake bites=0 = 1,0,1>3,8,15
+    repeater|comparator = 0,0,0>16,2,16
+    *_fence ~ 6,0,6>10,16,10
+    *_fence north=true ~ 6,0,0>10,16,6
+    *_fence south=true ~ 6,0,10>10,16,16
+    *_fence west=true ~ 0,0,6>6,16,10
+    *_fence east=true ~ 10,0,6>16,16,10
+    *_fence # 6,0,6>10,24,10
+    *_fence north=true # 6,0,0>10,24,6
+    *_fence south=true # 6,0,10>10,24,16
+    *_fence west=true # 0,0,6>6,24,10
+    *_fence east=true # 10,0,6>16,24,10
+    *_bars|*_pane = 7,0,7>9,16,9
+    *_bars|*_pane north=true = 7,0,0>9,16,7
+    *_bars|*_pane south=true = 7,0,9>9,16,16
+    *_bars|*_pane west=true = 0,0,7>7,16,9
+    *_bars|*_pane east=true = 9,0,7>16,16,9
+    chain axis=x = 0,6.5,6.5>16,9.5,9.5
+    chain axis=y = 6.5,0,6.5>9.5,16,9.5
+    chain axis=z = 6.5,6.5,0>9.5,9.5,16
+    fence_gate ~ 0,0,6>16,13,10
+    fence_gate in_wall=false ~ 0,13,6>16,16,10
+    fence_gate open=false # 0,0,6>16,24,10
+    lily_pad = 1,0,1>15,1.5,15
+    flower_pot|potted_* = 5,0,5>11,6,11
+    wall up=true ~ 4,0,4>12,16,12
+    wall north=low|tall ~ 5,0,0>11,14,11
+    wall south=low|tall ~ 5,0,5>11,14,16
+    wall west=low|tall ~ 0,0,5>11,14,11
+    wall east=low|tall ~ 5,0,5>16,14,11
+    wall north=tall ~ 5,14,0>11,16,11
+    wall south=tall ~ 5,14,5>11,16,16
+    wall west=tall ~ 0,14,5>11,16,11
+    wall east=tall ~ 5,14,5>16,16,11
+    wall up=true # 4,0,4>12,24,12
+    wall north=low|tall # 5,0,0>11,24,11
+    wall south=low|tall # 5,0,5>11,24,16
+    wall west=low|tall # 0,0,5>11,24,11
+    wall east=low|tall # 5,0,5>16,24,11
+    brewing_stand = 1,0,1>15,2,15 7,2,7>9,14,9
+    cauldron|layered_cauldron = 0,0,0>4,3,2 0,0,2>2,3,4 12,0,0>16,3,2 14,0,2>16,3,4 0,0,14>4,3,16 0,0,12>2,3,14 12,0,14>16,3,16 14,0,12>16,3,14
+    cauldron|layered_cauldron = 0,3,0>16,4,16 0,4,0>16,16,2 0,4,14>16,16,16 0,4,2>2,16,14 14,4,2>16,16,14
+    cauldron|layered_cauldron ! 2,4,2>14,16,14
+    dragon_egg|decorated_pot = 1,0,1>15,16,15
+    cocoa age=0 = 6,7,1>10,12,5
+    cocoa age=1 = 5,5,1>11,12,7
+    cocoa age=2 = 4,3,1>12,12,9
+    shelf_mushroom age=0 = 3,9,9>5,11,16 5,9,9>13,11,12 11,9,12>13,11,16 5,8,12>11,11,16
+    shelf_mushroom age=1 = 4,6,10>12,11,16 1,8,6>15,11,10 1,8,10>4,11,16 12,8,10>15,11,16
+    tripwire_hook ~ 5,0,10>11,10,16
+    tripwire attached=true ~ 0,1,0>16,2.5,16
+    tripwire attached=false ~ 0,0,0>16,8,16
+    skull|heavy_core = 4,0,4>12,8,12
+    dragon_head ~ 4,8,4>12,8.5,12
+    piglin_head = 3,0,3>13,8,13
+    wall_skull = 4,4,8>12,12,16
+    piglin_wall_head = 3,4,8>13,12,16
+    anvil = 2,0,2>14,4,14 4,4,3>12,5,13 6,5,4>10,10,12 3,10,0>13,16,16
+    daylight_detector = 0,0,0>16,6,16
+    hopper = 0,10,0>16,11,16 0,11,0>2,16,16 14,11,0>16,16,16 2,11,0>14,16,2 2,11,14>14,16,16 4,4,4>12,10,12
+    hopper facing=down = 6,0,6>10,4,10
+    hopper facing=north|south|west|east = 6,4,0>10,8,4
+    hopper ! 2,11,2>14,16,14
+    hopper facing=north|south|west|east ! 6,8,0>10,10,4
+    carpet = 0,0,0>16,1,16
+    rod|lightning_rod = 6,6,0>10,10,16
+    chorus_plant = 3,3,3>13,13,13
+    chorus_plant down=true = 3,0,3>13,3,13
+    chorus_plant up=true = 3,13,3>13,16,13
+    chorus_plant north=true = 3,3,0>13,13,3
+    chorus_plant south=true = 3,3,13>13,13,16
+    chorus_plant west=true = 0,3,3>3,13,13
+    chorus_plant east=true = 13,3,3>16,13,13
+    kelp ~ 0,0,0>16,9,16
+    turtle_egg eggs=1 = 3,0,3>12,7,12
+    turtle_egg eggs=2..4 = 1,0,1>15,7,15
+    sniffer_egg = 1,0,2>15,16,14
+    dried_ghast = 3,0,3>13,10,13
+    *_coral ~ 2,0,2>14,15,14
+    *_coral_fan ~ 2,0,2>14,4,14
+    coral_wall_fan ~ 0,4,5>16,12,16
+    sea_pickle pickles=1 = 6,0,6>10,6,10
+    sea_pickle pickles=2 = 3,0,3>13,6,13
+    sea_pickle pickles=3..4 = 2,0,2>14,6,14
+    sea_pickle pickles=4 = 2,6,2>14,7,14
+    conduit = 5,5,5>11,11,11
+    bamboo_sapling ~ 4,0,4>12,12,12
+    bamboo leaves=none|small ~ 5,0,5>11,16,11
+    bamboo leaves=large ~ 3,0,3>13,16,13
+    bamboo # 6.5,0,6.5>9.5,16,9.5
+    scaffolding ~ 0,14,0>16,16,16 0,0,0>2,14,2 14,0,0>16,14,2 0,0,14>2,14,16 14,0,14>16,14,16
+    scaffolding bottom=true ~ 0,0,0>16,2,16
+    scaffolding|composter ! 0,0,0>16,16,16
+    grindstone face=floor = 2,0,6>4,7,10 12,0,6>14,7,10 2,7,5>4,13,11 12,7,5>14,13,11 4,4,2>12,16,14
+    grindstone face=wall = 2,6,9>4,10,16 12,6,9>14,10,16 2,5,3>4,11,9 12,5,3>14,11,9 4,2,0>12,14,12
+    grindstone face=ceiling = 2,9,6>4,16,10 12,9,6>14,16,10 2,3,5>4,9,11 12,3,5>14,9,11 4,0,2>12,12,14
+    lectern = 0,0,0>16,2,16 4,2,4>12,14,12
+    lectern ~ 0,10,1>16,14,5.333333 0,12,5.333333>16,16,9.666667 0,14,9.666667>16,18,14
+    stonecutter = 0,0,0>16,9,16
+    bell attachment=floor = 0,0,4>16,16,12
+    bell attachment=ceiling|single_wall|double_wall = 4,4,4>12,6,12 5,6,5>11,13,11
+    bell attachment=ceiling = 7,13,7>9,16,9
+    bell attachment=single_wall = 7,13,0>9,15,13
+    bell attachment=double_wall = 7,13,0>9,15,16
+    lantern hanging=true = 5,1,5>11,8,11 6,8,6>10,10,10
+    lantern hanging=false = 5,0,5>11,7,11 6,7,6>10,9,10
+    campfire|soul_campfire = 0,0,0>16,7,16
+    composter = 0,0,0>16,2,16 0,0,0>2,16,16 14,0,0>16,16,16 0,0,0>16,16,2 0,0,14>16,16,16
+    composter level=1..8 ~ 0,2,0>16,3,16
+    composter level=2..8 ~ 0,3,0>16,5,16
+    composter level=3..8 ~ 0,5,0>16,7,16
+    composter level=4..8 ~ 0,7,0>16,9,16
+    composter level=5..8 ~ 0,9,0>16,11,16
+    composter level=6..8 ~ 0,11,0>16,13,16
+    composter level=7..8 ~ 0,13,0>16,15,16
+    honey_block # 1,0,1>15,15,15
+    candle candles=1 = 7,0,7>9,6,9
+    candle candles=2 = 5,0,6>11,6,9
+    candle candles=3 = 5,0,6>10,6,11
+    candle candles=4 = 5,0,5>11,6,10
+    candle_cake = 1,0,1>15,8,15 7,8,7>9,14,9
+    amethyst_cluster = 4,4,13>12,12,16
+    medium_amethyst_bud = 3,3,12>13,13,16
+    large_amethyst_bud = 3,3,11>13,13,16
+    amethyst_c* = 3,3,9>13,13,16
+    sculk_sensor|calibrated_sculk_sensor = 0,0,0>16,8,16
+    sculk_shrieker # 0,0,0>16,8,16
+    copper_golem_statue = 3,0,3>13,14,13
+    speleothem thickness=tip_merge = 5,0,5>11,16,11
+    speleothem thickness=tip vertical_direction=up = 5,0,5>11,11,11
+    speleothem thickness=tip vertical_direction=down = 5,5,5>11,16,11
+    speleothem thickness=frustum = 4,0,4>12,16,12
+    speleothem thickness=middle = 3,0,3>13,16,13
+    speleothem thickness=base = 2,0,2>14,16,14
+    azalea = 0,8,0>16,16,16 6,0,6>10,8,10
+    flower_bed ~ 0,0,0>8,3,8
+    flower_bed flower_amount=2..4 ~ 0,0,8>8,3,16
+    flower_bed flower_amount=3..4 ~ 8,0,0>16,3,16
+    leaf_litter ~ 0,0,0>8,1,8
+    leaf_litter segment_amount=2..4 ~ 0,0,8>8,1,16
+    leaf_litter segment_amount=3..4 ~ 8,0,0>16,1,16
+    big_dripleaf ~ 5,0,9>11,13,15
+    big_dripleaf tilt=none|unstable|partial = 0,11,0>16,13,16
+    big_dripleaf tilt=none|unstable = 0,13,0>16,15,16
+    facing_plant ~ 5,0,9>11,16,15
+    hanging_roots ~ 2,10,2>14,16,14
+    mossy_carpet bottom=true = 0,0,0>16,1,16
+    mossy_carpet bottom=false north=none south=none west=none east=none ~ 0,0,0>16,16,16
+    mossy_carpet north=low|tall ~ 0,0,0>16,10,1
+    mossy_carpet south=low|tall ~ 0,0,15>16,10,16
+    mossy_carpet west=low|tall ~ 0,0,0>1,10,16
+    mossy_carpet east=low|tall ~ 15,0,0>16,10,16
+    mossy_carpet north=tall ~ 0,10,0>16,16,1
+    mossy_carpet south=tall ~ 0,10,15>16,16,16
+    mossy_carpet west=tall ~ 0,10,0>1,16,16
+    mossy_carpet east=tall ~ 15,10,0>16,16,16
+    hanging_moss ~ 1,2,1>15,16,15
+    hanging_moss tip=false ~ 1,0,1>15,2,15
+    """
+
+const SHIFTED: str = "mangrove_propagule bamboo_sapling bamboo pointed_dripstone sulfur_spike dandelion golden_dandelion torchflower poppy blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip pink_tulip oxeye_daisy cornflower wither_rose lily_of_the_valley open_eyeblossom closed_eyeblossom"
+const OUTLINE: u64 = 0
+const COLLISION: u64 = 1
+const INTERACTION: u64 = 2
+
+pub const EMPTY: u16 = 0
+pub const FULL: u16 = 1
+
+@derive(Copy, Eq)
+pub enum Special { None, Shifted, Speleothem, Bamboo, Scaffolding, PowderSnow, MovingPiston }
+
+struct Rule { targets: Vec<str>, conditions: Vec<str>, kind: str, boxes: Vec<minecraft.phys.Aabb> }
+
+struct Applied { masks: Vec<u64>, rule: u64 }
+
+pub struct Shape { x: Vec<f64>, y: Vec<f64>, z: Vec<f64>, cells: Vec<bool>, boxes: Vec<minecraft.phys.Aabb> }
+
+@derive(Copy)
+pub struct Placed { shape: u16, x: f64 = 0.0, z: f64 = 0.0, pos: minecraft.phys.Pos }
+
+@derive(Copy)
+pub struct Viewer { present: bool = true, y: f64, descending: bool = false, fall_distance: f64 = 0.0, holds_scaffolding: bool = false }
+
+pub struct Shapes {
+    list: Vec<Shape>
+    outlines: Vec<u16>
+    collisions: Vec<u16>
+    interactions: Vec<u16>
+    specials: Vec<Special>
+    large: Vec<bool>
+    hanging: Vec<bool>
+    stable: u16
+    unstable: u16
+    falling: u16
+}
+
+fn decimal(text: str) -> f64 {
+    let digits: i64 = 0
+    let scale: i64 = 1
+    let after = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '-' { continue }
+        if c == '.' {
+            after = true
+            continue
+        }
+        digits = digits * 10 + (c - '0').to_i64()
+        if after { scale *= 10 }
+    }
+    if text.starts_with("-") { digits = -digits }
+    digits.to_f64() / scale.to_f64() / 16.0
+}
+
+fn parse_box(text: str) -> minecraft.phys.Aabb {
+    let n: Vec<f64> = []
+    for corner in text.split(">") {
+        for part in corner.split(",") { n.push(decimal(part)) }
+    }
+    minecraft.phys.Aabb { x0: n[0], y0: n[1], z0: n[2], x1: n[3], y1: n[4], z1: n[5] }
+}
+
+fn parse_rules() -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for line in RULES.lines() {
+        if line.trim().is_empty() { continue }
+        let words = line.trim().split(" ")
+        let r = Rule { targets: words[0].split("|"), conditions: [], kind: "", boxes: [] }
+        for i in 1..words.len() {
+            if words[i].len() == 1 {
+                r.kind = words[i].clone()
+            } else if r.kind.is_empty() {
+                r.conditions.push(words[i].clone())
+            } else {
+                r.boxes.push(parse_box(words[i]))
+            }
+        }
+        out.push(move r)
+    }
+    out
+}
+
+fn matches(target: str, family: str, name: str) -> bool {
+    if target.starts_with("*") { return name.ends_with(target[1..target.len()]) }
+    if target.ends_with("*") { return name.starts_with(target[0..target.len() - 1]) }
+    target == family || target == name
+}
+
+fn sorted(values: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in values {
+        let at: u64 = 0
+        while at < out.len() && out[at] < v { at += 1 }
+        if at < out.len() && out[at] == v { continue }
+        out.push(v)
+        let i = out.len() - 1
+        while i > at {
+            out[i] = out[i - 1]
+            i -= 1
+        }
+        out[at] = v
+    }
+    out
+}
+
+fn bits(lo: f64, hi: f64) -> i32 {
+    if lo < 0.0 || hi > 1.0 { return -1 }
+    let steps = 1.0f64
+    for n in 0..4i32 {
+        if (lo * steps).floor() == lo * steps && (hi * steps).floor() == hi * steps { return n }
+        steps = steps * 2.0
+    }
+    -1
+}
+
+fn edges(mut out: Vec<f64>, lo: f64, hi: f64, steps: i32) {
+    if steps < 0 {
+        out.push(lo)
+        out.push(hi)
+        return
+    }
+    let count = 1i32 << steps
+    for i in 0..=count { out.push(i.to_f64() / count.to_f64()) }
+}
+
+fn mirrored(v: f64) -> f64 { -(v - 0.5) + 0.5 }
+
+fn flipped(values: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..values.len() { out.push(mirrored(values[values.len() - 1 - i])) }
+    out
+}
+
+fn turned(b: minecraft.phys.Aabb, facing: str) -> minecraft.phys.Aabb {
+    match facing {
+        "south" => minecraft.phys.Aabb { x0: mirrored(b.x1), y0: b.y0, z0: mirrored(b.z1), x1: mirrored(b.x0), y1: b.y1, z1: mirrored(b.z0) },
+        "west" => minecraft.phys.Aabb { x0: b.z0, y0: b.y0, z0: mirrored(b.x1), x1: b.z1, y1: b.y1, z1: mirrored(b.x0) },
+        "east" => minecraft.phys.Aabb { x0: mirrored(b.z1), y0: b.y0, z0: b.x0, x1: mirrored(b.z0), y1: b.y1, z1: b.x1 },
+        "up" => minecraft.phys.Aabb { x0: b.x0, y0: mirrored(b.z1), z0: b.y0, x1: b.x1, y1: mirrored(b.z0), z1: b.y1 },
+        "down" => minecraft.phys.Aabb { x0: b.x0, y0: b.z0, z0: mirrored(b.y1), x1: b.x1, y1: b.z1, z1: mirrored(b.y0) },
+        _ => b,
+    }
+}
+
+@inline
+fn Shape.cell(s: Shape, x: u64, y: u64, z: u64) -> bool { s.cells[(x * (s.y.len() - 1) + y) * (s.z.len() - 1) + z] }
+
+fn Shape.strip(left: Vec<bool>, s: Shape, x: u64, y: u64, from: u64, to: u64) -> bool {
+    if x >= s.x.len() - 1 || y >= s.y.len() - 1 { return false }
+    let row = (x * (s.y.len() - 1) + y) * (s.z.len() - 1)
+    for z in from..to {
+        if !left[row + z] { return false }
+    }
+    true
+}
+
+fn Shape.clear(mut left: Vec<bool>, s: Shape, x: u64, y: u64, from: u64, to: u64) {
+    let row = (x * (s.y.len() - 1) + y) * (s.z.len() - 1)
+    for z in from..to { left[row + z] = false }
+}
+
+fn Shape.layer(left: Vec<bool>, s: Shape, from: u64, to: u64, y: u64, z0: u64, z1: u64) -> bool {
+    for x in from..=to {
+        if !Shape.strip(left, s, x, y, z0, z1) { return false }
+    }
+    true
+}
+
+fn Shape.new(x: Vec<f64>, y: Vec<f64>, z: Vec<f64>, boxes: Vec<minecraft.phys.Aabb>) -> Shape {
+    let s = Shape { x: x.clone(), y: y.clone(), z: z.clone(), cells: [], boxes: [] }
+    let depth = z.len() - 1
+    for i in 0..x.len() - 1 {
+        for j in 0..y.len() - 1 {
+            for k in 0..depth {
+                let filled = false
+                for b in boxes { filled = filled || b.x0 <= x[i] && b.x1 >= x[i + 1] && b.y0 <= y[j] && b.y1 >= y[j + 1] && b.z0 <= z[k] && b.z1 >= z[k + 1] }
+                s.cells.push(filled)
+            }
+        }
+    }
+    let left = s.cells.clone()
+    for j in 0..y.len() - 1 {
+        for i in 0..x.len() - 1 {
+            let k: u64 = 0
+            while k < depth {
+                if !Shape.strip(left, s, i, j, k, k + 1) {
+                    k += 1
+                    continue
+                }
+                let end = k + 1
+                while end < depth && Shape.strip(left, s, i, j, end, end + 1) { end += 1 }
+                let far = i
+                let top = j
+                Shape.clear(mut left, s, i, j, k, end)
+                while Shape.strip(left, s, far + 1, j, k, end) {
+                    far += 1
+                    Shape.clear(mut left, s, far, j, k, end)
+                }
+                while Shape.layer(left, s, i, far, top + 1, k, end) {
+                    top += 1
+                    for across in i..=far { Shape.clear(mut left, s, across, top, k, end) }
+                }
+                s.boxes.push(minecraft.phys.Aabb { x0: x[i], y0: y[j], z0: z[k], x1: x[far + 1], y1: y[top + 1], z1: z[end] })
+                k = end
+            }
+        }
+    }
+    s
+}
+
+fn Shape.drawn(boxes: Vec<minecraft.phys.Aabb>, facing: str) -> Shape {
+    let x: Vec<f64> = []
+    let y: Vec<f64> = []
+    let z: Vec<f64> = []
+    for b in boxes {
+        edges(mut x, b.x0, b.x1, -1)
+        edges(mut y, b.y0, b.y1, -1)
+        edges(mut z, b.z0, b.z1, -1)
+    }
+    let whole = Shape.new(sorted(x), sorted(y), sorted(z), boxes)
+    x = []
+    y = []
+    z = []
+    let filled: Vec<minecraft.phys.Aabb> = []
+    for b in whole.boxes {
+        let steps = [bits(b.x0, b.x1), bits(b.y0, b.y1), bits(b.z0, b.z1)]
+        let split = steps[0] >= 0 && steps[1] >= 0 && steps[2] >= 0
+        edges(mut x, b.x0, b.x1, if split { steps[0] } else { -1 })
+        edges(mut y, b.y0, b.y1, if split { steps[1] } else { -1 })
+        edges(mut z, b.z0, b.z1, if split { steps[2] } else { -1 })
+        filled.push(turned(b, facing))
+    }
+    x = sorted(x)
+    y = sorted(y)
+    z = sorted(z)
+    match facing {
+        "south" => Shape.new(flipped(x), y, flipped(z), filled),
+        "west" => Shape.new(z, y, flipped(x), filled),
+        "east" => Shape.new(flipped(z), y, x, filled),
+        "up" => Shape.new(x, flipped(z), y, filled),
+        "down" => Shape.new(x, z, flipped(y), filled),
+        _ => Shape.new(x, y, z, filled),
+    }
+}
+
+fn Shape.is_full(s: Shape) -> bool {
+    if s.boxes.len() != 1 { return false }
+    let b = s.boxes[0]
+    b.x0 == 0.0 && b.y0 == 0.0 && b.z0 == 0.0 && b.x1 == 1.0 && b.y1 == 1.0 && b.z1 == 1.0
+}
+
+fn Shape.top(s: Shape) -> f64 {
+    let top = -std.f64.INFINITY
+    for b in s.boxes {
+        if b.y1 > top { top = b.y1 }
+    }
+    top
+}
+
+pub fn Shapes.top(s: Shapes, p: Placed) -> f64 { s.list[p.shape.to_u64()].top() }
+
+fn Shape.leaves_block(s: Shape) -> bool {
+    for b in s.boxes {
+        if b.x0 < 0.0 || b.y0 < 0.0 || b.z0 < 0.0 || b.x1 > 1.0 || b.y1 > 1.0 || b.z1 > 1.0 { return true }
+    }
+    false
+}
+
+fn Shapes.add(mut s: Shapes, mut known: Map<str, u16>, rules: Vec<Rule>, picked: Vec<u64>, facing: str) -> u16 {
+    if picked.is_empty() { return EMPTY }
+    let key = facing.clone()
+    for r in picked { key.push(" $r") }
+    if known.lookup_str(key) is .Some(id) { return id }
+    let boxes: Vec<minecraft.phys.Aabb> = []
+    for r in picked {
+        for b in rules[r].boxes { boxes.push(b) }
+    }
+    let shape = Shape.drawn(boxes, facing)
+    let id = if shape.is_full() { FULL } else { s.list.len().to_u16() }
+    if id != FULL { s.list.push(move shape) }
+    known.insert(key.clone(), id)
+    id
+}
+
+fn special(name: str, shifted: Vec<str>) -> Special {
+    match name {
+        "scaffolding" => .Scaffolding,
+        "powder_snow" => .PowderSnow,
+        "moving_piston" => .MovingPiston,
+        "bamboo" => .Bamboo,
+        "pointed_dripstone" | "sulfur_spike" => .Speleothem,
+        _ => {
+            for other in shifted {
+                if other == name { return .Shifted }
+            }
+            .None
+        },
+    }
+}
+
+pub fn Shapes.new(states: minecraft.block.States) -> Shapes {
+    let s = Shapes {
+        list: [], outlines: [], collisions: [], interactions: [], specials: [], large: [], hanging: [], stable: 0, unstable: 0, falling: 0
+    }
+    let unit = minecraft.phys.Aabb { x0: 0.0, y0: 0.0, z0: 0.0, x1: 1.0, y1: 1.0, z1: 1.0 }
+    s.list.push(Shape { x: [0.0], y: [0.0], z: [0.0], cells: [], boxes: [] })
+    s.list.push(Shape.drawn([unit], "north"))
+    let rules = parse_rules()
+    let shifted = SHIFTED.split(" ")
+    let known: Map<str, u16> = Map.new()
+    for block in states.blocks {
+        let kind: view minecraft.block_families.Kind = states.kinds[block.kind]
+        let name = block.name[10..block.name.len()].clone()
+        let applied: Vec<Applied> = []
+        for i in 0..rules.len() {
+            let wanted = false
+            for t in rules[i].targets { wanted = wanted || matches(t, kind.family, name) }
+            if wanted { applied.push(Applied { masks: minecraft.block_families.effect(kind.properties, rules[i].conditions, []).masks, rule: i }) }
+        }
+        let facing = std.u64.MAX
+        let rises = false
+        for i in 0..kind.properties.len() {
+            if kind.properties[i].name == "facing" {
+                facing = i
+                rises = kind.properties[i].find("up") is .Some(_)
+            }
+        }
+        let how = special(name, shifted)
+        for i in 0..kind.traits.len() {
+            let state = states.at(block.first + i)
+            s.specials.push(how)
+            s.hanging.push(how is .Scaffolding && (states.get(state, "distance") ?? "0") != "0" && (states.get(state, "bottom") ?? "") == "true")
+            let turn = if facing == std.u64.MAX { "north" } else { kind.properties[facing].value(i) }
+            if turn == "down" && !rises { turn = "north" }
+            let outline: Vec<u64> = []
+            let collision: Vec<u64> = []
+            let interaction: Vec<u64> = []
+            for a in applied {
+                let applies = true
+                for p in 0..kind.properties.len() { applies = applies && (a.masks[p] >> kind.properties[p].index(i)) & 1 == 1 }
+                if !applies { continue }
+                match rules[a.rule].kind {
+                    "=" => {
+                        outline.push(a.rule)
+                        collision.push(a.rule)
+                    },
+                    "~" => outline.push(a.rule),
+                    "#" => collision.push(a.rule),
+                    _ => interaction.push(a.rule),
+                }
+            }
+            let full = states.full_collision(state)
+            let solid = if full { FULL } else { s.add(mut known, rules, collision, turn) }
+            s.outlines.push(if full { FULL } else { s.add(mut known, rules, outline, turn) })
+            s.collisions.push(solid)
+            s.interactions.push(s.add(mut known, rules, interaction, turn))
+            s.large.push(!(how is .None | .Shifted) || kind.family.contains("shulker") || s.list[solid.to_u64()].leaves_block())
+        }
+    }
+    let scaffolding = states.intern("scaffolding")
+    s.stable = s.outlines[states.with(scaffolding, "bottom", "false").id.to_u64()]
+    s.unstable = s.list.len().to_u16()
+    s.list.push(Shape.drawn([minecraft.phys.Aabb { y1: 0.125, ..unit }], "north"))
+    s.falling = s.list.len().to_u16()
+    s.list.push(Shape.drawn([minecraft.phys.Aabb { y1: 0.9f32.to_f64(), ..unit }], "north"))
+    s
+}
+
+fn shift(seed: i64, limit: f64) -> f64 {
+    let v = (((seed & 15).to_f32() / 15.0).to_f64() - 0.5) * 0.5
+    if v < -limit { -limit } else if v > limit { limit } else { v }
+}
+
+fn Shapes.placed(s: Shapes, shape: u16, how: Special, pos: minecraft.phys.Pos) -> Placed {
+    if !(how is .Shifted | .Speleothem | .Bamboo) || shape == EMPTY { return Placed { shape: shape, pos: pos } }
+    let seed = minecraft.mth.get_seed(pos.x, 0, pos.z)
+    let limit: f64 = if how is .Speleothem { 0.125 } else { 0.25 }
+    Placed { shape: shape, x: shift(seed, limit), z: shift(seed >> 8, limit), pos: pos }
+}
+
+pub fn Viewer.nobody() -> Viewer { Viewer { present: false, y: 0.0 } }
+
+fn Viewer.above(v: Viewer, y: i32, top: f64) -> bool { !v.present || v.y > y.to_f64() + top - 1.0e-5f32.to_f64() }
+
+pub fn Shapes.outline(s: Shapes, state: minecraft.block.State, pos: minecraft.phys.Pos, viewer: Viewer) -> Placed {
+    let id = state.id.to_u64()
+    if s.specials[id] is .Scaffolding && viewer.holds_scaffolding { return Placed { shape: FULL, pos: pos } }
+    s.placed(s.outlines[id], s.specials[id], pos)
+}
+
+pub fn Shapes.collision(s: Shapes, state: minecraft.block.State, pos: minecraft.phys.Pos, viewer: Viewer) -> Placed {
+    let id = state.id.to_u64()
+    let how = s.specials[id]
+    if how is .Scaffolding {
+        let shape = if viewer.above(pos.y, 1.0) && !viewer.descending { s.stable } else if s.hanging[id] && viewer.above(pos.y, 0.0) { s.unstable } else { EMPTY }
+        return Placed { shape: shape, pos: pos }
+    }
+    if how is .PowderSnow { return Placed { shape: if viewer.present && viewer.fall_distance > 2.5 { s.falling } else { EMPTY }, pos: pos } }
+    s.placed(s.collisions[id], how, pos)
+}
+
+pub fn Shapes.interaction(s: Shapes, state: minecraft.block.State, pos: minecraft.phys.Pos) -> Placed {
+    Placed { shape: s.interactions[state.id.to_u64()], pos: pos }
+}
+
+@inline
+pub fn Shapes.is_full(s: Shapes, state: minecraft.block.State) -> bool { s.collisions[state.id.to_u64()] == FULL }
+
+@inline
+pub fn Shapes.is_large(s: Shapes, state: minecraft.block.State) -> bool { s.large[state.id.to_u64()] }
+
+pub fn Shapes.boxes(s: Shapes, p: Placed) -> Vec<minecraft.phys.Aabb> {
+    let out: Vec<minecraft.phys.Aabb> = []
+    for b in s.list[p.shape.to_u64()].boxes { out.push(b.offset(p.x, 0.0, p.z).offset(p.pos.x.to_f64(), p.pos.y.to_f64(), p.pos.z.to_f64())) }
+    out
+}
+
+pub fn Shapes.edges(s: Shapes, p: Placed, axis: minecraft.phys.Axis) -> Vec<f64> {
+    let shape: view Shape = s.list[p.shape.to_u64()]
+    let out: Vec<f64> = []
+    if p.shape == EMPTY { return out }
+    for i in 0..=shape.size(axis) { out.push(p.edge(shape, axis, i)) }
+    out
+}
+
+@inline
+fn Shape.edge(s: Shape, axis: minecraft.phys.Axis, i: u64) -> f64 {
+    match axis {
+        .X => s.x[i],
+        .Y => s.y[i],
+        .Z => s.z[i],
+    }
+}
+
+fn Shape.size(s: Shape, axis: minecraft.phys.Axis) -> i32 {
+    let edges = match axis {
+        .X => s.x.len(),
+        .Y => s.y.len(),
+        .Z => s.z.len(),
+    }
+    edges.to_i32() - 1
+}
+
+@inline
+fn Placed.edge(p: Placed, s: Shape, axis: minecraft.phys.Axis, i: i32) -> f64 {
+    let v = s.edge(axis, i.to_u64())
+    match axis {
+        .X => (v + p.x) + p.pos.x.to_f64(),
+        .Y => v + p.pos.y.to_f64(),
+        .Z => (v + p.z) + p.pos.z.to_f64(),
+    }
+}
+
+fn Placed.find(p: Placed, s: Shape, axis: minecraft.phys.Axis, v: f64) -> i32 {
+    let size = s.size(axis)
+    let i: i32 = 0
+    while i <= size && !(v < p.edge(s, axis, i)) { i += 1 }
+    i - 1
+}
+
+fn Shape.full(s: Shape, x: i32, y: i32, z: i32) -> bool {
+    if x < 0 || y < 0 || z < 0 || x >= s.size(.X) || y >= s.size(.Y) || z >= s.size(.Z) { return false }
+    s.cell(x.to_u64(), y.to_u64(), z.to_u64())
+}
+
+fn Shape.wall(s: Shape, axis: minecraft.phys.Axis, a: i32, b0: i32, b1: i32, c0: i32, c1: i32) -> bool {
+    for b in b0..b1 {
+        for c in c0..c1 {
+            let full = match axis {
+                .X => s.full(a, b, c),
+                .Y => s.full(c, a, b),
+                .Z => s.full(b, c, a),
+            }
+            if full { return true }
+        }
+    }
+    false
+}
+
+pub fn Shapes.collide(shapes: Shapes, p: Placed, axis: minecraft.phys.Axis, box: minecraft.phys.Aabb, distance: f64) -> f64 {
+    if p.shape == EMPTY { return distance }
+    if distance.abs() < 1.0e-7 { return 0.0 }
+    let s: view Shape = shapes.list[p.shape.to_u64()]
+    let b = match axis {
+        .X => minecraft.phys.Axis.Y,
+        .Y => minecraft.phys.Axis.Z,
+        .Z => minecraft.phys.Axis.X,
+    }
+    let c = match axis {
+        .X => minecraft.phys.Axis.Z,
+        .Y => minecraft.phys.Axis.X,
+        .Z => minecraft.phys.Axis.Y,
+    }
+    let b0 = std.num.max(0, p.find(s, b, box.low(b) + 1.0e-7))
+    let b1 = std.num.min(s.size(b), p.find(s, b, box.high(b) - 1.0e-7) + 1)
+    let c0 = std.num.max(0, p.find(s, c, box.low(c) + 1.0e-7))
+    let c1 = std.num.min(s.size(c), p.find(s, c, box.high(c) - 1.0e-7) + 1)
+    if distance > 0.0 {
+        let a = p.find(s, axis, box.high(axis) - 1.0e-7) + 1
+        while a < s.size(axis) {
+            if s.wall(axis, a, b0, b1, c0, c1) {
+                let limit = p.edge(s, axis, a) - box.high(axis)
+                return if limit >= -1.0e-7 { distance.min(limit) } else { distance }
+            }
+            a += 1
+        }
+    } else {
+        let a = p.find(s, axis, box.low(axis) + 1.0e-7) - 1
+        while a >= 0 {
+            if s.wall(axis, a, b0, b1, c0, c1) {
+                let limit = p.edge(s, axis, a + 1) - box.low(axis)
+                return if limit <= 1.0e-7 { distance.max(limit) } else { distance }
+            }
+            a -= 1
+        }
+    }
+    distance
+}
+
+fn Placed.shared(p: Placed, s: Shape, axis: minecraft.phys.Axis, box: minecraft.phys.Aabb) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let kept: Vec<(i32, i32)> = []
+    let ends = [box.low(axis), box.high(axis)]
+    let size = s.size(axis) + 1
+    let i: i32 = 0
+    let j: i32 = 0
+    let last = std.f64.NAN
+    while i < size || j < 2 {
+        let first = i < size && (j >= 2 || p.edge(s, axis, i) < ends[j.to_u64()] + 1.0e-7)
+        let none = i >= size
+        let done = j >= 2
+        if first {
+            i += 1
+            if j == 0 || done { continue }
+        } else {
+            j += 1
+            if i == 0 || none { continue }
+        }
+        let value = if first { p.edge(s, axis, i - 1) } else { ends[(j - 1).to_u64()] }
+        if last >= value - 1.0e-7 {
+            kept[kept.len() - 1] = (i - 1, j - 1)
+        } else {
+            kept.push((i - 1, j - 1))
+            last = value
+        }
+    }
+    for k in 1..kept.len() {
+        let (cell, other) = kept[k - 1]
+        if other == 0 && cell >= 0 && cell < size - 1 { out.push(cell) }
+    }
+    out
+}
+
+fn Placed.apart(p: Placed, s: Shape, axis: minecraft.phys.Axis, box: minecraft.phys.Aabb) -> bool {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for b in s.boxes {
+        low = low.min(b.low(axis))
+        high = high.max(b.high(axis))
+    }
+    let shift = match axis {
+        .X => p.x,
+        .Y => 0.0,
+        .Z => p.z,
+    }
+    let block = match axis {
+        .X => p.pos.x.to_f64(),
+        .Y => p.pos.y.to_f64(),
+        .Z => p.pos.z.to_f64(),
+    }
+    high + shift + block < box.low(axis) - 1.0e-7 || box.high(axis) < low + shift + block - 1.0e-7
+}
+
+pub fn Shapes.meets(shapes: Shapes, p: Placed, box: minecraft.phys.Aabb) -> bool {
+    if p.shape == EMPTY || box.x1 - box.x0 < 1.0e-7 || box.y1 - box.y0 < 1.0e-7 || box.z1 - box.z0 < 1.0e-7 { return false }
+    let s: view Shape = shapes.list[p.shape.to_u64()]
+    if p.apart(s, .X, box) || p.apart(s, .Y, box) || p.apart(s, .Z, box) { return false }
+    let ys = p.shared(s, .Y, box)
+    let zs = p.shared(s, .Z, box)
+    for x in p.shared(s, .X, box) {
+        for y in ys {
+            for z in zs {
+                if s.full(x, y, z) { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn Shapes.clip(shapes: Shapes, p: Placed, from: minecraft.phys.Vec3, to: minecraft.phys.Vec3) -> Option<minecraft.phys.Hit> {
+    if p.shape == EMPTY { return .None }
+    let d = to.minus(from)
+    if d.length_squared() < 1.0e-7 { return .None }
+    let s: view Shape = shapes.list[p.shape.to_u64()]
+    let near = from.add(d.scale(0.001))
+    let local = Placed { pos: minecraft.phys.Pos { x: 0, y: 0, z: 0 }, ..p }
+    let x = local.find(s, .X, near.x - p.pos.x.to_f64())
+    let y = local.find(s, .Y, near.y - p.pos.y.to_f64())
+    let z = local.find(s, .Z, near.z - p.pos.z.to_f64())
+    if s.full(x, y, z) {
+        return .Some(minecraft.phys.Hit { inside: true, side: minecraft.phys.opposite(minecraft.phys.nearest_side(d)), at: near, pos: p.pos })
+    }
+    let nearest = minecraft.phys.Nearest {}
+    for b in shapes.boxes(p) { nearest.clip(b, from, d) }
+    let .Some(side) = nearest.side else { return .None }
+    .Some(minecraft.phys.Hit { side: side, at: from.add(d.scale(nearest.scale)), pos: p.pos })
+}

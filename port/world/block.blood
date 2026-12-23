@@ -1,6 +1,6 @@
 // The block registry: every block state of the game under its own number, with what the game derives from its block's class.
 // `State` carries the answers that generation asks for most, so that they need no table. Everything else is asked to `States`.
-// Collision, occlusion and outline shapes aren't ported: only whether they fill the block, and which sides are sturdy.
+// Its shapes are in world/shapes.blood. Here is only whether they fill the block, and which sides are sturdy.
 namespace minecraft.block
 
 const COLORS: [str; 16] = [

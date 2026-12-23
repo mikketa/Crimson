@@ -1,0 +1,310 @@
+// Port of net.minecraft.world.phys: vectors, boxes, and the blocks that a ray or a moving box goes through.
+namespace minecraft.phys
+
+const NEAR: f64 = 1.0e-7
+pub const FAR: f64 = std.f64.MAX
+
+@derive(Copy)
+pub struct Vec3 { x: f64, y: f64, z: f64 }
+
+pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+@derive(Copy)
+pub struct Aabb { x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64 }
+
+@derive(Copy, Eq, Hash)
+pub struct Pos { x: i32, y: i32, z: i32 }
+
+@derive(Copy, Eq)
+pub enum Axis { X, Y, Z }
+
+@derive(Copy)
+pub struct Hit { missed: bool = false, inside: bool = false, side: minecraft.block.Side, at: Vec3, pos: Pos }
+
+@derive(Copy)
+pub struct Nearest { scale: f64 = 1.0, side: Option<minecraft.block.Side> = .None }
+
+@derive(Copy)
+pub struct Step { pos: Pos, iteration: i32 }
+
+struct Walk { x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, dx: f64, dy: f64, dz: f64, tx: f64, ty: f64, tz: f64 }
+
+@inline
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline
+pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+@inline
+pub fn Vec3.times(a: Vec3, x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x: a.x * x, y: a.y * y, z: a.z * z } }
+
+@inline
+pub fn Vec3.length_squared(a: Vec3) -> f64 { a.x * a.x + a.y * a.y + a.z * a.z }
+
+@inline
+pub fn Vec3.flat_squared(a: Vec3) -> f64 { a.x * a.x + a.z * a.z }
+
+pub fn Vec3.normalize(a: Vec3) -> Vec3 {
+    let length = a.length_squared().sqrt()
+    if length < 1.0e-5f32.to_f64() { ZERO } else { Vec3 { x: a.x / length, y: a.y / length, z: a.z / length } }
+}
+
+pub fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+pub fn Vec3.block(a: Vec3) -> Pos { Pos { x: minecraft.mth.floor(a.x), y: minecraft.mth.floor(a.y), z: minecraft.mth.floor(a.z) } }
+
+pub fn direction(pitch: f32, yaw: f32) -> Vec3 {
+    let turn = 0.017453292519943295f64.to_f32()
+    let a = -yaw * turn - 3.1415927
+    let across = minecraft.mth.cos(a.to_f64())
+    let along = minecraft.mth.sin(a.to_f64())
+    let flat = -minecraft.mth.cos((-pitch * turn).to_f64())
+    Vec3 { x: (along * flat).to_f64(), y: minecraft.mth.sin((-pitch * turn).to_f64()).to_f64(), z: (across * flat).to_f64() }
+}
+
+@inline
+pub fn Pos.offset(p: Pos, x: i32, y: i32, z: i32) -> Pos { Pos { x: p.x + x, y: p.y + y, z: p.z + z } }
+
+@inline
+pub fn Aabb.offset(b: Aabb, x: f64, y: f64, z: f64) -> Aabb { Aabb { x0: b.x0 + x, y0: b.y0 + y, z0: b.z0 + z, x1: b.x1 + x, y1: b.y1 + y, z1: b.z1 + z } }
+
+pub fn Aabb.inflate(b: Aabb, x: f64, y: f64, z: f64) -> Aabb { Aabb { x0: b.x0 - x, y0: b.y0 - y, z0: b.z0 - z, x1: b.x1 + x, y1: b.y1 + y, z1: b.z1 + z } }
+
+pub fn Aabb.expand(b: Aabb, v: Vec3) -> Aabb {
+    let r = b
+    if v.x < 0.0 { r.x0 = b.x0 + v.x } else if v.x > 0.0 { r.x1 = b.x1 + v.x }
+    if v.y < 0.0 { r.y0 = b.y0 + v.y } else if v.y > 0.0 { r.y1 = b.y1 + v.y }
+    if v.z < 0.0 { r.z0 = b.z0 + v.z } else if v.z > 0.0 { r.z1 = b.z1 + v.z }
+    r
+}
+
+pub fn Aabb.contains(b: Aabb, v: Vec3) -> bool { v.x >= b.x0 && v.x < b.x1 && v.y >= b.y0 && v.y < b.y1 && v.z >= b.z0 && v.z < b.z1 }
+
+pub fn Aabb.intersects(b: Aabb, c: Aabb) -> bool { b.x0 < c.x1 && b.x1 > c.x0 && b.y0 < c.y1 && b.y1 > c.y0 && b.z0 < c.z1 && b.z1 > c.z0 }
+
+fn half(a: f64, b: f64) -> f64 { a + 0.5 * (b - a) }
+
+pub fn Aabb.center(b: Aabb) -> Vec3 { Vec3 { x: half(b.x0, b.x1), y: half(b.y0, b.y1), z: half(b.z0, b.z1) } }
+
+@inline
+pub fn Aabb.low(b: Aabb, axis: Axis) -> f64 {
+    match axis {
+        .X => b.x0,
+        .Y => b.y0,
+        .Z => b.z0,
+    }
+}
+
+@inline
+pub fn Aabb.high(b: Aabb, axis: Axis) -> f64 {
+    match axis {
+        .X => b.x1,
+        .Y => b.y1,
+        .Z => b.z1,
+    }
+}
+
+pub fn nearest_side(v: Vec3) -> minecraft.block.Side {
+    let x = v.x.to_f32()
+    let y = v.y.to_f32()
+    let z = v.z.to_f32()
+    let best = std.f32.from_bits(1)
+    let side = minecraft.block.Side.North
+    if -y > best {
+        best = -y
+        side = .Down
+    }
+    if y > best {
+        best = y
+        side = .Up
+    }
+    if -z > best {
+        best = -z
+        side = .North
+    }
+    if z > best {
+        best = z
+        side = .South
+    }
+    if -x > best {
+        best = -x
+        side = .West
+    }
+    if x > best { side = .East }
+    side
+}
+
+pub fn opposite(side: minecraft.block.Side) -> minecraft.block.Side {
+    match side {
+        .Down => .Up,
+        .Up => .Down,
+        .North => .South,
+        .South => .North,
+        .West => .East,
+        .East => .West,
+    }
+}
+
+@inline
+fn between(v: f64, lo: f64, hi: f64) -> bool { lo - NEAR < v && v < hi + NEAR }
+
+pub fn Nearest.clip(mut n: Nearest, b: Aabb, from: Vec3, d: Vec3) {
+    if d.x > NEAR || d.x < -NEAR {
+        let s = ((if d.x > 0.0 { b.x0 } else { b.x1 }) - from.x) / d.x
+        if 0.0 < s && s < n.scale && between(from.y + s * d.y, b.y0, b.y1) && between(from.z + s * d.z, b.z0, b.z1) {
+            n.scale = s
+            n.side = .Some(if d.x > 0.0 { minecraft.block.Side.West } else { minecraft.block.Side.East })
+        }
+    }
+    if d.y > NEAR || d.y < -NEAR {
+        let s = ((if d.y > 0.0 { b.y0 } else { b.y1 }) - from.y) / d.y
+        if 0.0 < s && s < n.scale && between(from.z + s * d.z, b.z0, b.z1) && between(from.x + s * d.x, b.x0, b.x1) {
+            n.scale = s
+            n.side = .Some(if d.y > 0.0 { minecraft.block.Side.Down } else { minecraft.block.Side.Up })
+        }
+    }
+    if d.z > NEAR || d.z < -NEAR {
+        let s = ((if d.z > 0.0 { b.z0 } else { b.z1 }) - from.z) / d.z
+        if 0.0 < s && s < n.scale && between(from.x + s * d.x, b.x0, b.x1) && between(from.y + s * d.y, b.y0, b.y1) {
+            n.scale = s
+            n.side = .Some(if d.z > 0.0 { minecraft.block.Side.North } else { minecraft.block.Side.South })
+        }
+    }
+}
+
+pub fn Aabb.clip(b: Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
+    let n = Nearest {}
+    let d = to.minus(from)
+    n.clip(b, from, d)
+    if n.side is .None { .None } else { .Some(from.add(d.scale(n.scale))) }
+}
+
+pub fn sign(v: f64) -> i32 { if v == 0.0 { 0 } else if v > 0.0 { 1 } else { -1 } }
+
+fn crossing(v: f64, step: i32, delta: f64) -> f64 {
+    let part = v - v.floor()
+    delta * (if step > 0 { 1.0 - part } else { part })
+}
+
+fn pace(d: f64) -> f64 { if d == 0.0 { FAR } else { sign(d).to_f64() / d } }
+
+fn Walk.new(from: Vec3, d: Vec3) -> Walk {
+    let start = from.block()
+    let w = Walk {
+        x: start.x, y: start.y, z: start.z, sx: sign(d.x), sy: sign(d.y), sz: sign(d.z), dx: pace(d.x), dy: pace(d.y), dz: pace(d.z)
+        tx: 0.0, ty: 0.0, tz: 0.0
+    }
+    w.tx = crossing(from.x, w.sx, w.dx)
+    w.ty = crossing(from.y, w.sy, w.dy)
+    w.tz = crossing(from.z, w.sz, w.dz)
+    w
+}
+
+fn Walk.next(mut w: Walk) -> bool {
+    if !(w.tx <= 1.0 || w.ty <= 1.0 || w.tz <= 1.0) { return false }
+    if w.tx < w.ty && w.tx < w.tz {
+        w.x += w.sx
+        w.tx = w.tx + w.dx
+    } else if w.tx >= w.ty && w.ty < w.tz {
+        w.y += w.sy
+        w.ty = w.ty + w.dy
+    } else {
+        w.z += w.sz
+        w.tz = w.tz + w.dz
+    }
+    true
+}
+
+fn beyond(a: f64, b: f64) -> f64 { a + -1.0e-7 * (b - a) }
+
+pub fn along(from: Vec3, to: Vec3) -> Vec<Pos> {
+    let out: Vec<Pos> = []
+    if from.same(to) { return out }
+    let end = Vec3 { x: beyond(to.x, from.x), y: beyond(to.y, from.y), z: beyond(to.z, from.z) }
+    let start = Vec3 { x: beyond(from.x, to.x), y: beyond(from.y, to.y), z: beyond(from.z, to.z) }
+    let w = Walk.new(start, end.minus(start))
+    out.push(Pos { x: w.x, y: w.y, z: w.z })
+    while w.next() { out.push(Pos { x: w.x, y: w.y, z: w.z }) }
+    out
+}
+
+fn corners(mut out: Vec<Step>, mut seen: Set<Pos>, a: Pos, b: Pos, d: Vec3, iteration: i32) {
+    let sx: i32 = if d.x >= 0.0 { 1 } else { -1 }
+    let sy: i32 = if d.y >= 0.0 { 1 } else { -1 }
+    let sz: i32 = if d.z >= 0.0 { 1 } else { -1 }
+    let start = Pos {
+        x: if sx > 0 { std.num.min(a.x, b.x) } else { std.num.max(a.x, b.x) }
+        y: if sy > 0 { std.num.min(a.y, b.y) } else { std.num.max(a.y, b.y) }
+        z: if sz > 0 { std.num.min(a.z, b.z) } else { std.num.max(a.z, b.z) }
+    }
+    let across = (a.x - b.x).abs()
+    let up = (a.y - b.y).abs()
+    let deep = (a.z - b.z).abs()
+    let z_first = d.x.abs() < d.z.abs()
+    for i in 0..=up {
+        for j in 0..=(if z_first { deep } else { across }) {
+            for k in 0..=(if z_first { across } else { deep }) {
+                let p = start.offset(sx * (if z_first { k } else { j }), sy * i, sz * (if z_first { j } else { k }))
+                if seen.insert(p) { out.push(Step { pos: p, iteration: iteration }) }
+            }
+        }
+    }
+}
+
+fn furthest(d: Vec3) -> Vec3 {
+    let x = d.x.abs()
+    let y = d.y.abs()
+    let z = d.z.abs()
+    let sx: f64 = if d.x >= 0.0 { 1.0 } else { -1.0 }
+    let sy: f64 = if d.y >= 0.0 { 1.0 } else { -1.0 }
+    let sz: f64 = if d.z >= 0.0 { 1.0 } else { -1.0 }
+    if x <= y && x <= z { return Vec3 { x: -sx, y: -sz, z: sy } }
+    if y <= z { Vec3 { x: sz, y: -sy, z: -sx } } else { Vec3 { x: -sy, y: sx, z: -sz } }
+}
+
+fn inner(v: f64, block: i32) -> f64 {
+    let edge = 1.0e-5f32.to_f64()
+    let lo = block.to_f64() + edge
+    let hi = block.to_f64() + 1.0 - edge
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn swept(from: Vec3, to: Vec3, target: Aabb) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let seen: Set<Pos> = Set.new()
+    let d = to.minus(from)
+    let low = Vec3 { x: target.x0, y: target.y0, z: target.z0 }
+    let high = Vec3 { x: target.x1, y: target.y1, z: target.z1 }
+    let edge = 1.0e-5f32
+    if d.length_squared() < (edge * edge).to_f64() {
+        let a = low.block()
+        let b = high.block()
+        for z in a.z..=b.z {
+            for y in a.y..=b.y {
+                for x in a.x..=b.x { out.push(Step { pos: Pos { x: x, y: y, z: z }, iteration: 0 }) }
+            }
+        }
+        return out
+    }
+    let back = d.scale(-1.0)
+    corners(mut out, mut seen, low.add(back).block(), high.add(back).block(), d, 0)
+    let size = high.minus(low)
+    let far = furthest(d)
+    let corner = target.center().add(size.scale(0.5).times(far.x, far.y, far.z))
+    let start = corner.minus(d)
+    let w = Walk.new(start, d)
+    let iterations: i32 = 0
+    while w.next() {
+        let cell = Aabb { x0: w.x.to_f64(), y0: w.y.to_f64(), z0: w.z.to_f64(), x1: (w.x + 1).to_f64(), y1: (w.y + 1).to_f64(), z1: (w.z + 1).to_f64() }
+        let .Some(hit) = cell.clip(start, corner) else { continue }
+        iterations += 1
+        let near = Vec3 { x: inner(hit.x, w.x), y: inner(hit.y, w.y), z: inner(hit.z, w.z) }
+        let other = near.minus(size.times(far.x, far.y, far.z)).block()
+        corners(mut out, mut seen, Pos { x: w.x, y: w.y, z: w.z }, other, d, iterations)
+    }
+    corners(mut out, mut seen, low.block(), high.block(), d, iterations + 1)
+    out
+}

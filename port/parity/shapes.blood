@@ -1,0 +1,260 @@
+// Shapes and ray casts, in the same order as tools/ShapesOracle.java: every state, single shapes against random boxes and rays, then
+// rays and boxes in made-up worlds. Those worlds repeat every 32 blocks and miss a few chunks. The player parity walks in them too.
+namespace minecraft.shapes_parity
+
+const COMMON: [str; 62] = [
+    "stone", "stone", "ice", "blue_ice", "packed_ice", "slime_block", "honey_block", "soul_sand", "cobweb", "ladder", "ladder", "vine",
+    "scaffolding", "scaffolding", "powder_snow", "powder_snow", "water", "water", "water", "water", "lava", "lava", "bubble_column", "bubble_column",
+    "sweet_berry_bush", "oak_stairs", "oak_stairs", "oak_slab", "oak_slab", "oak_fence", "oak_fence_gate", "cobblestone_wall", "oak_trapdoor",
+    "oak_door", "snow", "snow", "white_carpet", "farmland", "dirt_path", "mud", "red_bed", "chest", "anvil", "hopper", "cauldron",
+    "lily_pad", "bamboo", "pointed_dripstone", "big_dripleaf", "flower_pot", "iron_bars", "lantern", "iron_chain", "end_rod", "candle", "sea_pickle",
+    "turtle_egg", "azalea", "oak_leaves", "sand", "magma_block", "sticky_piston",
+]
+
+pub struct Cells { chunks: Vec<minecraft.chunk.Chunk>, x: i32 = 0, z: i32 = 0, size: i32 = 2, repeats: bool = true }
+
+struct Builder { states: minecraft.block.States, r: minecraft.random.RandomSource, cells: Cells }
+
+impl minecraft.collision.Level for Cells {
+    fn block(s: Self, pos: minecraft.phys.Pos) -> minecraft.block.State {
+        let x = (pos.x >> 4) - s.x
+        let z = (pos.z >> 4) - s.z
+        if !s.loaded(x, z) { return minecraft.block.AIR }
+        s.chunks[(minecraft.mth.floor_mod(x, s.size) + minecraft.mth.floor_mod(z, s.size) * s.size).to_u64()].get(pos.x & 15, pos.y, pos.z & 15)
+    }
+    fn has_chunk(s: Self, x: i32, z: i32) -> bool { s.loaded((x >> 4) - s.x, (z >> 4) - s.z) }
+    fn min_y(s: Self) -> i32 { s.chunks[0].min_y }
+}
+
+fn Cells.loaded(s: Cells, x: i32, z: i32) -> bool { if s.repeats { x & 7 != 5 || z & 3 != 1 } else { x >= 0 && x < s.size && z >= 0 && z < s.size } }
+
+fn Builder.pick(mut c: Builder) -> minecraft.block.State {
+    if c.r.next_int_bounded(8) == 0 { return c.states.at(c.r.next_int_bounded(c.states.len().to_i32()).to_u64()) }
+    let state = c.states.intern(COMMON[c.r.next_int_bounded(COMMON.len().to_i32()).to_u64()])
+    let block: view minecraft.block.Block = c.states.blocks[c.states.block(state)]
+    c.states.at(block.first + c.r.next_int_bounded(c.states.kinds[block.kind].traits.len().to_i32()).to_u64())
+}
+
+pub fn Cells.new(seed: i64, boxes: i32) -> Cells {
+    let c = Builder { states: minecraft.block.States.new(), r: minecraft.parity.source(false, seed), cells: Cells { chunks: [] } }
+    for i in 0..4i32 { c.cells.chunks.push(minecraft.chunk.Chunk.new(i & 1, i >> 1, 0, 64)) }
+    for z in 0..32i32 {
+        for x in 0..32i32 {
+            for y in 0..4i32 { c.put(x, y, z, minecraft.block.STONE) }
+        }
+    }
+    for _ in 0..boxes {
+        let kind = c.r.next_int_bounded(4)
+        let x0 = c.r.next_int_bounded(32)
+        let y0 = c.r.next_int_bounded(28)
+        let z0 = c.r.next_int_bounded(32)
+        let dx = 1 + c.r.next_int_bounded(if kind == 0 { 12 } else if kind == 1 { 2 } else { 5 })
+        let dy = 1 + c.r.next_int_bounded(if kind == 0 { 2 } else if kind == 1 { 12 } else { 4 })
+        let dz = 1 + c.r.next_int_bounded(if kind == 0 { 12 } else if kind == 1 { 2 } else { 5 })
+        let state = c.pick()
+        for y in y0..y0 + dy {
+            for z in z0..z0 + dz {
+                for x in x0..x0 + dx {
+                    if kind == 3 {
+                        if c.r.next_int_bounded(3) != 0 { continue }
+                        state = c.pick()
+                    }
+                    c.put(x & 31, y, z & 31, if kind == 2 { minecraft.block.AIR } else { state })
+                }
+            }
+        }
+    }
+    for i in 0..boxes / 4 { c.scene(i & 1 == 0) }
+    c.cells
+}
+
+fn Builder.scene(mut c: Builder, wet: bool) {
+    let facings = ["north", "south", "west", "east"]
+    let xs = [0i32, 0, -1, 1]
+    let zs = [-1i32, 1, 0, 0]
+    let x = c.r.next_int_bounded(32)
+    let y = 4 + c.r.next_int_bounded(20)
+    let z = c.r.next_int_bounded(32)
+    let side = c.r.next_int_bounded(4).to_u64()
+    if wet {
+        let wall = c.states.intern(["ice", "stone", "glass", "blue_ice"][c.r.next_int_bounded(4).to_u64()])
+        let water = c.states.with(c.states.intern("water"), "level", "8")
+        for h in 0..3i32 {
+            c.put(x, y + h, z, water)
+            c.put((x + xs[side]) & 31, y + h, (z + zs[side]) & 31, wall)
+        }
+        return
+    }
+    let other = if c.r.next_int_bounded(4) == 0 { 3 - side } else { side }
+    let door = c.states.with(c.states.with(c.states.intern("oak_trapdoor"), "open", "true"), "facing", facings[other])
+    for h in 0..3i32 { c.put(x, y + h, z, c.states.with(c.states.intern("ladder"), "facing", facings[side])) }
+    c.put(x, y + 3, z, door)
+    c.put(x, y + 4, z, minecraft.block.AIR)
+    c.put(x, y + 5, z, minecraft.block.AIR)
+}
+
+fn Builder.put(mut c: Builder, x: i32, y: i32, z: i32, state: minecraft.block.State) {
+    let n = ((x >> 4) + (z >> 4) * 2).to_u64()
+    let i = c.cells.chunks[n].index(x & 15, y, z & 15)
+    c.cells.chunks[n].blocks[i] = state
+}
+
+fn mix_f(h: u64, v: f64) -> u64 { minecraft.parity.mix(h, (if v == 0.0 { 0.0 } else { v }).to_bits()) }
+
+fn mix_boxes(hash: u64, s: minecraft.shapes.Shapes, p: minecraft.shapes.Placed) -> u64 {
+    let h = hash
+    for b in s.boxes(p) {
+        for v in [b.x0, b.y0, b.z0, b.x1, b.y1, b.z1] { h = mix_f(h, v) }
+    }
+    for v in s.edges(p, .X) { h = mix_f(h, v) }
+    for v in s.edges(p, .Y) { h = mix_f(h, v) }
+    for v in s.edges(p, .Z) { h = mix_f(h, v) }
+    minecraft.parity.mix(h, 7)
+}
+
+pub fn mix_hit(hash: u64, hit: minecraft.phys.Hit) -> u64 {
+    let h = mix_f(mix_f(mix_f(hash, hit.at.x), hit.at.y), hit.at.z)
+    let side: u64 = match hit.side {
+        .Down => 0,
+        .Up => 1,
+        .North => 2,
+        .South => 3,
+        .West => 4,
+        .East => 5,
+    }
+    h = minecraft.parity.mix(h, side * 4 + (if hit.inside { 2 } else { 0 }) + (if hit.missed { 1 } else { 0 }))
+    for v in [hit.pos.x, hit.pos.y, hit.pos.z] { h = minecraft.parity.mix(h, v.to_u32().to_u64()) }
+    h
+}
+
+fn near(mut r: minecraft.random.RandomSource, reach: i32) -> f64 {
+    let v = if r.next_int_bounded(2) == 0 {
+        (r.next_int_bounded(reach * 32) - reach * 8).to_f64() / 16.0
+    } else {
+        r.next_double() * (reach * 2).to_f64() - (reach / 2).to_f64()
+    }
+    v + (r.next_int_bounded(5) - 2).to_f64() * 0.00000004
+}
+
+fn point(mut r: minecraft.random.RandomSource, pos: minecraft.phys.Pos, reach: i32) -> minecraft.phys.Vec3 {
+    let x = near(mut r, reach)
+    let y = near(mut r, reach)
+    let z = near(mut r, reach)
+    minecraft.phys.Vec3 { x: pos.x.to_f64() + x, y: pos.y.to_f64() + y, z: pos.z.to_f64() + z }
+}
+
+fn body(mut r: minecraft.random.RandomSource, corner: minecraft.phys.Vec3) -> minecraft.phys.Aabb {
+    let kind = r.next_int_bounded(4)
+    let width: f64 = if kind == 0 { r.next_double() * 2.0 } else { 0.6f32.to_f64() }
+    let tall: f64 = if kind == 0 { r.next_double() * 2.0 } else if kind == 1 { 0.000001 } else if kind == 2 { 0.6f32.to_f64() } else { 1.8f32.to_f64() }
+    minecraft.phys.Aabb { x0: corner.x, y0: corner.y, z0: corner.z, x1: corner.x + width, y1: corner.y + tall, z1: corner.z + width }
+}
+
+fn somewhere(mut r: minecraft.random.RandomSource, reach: i32) -> minecraft.phys.Pos {
+    let x = r.next_int_bounded(reach * 2) - reach
+    let y = r.next_int_bounded(32)
+    let z = r.next_int_bounded(reach * 2) - reach
+    minecraft.phys.Pos { x: x, y: y, z: z }
+}
+
+fn watcher(mut r: minecraft.random.RandomSource, pos: minecraft.phys.Pos) -> minecraft.shapes.Viewer {
+    let y = near(mut r, 2)
+    let descending = r.next_int_bounded(2) == 0
+    let fall: f64 = if r.next_int_bounded(2) == 0 { 2.5 } else { 3.0 }
+    minecraft.shapes.Viewer { y: pos.y.to_f64() + y, descending: descending, fall_distance: fall }
+}
+
+struct Kit { states: minecraft.block.States, shapes: minecraft.shapes.Shapes }
+
+fn dump_states(mut b: std.bytes.Bytes, c: Kit) {
+    let r = minecraft.parity.source(false, 11)
+    let nobody = minecraft.shapes.Viewer.nobody()
+    for block in c.states.blocks {
+        let h: u64 = 0
+        for i in 0..c.states.kinds[block.kind].traits.len() {
+            let state = c.states.at(block.first + i)
+            let pos = somewhere(mut r, 3000000)
+            h = mix_boxes(h, c.shapes, c.shapes.outline(state, pos, nobody))
+            h = mix_boxes(h, c.shapes, c.shapes.collision(state, pos, nobody))
+            h = mix_boxes(h, c.shapes, c.shapes.interaction(state, pos))
+            let viewer = watcher(mut r, pos)
+            h = mix_boxes(h, c.shapes, c.shapes.collision(state, pos, viewer))
+            h = minecraft.parity.mix(h, (if c.shapes.is_large(state) { 2 } else { 0 }) + (if c.shapes.is_full(state) { 1 } else { 0 }))
+        }
+        minecraft.parity.line(mut b, "shapes", h)
+    }
+}
+
+fn dump_single(mut b: std.bytes.Bytes, c: Kit) {
+    let r = minecraft.parity.source(false, 12)
+    let nobody = minecraft.shapes.Viewer.nobody()
+    for _ in 0..400u64 {
+        let h: u64 = 0
+        for _ in 0..200u64 {
+            let state = c.states.at(r.next_int_bounded(c.states.len().to_i32()).to_u64())
+            let pos = somewhere(mut r, 40)
+            let shape = c.shapes.collision(state, pos, nobody)
+            let corner = point(mut r, pos, 2)
+            let box = body(mut r, corner)
+            h = minecraft.parity.mix(h, if c.shapes.meets(shape, box) { 1 } else { 0 })
+            let distance = near(mut r, 2)
+            h = mix_f(h, c.shapes.collide(shape, .X, box, distance))
+            h = mix_f(h, c.shapes.collide(shape, .Y, box, distance))
+            h = mix_f(h, c.shapes.collide(shape, .Z, box, distance))
+            let from = point(mut r, pos, 2)
+            let to = point(mut r, pos, 2)
+            if c.shapes.clip(c.shapes.outline(state, pos, nobody), from, to) is .Some(hit) { h = mix_hit(h, hit) }
+        }
+        minecraft.parity.line(mut b, "shape_contacts", h)
+    }
+}
+
+fn dump_world(mut b: std.bytes.Bytes, c: Kit, seed: i64) {
+    let level = Cells.new(seed, 160)
+    let r = minecraft.parity.source(false, seed)
+    for _ in 0..100u64 {
+        let clips: u64 = 0
+        let paths: u64 = 0
+        let boxes: u64 = 0
+        for i in 0..40u64 {
+            let pos = somewhere(mut r, 70)
+            let from = point(mut r, pos, 2)
+            let to = point(mut r, pos, 8)
+            let viewer = watcher(mut r, pos)
+            let surface = if r.next_int_bounded(2) == 0 { minecraft.collision.Surface.Outline } else { minecraft.collision.Surface.Collider }
+            let fluids = match r.next_int_bounded(4) {
+                0 => minecraft.collision.Fluids.Ignored,
+                1 => minecraft.collision.Fluids.Sources,
+                2 => minecraft.collision.Fluids.Water,
+                _ => minecraft.collision.Fluids.All,
+            }
+            clips = mix_hit(clips, minecraft.collision.clip(level, c.states, c.shapes, viewer, from, to, surface, fluids))
+            let box = body(mut r, to)
+            for step in minecraft.phys.swept(from, to, box) {
+                for v in [step.pos.x, step.pos.y, step.pos.z, step.iteration] { paths = minecraft.parity.mix(paths, v.to_u32().to_u64()) }
+            }
+            let near = minecraft.collision.touched(level, c.shapes, viewer, box)
+            for shape in near { boxes = mix_boxes(boxes, c.shapes, shape) }
+            if minecraft.collision.support(level, c.shapes, viewer, box, from) is .Some(p) {
+                for v in [p.x, p.y, p.z] { boxes = minecraft.parity.mix(boxes, v.to_u32().to_u64()) }
+            }
+            let start = body(mut r, from)
+            let d = to.minus(from)
+            if i % 4 == 0 { d.z = -d.x }
+            let moved = minecraft.collision.restrict(c.shapes, minecraft.collision.touched(level, c.shapes, viewer, start.expand(d)), start, d)
+            boxes = mix_f(mix_f(mix_f(boxes, moved.x), moved.y), moved.z)
+        }
+        minecraft.parity.line(mut b, "clips", clips)
+        minecraft.parity.line(mut b, "swept_blocks", paths)
+        minecraft.parity.line(mut b, "collisions", boxes)
+    }
+}
+
+pub fn dump(mut b: std.bytes.Bytes) {
+    let states = minecraft.block.States.new()
+    let shapes = minecraft.shapes.Shapes.new(states)
+    let c = Kit { states: move states, shapes: move shapes }
+    dump_states(mut b, c)
+    dump_single(mut b, c)
+    for seed in 0..6i64 { dump_world(mut b, c, seed) }
+}

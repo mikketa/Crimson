@@ -222,5 +222,6 @@ pub fn run(args: Vec<str>)
     minecraft.light_parity.dump(mut b)
     minecraft.features_parity.dump(mut b, args[0], std.sys.Fs.read_text(args[1].replace("functions.txt", "features.txt"))?)?
     minecraft.structures_parity.dump(mut b, args[0])?
+    minecraft.shapes_parity.dump(mut b)
     std.sys.Stdio.write_out(b)?
 }
