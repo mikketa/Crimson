@@ -63,7 +63,7 @@ fn dump_orders(mut b: std.bytes.Bytes) {
             }
         }
         let hash: u64 = 0
-        for p in minecraft.hash_order.ordered(added) { hash = minecraft.features_parity.mix_position(hash, p) }
+        for p in minecraft.pos_set.ordered(added) { hash = minecraft.features_parity.mix_position(hash, p) }
         minecraft.parity.line(mut b, "hash_order", hash)
     }
 }

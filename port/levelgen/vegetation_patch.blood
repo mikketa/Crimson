@@ -70,7 +70,7 @@ fn Recipes.patch_ground(r: Recipes, mut l: minecraft.level.Level, mut random: mi
             if r.lay_ground(mut l, mut random, g, ground, depth) { patch.push(ground) }
         }
     }
-    minecraft.hash_order.ordered(patch)
+    minecraft.pos_set.ordered(patch)
 }
 
 fn exposed(l: minecraft.level.Level, p: minecraft.pos.Pos) -> bool {
@@ -89,7 +89,7 @@ fn Recipes.greenery(r: Recipes, mut l: minecraft.level.Level, mut random: minecr
         for p in patch {
             if !exposed(l, p) { pool.push(p) }
         }
-        patch = minecraft.hash_order.ordered(pool)
+        patch = minecraft.pos_set.ordered(pool)
         for p in patch { let _ = l.set(p, minecraft.block.WATER) }
     }
     for p in patch {

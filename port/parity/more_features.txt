@@ -132,3 +132,5 @@ real nether 42 16 22
 real nether 0 7 -31
 real nether 0 20 8
 real end 0 -94 -100
+real overworld 0 -276 -253
+real overworld 42 69 299

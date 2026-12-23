@@ -356,3 +356,9 @@ pub fn PosSet.by_height(s: PosSet) -> Vec<minecraft.pos.Pos> {
     found.sort_by({ a, b => a.y.cmp(b.y) })
     found
 }
+
+pub fn ordered(added: Vec<minecraft.pos.Pos>) -> Vec<minecraft.pos.Pos> {
+    let s = PosSet.new()
+    for p in added { s.insert(p) }
+    s.list()
+}
